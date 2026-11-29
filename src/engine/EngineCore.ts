@@ -610,7 +610,7 @@ export class EngineCore {
   private render(alpha: number, frameDt: number): void {
     Scratch.pool.reset();
     // Smooth live Day -> Dusk -> Night sky transition (runs even behind Settings so user sees sky change!)
-    if (Math.abs(this.nightFactor - this.nightTarget) > 0.002) {
+    if ((!this.loop.paused || this.menuDemoMode) && Math.abs(this.nightFactor - this.nightTarget) > 0.002) {
       const stepN = Math.min(0.05, Math.max(0.012, frameDt)) * 0.85;
       if (this.nightFactor < this.nightTarget) {
         this.nightFactor = Math.min(this.nightTarget, this.nightFactor + stepN);
@@ -642,7 +642,7 @@ export class EngineCore {
 
     // Zero-cost idle guard for optional weather/rain effects (0 work when rain is Off & dry)
     const rainActive = this.rain.isActive();
-    if (rainActive || !this.loop.paused) {
+    if (!this.loop.paused || (this.menuDemoMode && rainActive)) {
       this.updateWeather(frameDt);
       if (rainActive) this.renderDirty = true;
     }

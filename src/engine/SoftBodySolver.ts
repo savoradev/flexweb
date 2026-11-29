@@ -230,6 +230,11 @@ export class SoftBodySolver {
   private readonly ground: GroundSample = { h: 0, nx: 0, ny: 1, nz: 0, mu: 1 };
   private readonly collideBeams: Uint16Array;
   private collideBeamCount = 0;
+  private readonly selfPairA: Uint16Array;
+  private readonly selfPairB: Uint16Array;
+  private readonly selfPairMinDist: Float32Array;
+  private readonly selfPairMinDist2: Float32Array;
+  private selfPairCount = 0;
 
   constructor(
     nodes: SolverBuildNode[],
@@ -344,6 +349,55 @@ export class SoftBodySolver {
       this.zoneCapacity[b.zone] += L;
       if (b.flags & BEAM_COLLIDE) this.collideBeams[this.collideBeamCount++] = j;
     }
+
+    // Precompute rest-safe inter-part & crumple self-collision pairs (zero GC in step(), zero rest overlap)
+    const connected = new Uint8Array(n * n);
+    for (let j = 0; j < m; j++) {
+      const a = this.beamA[j];
+      const b = this.beamB[j];
+      connected[a * n + b] = 1;
+      connected[b * n + a] = 1;
+    }
+    const tmpA: number[] = [];
+    const tmpB: number[] = [];
+    const tmpD: number[] = [];
+    for (let i = 0; i < n; i++) {
+      if (this.invMass[i] <= 0) continue;
+      const xi = nodes[i].x, yi = nodes[i].y, zi = nodes[i].z;
+      const ri = this.radius[i], gi = this.group[i];
+      for (let j = i + 1; j < n; j++) {
+        if (this.invMass[j] <= 0) continue;
+        if (connected[i * n + j]) continue;
+        const dx = nodes[j].x - xi;
+        const dy = nodes[j].y - yi;
+        const dz = nodes[j].z - zi;
+        const d0 = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        const sameGroup = gi === this.group[j];
+        // Include ALL inter-part pairs + non-adjacent same-part crumple pairs (e.g. roof vs floor)
+        if (sameGroup && d0 < 0.34) continue;
+        // Front bumper rest-adjacent contacts with fenders/body must not push it sideways when steering/rolling
+        if (!sameGroup && d0 < 0.6 && (gi === 3 || this.group[j] === 3)) continue;
+        const targetDist = Math.min(0.28, (ri + this.radius[j]) * 0.72);
+        const minDist = Math.min(targetDist, d0 * 0.88);
+        if (minDist < 0.065) continue;
+        tmpA.push(i);
+        tmpB.push(j);
+        tmpD.push(minDist);
+      }
+    }
+    const pCount = tmpA.length;
+    this.selfPairCount = pCount;
+    this.selfPairA = P.u16(Math.max(1, pCount));
+    this.selfPairB = P.u16(Math.max(1, pCount));
+    this.selfPairMinDist = P.f32(Math.max(1, pCount));
+    this.selfPairMinDist2 = P.f32(Math.max(1, pCount));
+    for (let p = 0; p < pCount; p++) {
+      this.selfPairA[p] = tmpA[p];
+      this.selfPairB[p] = tmpB[p];
+      this.selfPairMinDist[p] = tmpD[p];
+      this.selfPairMinDist2[p] = tmpD[p] * tmpD[p];
+    }
+
     this.snapshotStepStart();
   }
 
@@ -412,6 +466,7 @@ export class SoftBodySolver {
       this.solveBeams(h);
     }
     this.solveCollisions(h, runColtris);
+    if (runColtris) this.solveSelfCollisions();
 
     // Stabilized Verlet velocity recovery + per-substep speed clamp + NaN guard
     const inv = 1 / h;
@@ -995,6 +1050,51 @@ export class SoftBodySolver {
     }
     this.cHit[i] = 1;
     this.cObstacle[i] = 1;
+  }
+
+  /**
+   * Zero-GC inter-part & crumple self-collision pass.
+   * Prevents hood, fenders, doors, bumpers, trunk, roof, engine bay, and detached panels
+   * from passing through each other during impacts, rollovers, or crusher compression.
+   */
+  private solveSelfCollisions(): void {
+    const count = this.selfPairCount;
+    if (count === 0) return;
+    const {
+      selfPairA, selfPairB, selfPairMinDist, selfPairMinDist2,
+      px, py, pz, invMass,
+    } = this;
+
+    for (let p = 0; p < count; p++) {
+      const a = selfPairA[p];
+      const b = selfPairB[p];
+      const dx = px[b] - px[a];
+      const dy = py[b] - py[a];
+      const dz = pz[b] - pz[a];
+      const d2 = dx * dx + dy * dy + dz * dz;
+      const minD2 = selfPairMinDist2[p];
+      if (d2 >= minD2 || d2 < 1e-10) continue;
+
+      const wa = invMass[a];
+      const wb = invMass[b];
+      const wSum = wa + wb;
+      if (wSum <= 0) continue;
+
+      const d = Math.sqrt(d2);
+      const rawPen = selfPairMinDist[p] - d;
+      const pen = rawPen > 0.055 ? 0.055 : rawPen;
+      const corr = (pen * 0.72) / (d * wSum);
+
+      const cx = dx * corr;
+      const cy = dy * corr;
+      const cz = dz * corr;
+      px[a] -= cx * wa;
+      py[a] -= cy * wa;
+      pz[a] -= cz * wa;
+      px[b] += cx * wb;
+      py[b] += cy * wb;
+      pz[b] += cz * wb;
+    }
   }
 
   /** Clamp post-contact normal velocity to -e * v_pre: heavy slam & scrape with zero rubbery rebound. */

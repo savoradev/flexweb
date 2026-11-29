@@ -122,7 +122,7 @@ export class RainWeatherSystem {
 
   constructor(isConstrained: boolean) {
     this.group.name = 'RainWeatherSystem';
-    this.maxDrops = isConstrained ? 320 : 680;
+    this.maxDrops = isConstrained ? 760 : 1800;
     this.maxSpray = isConstrained ? 56 : 110;
 
     this.uniforms = {
@@ -135,12 +135,12 @@ export class RainWeatherSystem {
       uRainSpeed: { value: 0 },
     };
 
-    // 1. Airborne rain streaks (1 InstancedMesh draw call)
-    const streakGeo = new BoxGeometry(0.008, 0.62, 0.008);
+    // 1. Airborne rain streaks (1 InstancedMesh draw call, dense realistic curtain)
+    const streakGeo = new BoxGeometry(0.01, 0.72, 0.01);
     this.dropMat = new MeshBasicMaterial({
-      color: 0xe2efff,
+      color: 0xe6f2ff,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.42,
       blending: AdditiveBlending,
       depthWrite: false,
     });
@@ -157,12 +157,12 @@ export class RainWeatherSystem {
     this.rPhase = new Float32Array(this.maxDrops);
 
     for (let i = 0; i < this.maxDrops; i++) {
-      // Deterministic golden-ratio spread around camera box (34m x 18m x 34m)
-      this.rx[i] = (((i * 0.6180339887) % 1) - 0.5) * 34;
-      this.ry[i] = (((i * 0.3819660113) % 1)) * 18;
-      this.rz[i] = (((i * 0.7548776662) % 1) - 0.5) * 34;
-      this.rSpeed[i] = 15.5 + ((i * 19) % 11) * 0.65;
-      this.rLen[i] = 0.72 + ((i * 13) % 9) * 0.08;
+      // Deterministic golden-ratio spread around tighter camera box (26m x 16m x 26m)
+      this.rx[i] = (((i * 0.6180339887) % 1) - 0.5) * 26;
+      this.ry[i] = (((i * 0.3819660113) % 1)) * 16;
+      this.rz[i] = (((i * 0.7548776662) % 1) - 0.5) * 26;
+      this.rSpeed[i] = 16.5 + ((i * 19) % 11) * 0.7;
+      this.rLen[i] = 0.78 + ((i * 13) % 9) * 0.09;
       this.rPhase[i] = (i * 0.271828) % 6.283;
     }
 
@@ -417,20 +417,20 @@ export class RainWeatherSystem {
 
             if (upness > 0.60) {
               // Horizontal panels (hood, roof, trunk): crisp visible raindrops swept smoothly aft by speed
-              vec2 hUv = vRainLocalPos.xz * 5.2;
+              vec2 hUv = vRainLocalPos.xz * 7.6;
               hUv.y += uRainAirflowPhase;
-              vec4 hero = rainDropLayer(hUv, uRainDropPhase * 0.55, 0.064);
-              vec4 med = rainDropLayer(hUv * 1.75 + vec2(3.7, 1.9), uRainDropPhase * 0.50, 0.050);
-              vec4 fine = rainDropLayer(hUv * 2.85 + vec2(8.1, 4.3), uRainDropPhase * 0.35, 0.038);
-              rainNormalGrad = clamp((hero.xy + med.xy * 0.65 + fine.xy * 0.35) * rAmt, vec2(-0.34), vec2(0.34));
-              rainTrailWet = clamp((hero.z + med.z * 0.78 + fine.z * 0.48) * rAmt, 0.0, 1.0);
-              rainDropGlint = clamp((hero.w + med.w * 0.70 + fine.w * 0.40) * rAmt, 0.0, 1.0);
+              vec4 hero = rainDropLayer(hUv, uRainDropPhase * 0.55, 0.068);
+              vec4 med = rainDropLayer(hUv * 1.80 + vec2(3.7, 1.9), uRainDropPhase * 0.50, 0.054);
+              vec4 fine = rainDropLayer(hUv * 2.95 + vec2(8.1, 4.3), uRainDropPhase * 0.35, 0.042);
+              rainNormalGrad = clamp((hero.xy + med.xy * 0.68 + fine.xy * 0.42) * rAmt, vec2(-0.38), vec2(0.38));
+              rainTrailWet = clamp((hero.z + med.z * 0.80 + fine.z * 0.52) * rAmt, 0.0, 1.0);
+              rainDropGlint = clamp((hero.w + med.w * 0.74 + fine.w * 0.46) * rAmt, 0.0, 1.0);
             } else {
               // Sloped/vertical surfaces (windshield, windows, doors, fenders): continuous speed-driven streaming
               vec2 vUv = (abs(rn.x) > abs(rn.z))
                 ? vec2(vRainLocalPos.z, vRainLocalPos.y)
                 : vec2(vRainLocalPos.x, vRainLocalPos.y);
-              vUv *= 5.0;
+              vUv *= 7.4;
               // Side windows sweep aft at speed; windshield streams faster with speed
               if (abs(rn.x) > abs(rn.z)) {
                 vUv.x += uRainAirflowPhase * 0.85;
@@ -543,7 +543,7 @@ export class RainWeatherSystem {
       this.dropMesh.visible = true;
       const activeCount = Math.max(1, Math.floor(this.maxDrops * this.intensity));
       this.dropMesh.count = activeCount;
-      this.dropMat.opacity = 0.16 + this.intensity * 0.28;
+      this.dropMat.opacity = 0.22 + this.intensity * 0.34;
 
       // Wind + slight car motion slant for rain streaks
       const windX = -carVx * 0.22 + 1.4;
@@ -551,9 +551,9 @@ export class RainWeatherSystem {
       this.tmpDir.set(windX, -17.5, windZ).normalize();
       this.tmpQuat.setFromUnitVectors(this.tmpUp, this.tmpDir);
 
-      const boxXZ = 34;
-      const halfXZ = 17;
-      const boxY = 18;
+      const boxXZ = 26;
+      const halfXZ = 13;
+      const boxY = 16;
       const minY = Math.max(0.2, camY - 3.5);
 
       for (let i = 0; i < activeCount; i++) {

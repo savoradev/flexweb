@@ -1,5 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { CarOption } from '../engine/EngineCore';
+import {
+  captureMissingVehicleThumbnails,
+  getCachedVehicleThumbnails,
+} from '../engine/VehicleThumbnailCapturer';
 
 const PAINT_SWATCHES = [
   { name: 'Papaya Orange', hex: 0xe06a10, finish: 'Metallic' },
@@ -30,7 +34,7 @@ function getCarSpecs(opt: CarOption): CarSpecInfo {
       power: '543 hp · 650 Nm',
       layout: 'Front-Engine · RWD',
       redline: '7,200 RPM',
-      accent: '#3b82f6',
+      accent: '#f59e0b',
       badge: 'TWIN-TURBO I6',
     };
   }
@@ -50,7 +54,7 @@ function getCarSpecs(opt: CarOption): CarSpecInfo {
       power: '840 hp · 1,044 Nm',
       layout: 'Front-Engine · Supercharged RWD',
       redline: '6,500 RPM',
-      accent: '#ef4444',
+      accent: '#fbbf24',
       badge: 'HEMI V8 SC',
     };
   }
@@ -59,7 +63,7 @@ function getCarSpecs(opt: CarOption): CarSpecInfo {
     power: '510 hp · 650 Nm',
     layout: 'Front-Engine · RWD',
     redline: '7,200 RPM',
-    accent: '#94a3b8',
+    accent: '#a1a1aa',
     badge: 'V8 COUPE',
   };
 }
@@ -85,177 +89,226 @@ export function CarSelectorModal({
   onDeleteSavedCar,
   onConfirmPlay,
   onClose,
-  confirmLabel = 'Select & Drive This Vehicle',
+  confirmLabel = 'Resume with This Vehicle',
 }: CarSelectorModalProps): React.ReactElement {
-  const [focusedId, setFocusedId] = useState(activeCarId);
+  const [pickedCar, setPickedCar] = useState<CarOption | null>(null);
   const [pickedHexByCar, setPickedHexByCar] = useState<Record<string, number>>({});
-  const selected = cars.find((c) => c.id === focusedId) ?? cars.find((c) => c.id === activeCarId) ?? cars[0];
-  const specs = selected ? getCarSpecs(selected) : null;
-  const isLoaded = selected?.id === activeCarId;
+  const [filterMode, setFilterMode] = useState<'all' | 'glb' | 'builtin'>('all');
+  const [confirming, setConfirming] = useState(false);
+  const [capturedThumbs, setCapturedThumbs] = useState<Record<string, string>>(() => getCachedVehicleThumbnails());
+
+  useEffect(() => {
+    let alive = true;
+    const merged = { ...getCachedVehicleThumbnails(), ...carThumbs };
+    void captureMissingVehicleThumbnails(cars, merged, (carId, dataUrl) => {
+      if (!alive) return;
+      setCapturedThumbs((prev) => (prev[carId] === dataUrl ? prev : { ...prev, [carId]: dataUrl }));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [cars, carThumbs]);
+
+  const getThumb = (carId: string): string | undefined => capturedThumbs[carId] || carThumbs[carId];
+
+  const filteredCars = cars.filter((c) => {
+    if (filterMode === 'glb') return Boolean(c.url || c.savedInDB || (c.remoteUrls && c.remoteUrls.length > 0));
+    if (filterMode === 'builtin') return !c.url && !c.savedInDB && !(c.remoteUrls && c.remoteUrls.length > 0);
+    return true;
+  });
+  const displayCars = filteredCars.length > 0 ? filteredCars : cars;
 
   const handleCardClick = (opt: CarOption) => {
-    setFocusedId(opt.id);
-    if (!carThumbs[opt.id] && opt.id !== activeCarId) {
-      void onSelectCar(opt);
-    }
+    setPickedCar(opt);
   };
+
+  const cycleFilter = () => {
+    setFilterMode((prev) => (prev === 'all' ? 'glb' : prev === 'glb' ? 'builtin' : 'all'));
+  };
+
+  const filterLabel =
+    filterMode === 'all' ? 'FILTERS: ALL' : filterMode === 'glb' ? 'FILTERS: 3D CARS' : 'FILTERS: BUILT-IN';
+
+  const pickedSpecs = pickedCar ? getCarSpecs(pickedCar) : null;
 
   return (
     <div className="bng-overlay-backdrop" role="dialog" aria-label="Vehicle Selector">
-      <div className="bng-modal-shell bng-cars-shell">
-        <div className="bng-modal-header">
-          <div>
-            <span className="bng-eyebrow">FLEXWEB SHOWROOM</span>
-            <h2 className="bng-modal-title">Vehicle Selector</h2>
+      <div className="fx-selector-shell">
+        {/* Motorsport Dark-Glass FLEXWEB Top Header */}
+        <div className="fx-selector-header">
+          <div className="fx-metal-topbar">
+            <span className="fx-metal-brand">FLEXWEB</span>
+            <div className="fx-metal-sheen" />
           </div>
-          <div className="bng-header-actions">
-            <button type="button" className="btn btn-menu" onClick={onClose}>
-              ← Close
+          <div className="fx-selector-headbar">
+            <div className="fx-selector-title">
+              <span>GARAGE • SHOWROOM</span>
+              <h2>VEHICLE SELECTOR</h2>
+            </div>
+            <button type="button" className="fx-selector-close-btn" onClick={onClose}>
+              <span>← CLOSE</span>
             </button>
           </div>
         </div>
 
-        <div className="bng-cars-split">
-          {/* Left: Vehicle Cards Grid */}
-          <div className="bng-car-grid">
-            {cars.map((car) => {
-              const sp = getCarSpecs(car);
-              const thumb = carThumbs[car.id];
-              const isSelected = car.id === selected?.id;
-              const cleanTitle = car.name.replace(/\s*\((public\/|Saved)\)$/i, '');
-              return (
-                <div
-                  key={car.id}
-                  role="button"
-                  tabIndex={0}
-                  className={`bng-car-card ${isSelected ? 'selected' : ''}`}
-                  onClick={() => handleCardClick(car)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleCardClick(car); }}
-                >
-                  <div className="bng-car-card-thumb" style={{ borderBottomColor: sp.accent }}>
-                    {thumb ? (
-                      <img src={thumb} alt={cleanTitle} />
-                    ) : (
-                      <div className="bng-car-silhouette">
-                        <span className="bng-car-badge" style={{ borderColor: sp.accent, color: sp.accent }}>
-                          {sp.badge}
-                        </span>
-                        <span className="bng-car-code">{cleanTitle}</span>
-                      </div>
-                    )}
-                    {car.id === activeCarId && <span className="bng-active-pill">ACTIVE</span>}
-                    {car.savedInDB && (
-                      <button
-                        type="button"
-                        className="bng-car-del"
-                        title={`Delete ${cleanTitle}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onDeleteSavedCar(car);
-                        }}
-                      >
-                        ×
-                      </button>
-                    )}
+        {/* Full-Width Responsive Vehicle Showcase Grid */}
+        <div className="fx-selector-full">
+          <div className="fx-selector-catalog fx-catalog-full">
+            <div className="fx-car-grid fx-car-grid-big">
+              {displayCars.map((car) => {
+                const sp = getCarSpecs(car);
+                const thumb = getThumb(car.id);
+                const isSelected = car.id === (pickedCar?.id ?? activeCarId);
+                const cleanTitle = car.name.replace(/\s*\((public\/|Saved)\)$/i, '');
+                return (
+                  <div
+                    key={car.id}
+                    role="button"
+                    tabIndex={0}
+                    className={`fx-car-tile fx-car-tile-big ${isSelected ? 'selected' : ''}`}
+                    onClick={() => handleCardClick(car)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') handleCardClick(car); }}
+                  >
+                    <div className="fx-car-tile-media fx-car-media-big">
+                      {thumb ? (
+                        <img src={thumb} alt={cleanTitle} />
+                      ) : (
+                        <div className="fx-car-tile-fallback">
+                          <span className="fx-car-render-pill">RENDERING 3D…</span>
+                          <span className="fx-car-code">{cleanTitle}</span>
+                        </div>
+                      )}
+                      <div className="fx-car-media-vignette" aria-hidden="true" />
+                      {car.id === activeCarId && <span className="fx-active-tag">ACTIVE</span>}
+                      {car.savedInDB && (
+                        <button
+                          type="button"
+                          className="bng-car-del"
+                          title={`Delete ${cleanTitle}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteSavedCar(car);
+                          }}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                    <div className="fx-car-tile-footer">
+                      <span className="fx-car-class-tag">{sp.badge}</span>
+                      <strong>{cleanTitle.toUpperCase()}</strong>
+                    </div>
                   </div>
-                  <div className="bng-car-card-info">
-                    <strong>{cleanTitle}</strong>
-                    <span>{sp.engine}</span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
 
-          {/* Right: Detailed Vehicle Sheet + Live Paint Picker + Embedded Attribution Credits */}
-          {selected && specs && (
-            <aside className="bng-car-detail">
-              <div className="bng-detail-preview">
-                {carThumbs[selected.id] ? (
-                  <img src={carThumbs[selected.id]} alt={selected.name} />
-                ) : (
-                  <div className="bng-detail-placeholder">
-                    <span className="bng-car-badge" style={{ borderColor: specs.accent, color: specs.accent }}>
-                      {specs.badge}
-                    </span>
-                    <strong>{selected.name.replace(/\s*\((public\/|Saved)\)$/i, '')}</strong>
-                    <span>{isLoaded ? 'White Studio Showroom' : 'Studio Showroom Preview'}</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Mandatory Creative Commons Attribution neatly placed under the vehicle preview */}
-              {selected.attribution && (
-                <div className="bng-car-credit" role="contentinfo">
-                  <span className="attr-badge">3D CREDIT</span>
-                  <span>
-                    &ldquo;{selected.attribution.title}&rdquo; (
-                    <a href={selected.attribution.modelUrl} target="_blank" rel="noopener noreferrer">
-                      {selected.attribution.modelUrl}
-                    </a>
-                    ) by {selected.attribution.author} is licensed under{' '}
-                    <a href={selected.attribution.licenseUrl} target="_blank" rel="noopener noreferrer">
-                      {selected.attribution.licenseName}
-                    </a>{' '}
-                    (
-                    <a href={selected.attribution.licenseUrl} target="_blank" rel="noopener noreferrer">
-                      {selected.attribution.licenseUrl}
-                    </a>
-                    ).
-                  </span>
-                </div>
-              )}
-
-              <div className="bng-detail-specs">
-                <div><span>Engine</span><strong>{specs.engine}</strong></div>
-                <div><span>Output</span><strong>{specs.power}</strong></div>
-                <div><span>Layout</span><strong>{specs.layout}</strong></div>
-                <div><span>Redline</span><strong>{specs.redline}</strong></div>
-              </div>
-
-              <div className="bng-detail-paint">
-                <span className="popover-label">Body Paint (Real-Time)</span>
-                <div className="bng-swatch-grid">
-                  {PAINT_SWATCHES.map((sw) => {
-                    const isPicked = pickedHexByCar[selected.id] === sw.hex;
-                    return (
-                      <button
-                        key={sw.name}
-                        type="button"
-                        className={`bng-swatch-btn ${isPicked ? 'active' : ''}`}
-                        style={isPicked ? { borderColor: '#f59e0b', boxShadow: '0 0 0 1px rgba(245,158,11,0.5)' } : undefined}
-                        title={`${sw.name} (${sw.finish})`}
-                        onClick={() => {
-                          setPickedHexByCar((prev) => ({ ...prev, [selected.id]: sw.hex }));
-                          onPickPaint(selected, sw.hex);
-                        }}
-                      >
-                        <span
-                          className="bng-swatch-dot"
-                          style={{ background: `#${sw.hex.toString(16).padStart(6, '0')}` }}
-                        />
-                        <span className="bng-swatch-name">{sw.name}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <button
-                id="confirm-select-car-btn"
-                type="button"
-                className="bng-cta-btn"
-                onClick={async () => {
-                  await onSelectCar(selected);
-                  onConfirmPlay(selected);
-                }}
-              >
-                {confirmLabel} →
+            {/* Bottom Dark-Glass Filter Bar */}
+            <div className="fx-selector-toolbar">
+              <button type="button" className="fx-metal-tool-btn" onClick={cycleFilter}>
+                <span>{filterLabel}</span>
+                <span className="fx-alu-caret">▾</span>
               </button>
-            </aside>
-          )}
+            </div>
+          </div>
         </div>
       </div>
+
+      {/* Color Picker & Confirmation Pop-Up when a car is clicked */}
+      {pickedCar && pickedSpecs && (
+        <div
+          className="fx-paint-popup-backdrop"
+          role="dialog"
+          aria-label="Customize Vehicle Color"
+          onClick={() => setPickedCar(null)}
+        >
+          <div className="fx-paint-popup-card" onClick={(e) => e.stopPropagation()}>
+            <div className="fx-paint-popup-head">
+              <div>
+                <span className="fx-selector-eyebrow">{pickedSpecs.badge}</span>
+                <h3>{pickedCar.name.replace(/\s*\((public\/|Saved)\)$/i, '')}</h3>
+              </div>
+              <button type="button" className="fx-selector-close-btn compact" onClick={() => setPickedCar(null)}>
+                ✕
+              </button>
+            </div>
+
+            <div className="fx-paint-popup-preview">
+              {getThumb(pickedCar.id) ? (
+                <img src={getThumb(pickedCar.id)} alt={pickedCar.name} />
+              ) : (
+                <div className="fx-car-tile-fallback">
+                  <span className="fx-car-render-pill">RENDERING 3D…</span>
+                  <strong style={{ color: '#f4f4f5', fontSize: '1rem' }}>
+                    {pickedCar.name.replace(/\s*\((public\/|Saved)\)$/i, '')}
+                  </strong>
+                </div>
+              )}
+              <div className="fx-car-media-vignette" aria-hidden="true" />
+            </div>
+
+            <div className="bng-detail-paint">
+              <span className="popover-label">Body Paint (Real-Time)</span>
+              <div className="bng-swatch-grid">
+                {PAINT_SWATCHES.map((sw) => {
+                  const isPicked = pickedHexByCar[pickedCar.id] === sw.hex;
+                  return (
+                    <button
+                      key={sw.name}
+                      type="button"
+                      className={`bng-swatch-btn ${isPicked ? 'active' : ''}`}
+                      style={isPicked ? { borderColor: '#f59e0b', boxShadow: '0 0 0 1px rgba(245,158,11,0.55)' } : undefined}
+                      title={`${sw.name} (${sw.finish})`}
+                      onClick={() => {
+                        setPickedHexByCar((prev) => ({ ...prev, [pickedCar.id]: sw.hex }));
+                        onPickPaint(pickedCar, sw.hex);
+                      }}
+                    >
+                      <span
+                        className="bng-swatch-dot"
+                        style={{ background: `#${sw.hex.toString(16).padStart(6, '0')}` }}
+                      />
+                      <span className="bng-swatch-name">{sw.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {pickedCar.attribution && (
+              <div className="bng-car-credit" role="contentinfo">
+                <span className="attr-badge">3D CREDIT</span>
+                <span>
+                  &ldquo;{pickedCar.attribution.title}&rdquo; (
+                  <a href={pickedCar.attribution.modelUrl} target="_blank" rel="noopener noreferrer">
+                    {pickedCar.attribution.modelUrl}
+                  </a>
+                  ) by {pickedCar.attribution.author} ({pickedCar.attribution.licenseName}).
+                </span>
+              </div>
+            )}
+
+            <button
+              id="confirm-select-car-btn"
+              type="button"
+              className="fx-selector-cta"
+              disabled={confirming}
+              onClick={async () => {
+                if (confirming) return;
+                setConfirming(true);
+                try {
+                  await onSelectCar(pickedCar);
+                  onConfirmPlay(pickedCar);
+                } finally {
+                  setConfirming(false);
+                }
+              }}
+            >
+              {confirming ? 'Loading Vehicle…' : confirmLabel}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

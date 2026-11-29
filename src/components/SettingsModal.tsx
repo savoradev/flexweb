@@ -33,25 +33,25 @@ export function SettingsModal({
     <div className="bng-overlay-backdrop" role="dialog" aria-label="FlexWeb Settings">
       <div className="bng-modal-shell bng-settings-shell">
         <div className="bng-modal-header">
-          <div>
+          <div className="bng-settings-title-wrap">
             <span className="bng-eyebrow">CONFIGURATION</span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <h2 className="bng-modal-title">Settings</h2>
-              {deviceLabel && <span className="device-badge">{deviceLabel}</span>}
+            <div className="bng-settings-title-row">
+              <h2 className="bng-modal-title bng-settings-title">Settings</h2>
+              {deviceLabel && <span className="device-badge bng-settings-device">{deviceLabel}</span>}
             </div>
           </div>
           <div className="bng-header-actions">
-            <button type="button" className="btn btn-menu" onClick={onResetDefaults}>
+            <button type="button" className="bng-settings-action-btn" onClick={onResetDefaults}>
               Reset Defaults
             </button>
-            <button type="button" className="btn btn-menu" onClick={onClose}>
+            <button type="button" className="bng-settings-action-btn" onClick={onClose}>
               ← Close
             </button>
           </div>
         </div>
 
         <div className="bng-settings-body">
-          {/* Left Category Sidebar */}
+          {/* Horizontal Category Tab Bar */}
           <nav className="bng-settings-tabs" aria-label="Settings Categories">
             <button
               type="button"
@@ -90,7 +90,7 @@ export function SettingsModal({
             </button>
           </nav>
 
-          {/* Right Settings Content */}
+          {/* Settings Content */}
           <div className="bng-settings-content">
             {tab === 'general' && (
               <div className="bng-settings-group">
@@ -106,6 +106,7 @@ export function SettingsModal({
                       max={1.5}
                       step={0.05}
                       value={settings.steeringSensitivity}
+                      style={{ '--slider-pct': `${Math.round(((settings.steeringSensitivity - 0.5) / 1.0) * 100)}%` } as React.CSSProperties}
                       onChange={(e) => patch('steeringSensitivity', Number(e.target.value))}
                     />
                     <span className="bng-val-chip">{Math.round(settings.steeringSensitivity * 100)}%</span>
@@ -119,7 +120,7 @@ export function SettingsModal({
                   </div>
                   <button
                     type="button"
-                    className={`btn btn-menu ${settings.absEnabled ? 'active' : ''}`}
+                    className={`bng-toggle-btn ${settings.absEnabled ? 'active' : ''}`}
                     onClick={() => patch('absEnabled', !settings.absEnabled)}
                   >
                     {settings.absEnabled ? 'ON' : 'OFF'}
@@ -133,7 +134,7 @@ export function SettingsModal({
                   </div>
                   <button
                     type="button"
-                    className={`btn btn-menu ${settings.tcsEnabled ? 'active' : ''}`}
+                    className={`bng-toggle-btn ${settings.tcsEnabled ? 'active' : ''}`}
                     onClick={() => patch('tcsEnabled', !settings.tcsEnabled)}
                   >
                     {settings.tcsEnabled ? 'ON' : 'OFF'}
@@ -189,7 +190,7 @@ export function SettingsModal({
                   </div>
                   <button
                     type="button"
-                    className={`btn btn-menu ${settings.showHud ? 'active' : ''}`}
+                    className={`bng-toggle-btn ${settings.showHud ? 'active' : ''}`}
                     onClick={() => patch('showHud', !settings.showHud)}
                   >
                     {settings.showHud ? 'ON' : 'OFF'}
@@ -203,7 +204,7 @@ export function SettingsModal({
                   </div>
                   <button
                     type="button"
-                    className={`btn btn-menu ${settings.showDiagnostics ? 'active' : ''}`}
+                    className={`bng-toggle-btn ${settings.showDiagnostics ? 'active' : ''}`}
                     onClick={() => patch('showDiagnostics', !settings.showDiagnostics)}
                   >
                     {settings.showDiagnostics ? 'ON' : 'OFF'}
@@ -221,7 +222,7 @@ export function SettingsModal({
             )}
 
             {tab === 'controls' && (
-              <div className="bng-settings-section">
+              <div className="bng-settings-group bng-settings-section">
                 <h3>Driving &amp; Touch Controls</h3>
 
                 <div className="bng-setting-row">
@@ -254,7 +255,7 @@ export function SettingsModal({
                   </div>
                   <button
                     type="button"
-                    className={`btn btn-menu ${settings.analogPedals ? 'active' : ''}`}
+                    className={`bng-toggle-btn ${settings.analogPedals ? 'active' : ''}`}
                     onClick={() => patch('analogPedals', !settings.analogPedals)}
                   >
                     {settings.analogPedals ? 'ANALOG ON' : 'DIGITAL'}
@@ -285,13 +286,14 @@ export function SettingsModal({
                     <strong>Steering Sensitivity</strong>
                     <span>Adjusts front wheel steering speed and responsiveness</span>
                   </div>
-                  <div className="bng-range-wrap">
+                  <div className="bng-slider-wrap">
                     <input
                       type="range"
                       min={0.5}
                       max={1.5}
                       step={0.05}
                       value={settings.steeringSensitivity}
+                      style={{ '--slider-pct': `${Math.round(((settings.steeringSensitivity - 0.5) / 1.0) * 100)}%` } as React.CSSProperties}
                       onChange={(e) => patch('steeringSensitivity', Number(e.target.value))}
                     />
                     <span className="bng-val-chip">{Math.round(settings.steeringSensitivity * 100)}%</span>
@@ -309,7 +311,7 @@ export function SettingsModal({
                   </div>
                   <button
                     type="button"
-                    className={`btn btn-menu ${settings.muted ? 'active' : ''}`}
+                    className={`bng-toggle-btn ${settings.muted ? 'active' : ''}`}
                     onClick={() => patch('muted', !settings.muted)}
                   >
                     {settings.muted ? 'MUTED' : 'ACTIVE'}
@@ -328,6 +330,7 @@ export function SettingsModal({
                       max={1}
                       step={0.05}
                       value={settings.masterVolume}
+                      style={{ '--slider-pct': `${Math.round(settings.masterVolume * 100)}%` } as React.CSSProperties}
                       onChange={(e) => patch('masterVolume', Number(e.target.value))}
                     />
                     <span className="bng-val-chip">{Math.round(settings.masterVolume * 100)}%</span>
@@ -346,6 +349,7 @@ export function SettingsModal({
                       max={1}
                       step={0.05}
                       value={settings.engineVolume}
+                      style={{ '--slider-pct': `${Math.round(settings.engineVolume * 100)}%` } as React.CSSProperties}
                       onChange={(e) => patch('engineVolume', Number(e.target.value))}
                     />
                     <span className="bng-val-chip">{Math.round(settings.engineVolume * 100)}%</span>
@@ -364,6 +368,7 @@ export function SettingsModal({
                       max={1}
                       step={0.05}
                       value={settings.effectsVolume}
+                      style={{ '--slider-pct': `${Math.round(settings.effectsVolume * 100)}%` } as React.CSSProperties}
                       onChange={(e) => patch('effectsVolume', Number(e.target.value))}
                     />
                     <span className="bng-val-chip">{Math.round(settings.effectsVolume * 100)}%</span>
@@ -492,7 +497,7 @@ export function SettingsModal({
                   </div>
                   <button
                     type="button"
-                    className={`btn btn-menu ${settings.skyboxClouds ? 'active' : ''}`}
+                    className={`bng-toggle-btn ${settings.skyboxClouds ? 'active' : ''}`}
                     onClick={() => patch('skyboxClouds', !settings.skyboxClouds)}
                   >
                     {settings.skyboxClouds ? 'ON' : 'OFF'}

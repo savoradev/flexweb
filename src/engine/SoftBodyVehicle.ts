@@ -1,4 +1,4 @@
-import { Box3, BoxGeometry, BufferAttribute, BufferGeometry, CylinderGeometry, DoubleSide, Group, Material, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Object3D, PointLight, SpotLight, TorusGeometry, Vector2, Vector3 } from 'three';
+import { AdditiveBlending, Box3, BoxGeometry, BufferAttribute, BufferGeometry, CanvasTexture, CylinderGeometry, DoubleSide, Group, Material, Matrix4, Mesh, MeshPhysicalMaterial, MeshStandardMaterial, Object3D, PointLight, SpotLight, Sprite, SpriteMaterial, TorusGeometry, Vector2, Vector3 } from 'three';
 import { CarProfile, createSedanProfile, createSupercarProfile } from './CarProfile';
 import { MeshDeformer, ensurePlainAttributes } from './MeshDeformer';
 import type { PrecomputedBindingData } from './MeshCacheDB';
@@ -17,6 +17,26 @@ import { GlassShatterSystem } from './GlassShatterSystem';
 import { FluidEmitFrame, FluidLeakSystem } from './FluidLeakSystem';
 
 const GEAR_RATIOS = [3.55, 2.42, 1.78, 1.36, 1.08, 0.88, 0.72] as const;
+
+let sharedTailGlowTex: CanvasTexture | null = null;
+function getSharedTaillightGlowTexture(): CanvasTexture {
+  if (sharedTailGlowTex) return sharedTailGlowTex;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    grad.addColorStop(0.0, 'rgba(255, 195, 180, 1.0)');
+    grad.addColorStop(0.24, 'rgba(255, 42, 42, 0.88)');
+    grad.addColorStop(0.55, 'rgba(220, 10, 22, 0.34)');
+    grad.addColorStop(1.0, 'rgba(180, 0, 12, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+  }
+  sharedTailGlowTex = new CanvasTexture(c);
+  return sharedTailGlowTex;
+}
 
 /**
  * SoftBodyVehicle (JBeam High-Frequency Architecture)
@@ -240,8 +260,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   private engineBroken = false;
   private readonly headlightL: SpotLight;
   private readonly headlightR: SpotLight;
-  private readonly taillightL: PointLight;
-  private readonly taillightR: PointLight;
+  private readonly rearBounceLight: PointLight;
+  private readonly tailHaloL: Sprite;
+  private readonly tailHaloR: Sprite;
+  private readonly tailHaloMat: SpriteMaterial;
   private readonly radiatorNode: number;
   private readonly oilPanNodeA: number;
   private readonly oilPanNodeB: number;
@@ -1118,17 +1140,34 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.root.add(this.headlightR);
     this.root.add(this.headlightR.target);
 
-    // Twin rear taillight PointLights positioned directly at the left & right rear light housings
+    // Single lightweight red PointLight centered right behind the rear bumper (castShadow=false, ~4m range)
     const tlX = P.width * 0.36;
     const tlY = Math.max(0.68, P.beltY(-P.halfL + 0.14) - 0.03);
-    const tlZ = -P.halfL - 0.08;
-    this.taillightL = new PointLight(0xff1022, 0, 12, 1.5);
-    this.taillightL.position.set(tlX, tlY, tlZ);
-    this.root.add(this.taillightL);
+    const tlZ = -P.halfL - 0.16;
+    this.rearBounceLight = new PointLight(0xff1100, 0, 4.0, 1.6);
+    this.rearBounceLight.position.set(0, tlY - 0.08, tlZ);
+    this.rearBounceLight.castShadow = false;
+    this.root.add(this.rearBounceLight);
 
-    this.taillightR = new PointLight(0xff1022, 0, 12, 1.5);
-    this.taillightR.position.set(-tlX, tlY, tlZ);
-    this.root.add(this.taillightR);
+    // Subtle optical crimson taillight bloom halos (zero post-processing cost)
+    this.tailHaloMat = new SpriteMaterial({
+      map: getSharedTaillightGlowTexture(),
+      color: 0xff1100,
+      transparent: true,
+      opacity: 0.12,
+      blending: AdditiveBlending,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    this.tailHaloL = new Sprite(this.tailHaloMat);
+    this.tailHaloL.position.set(tlX, tlY, -P.halfL - 0.04);
+    this.tailHaloL.scale.set(0.62, 0.31, 1);
+    this.root.add(this.tailHaloL);
+
+    this.tailHaloR = new Sprite(this.tailHaloMat);
+    this.tailHaloR.position.set(-tlX, tlY, -P.halfL - 0.04);
+    this.tailHaloR.scale.set(0.62, 0.31, 1);
+    this.root.add(this.tailHaloR);
 
     this.baseline.track(this.solver.rest);
     this.telemetry = {
@@ -1384,9 +1423,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const autoHold = !this.lateralSledActive && Math.abs(drive) < 0.02 && Math.abs(vForward) < 0.85 && this.autopilotSpeed === 0;
 
     const vSteer = Math.abs(vForward);
-    // Progressive speed-sensitive steering curve + steering rack damage / lock after major front impacts
+    // Responsive low-speed steering lock (44.7 deg) tapering smoothly at highway speed + rack damage support
     const rackEfficiency = Math.max(0.28, 1 - this.steeringDmg * 0.72);
-    const maxSteer = (0.64 / (1 + Math.pow(vSteer / 14.5, 1.35))) * rackEfficiency;
+    const maxSteer = (0.78 / (1 + Math.pow(vSteer / 16.5, 1.35))) * rackEfficiency;
     const rawTarget = -inp.steer * maxSteer + this.steeringBias;
     if (this.steeringLocked) {
       // Steering rack jammed solid — player input can barely flex the bent column (±0.035 rad)
@@ -1396,8 +1435,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const isCentering = Math.abs(inp.steer) < 0.05 || Math.sign(rawTarget - this.steeringBias) !== Math.sign(this.steerAngle - this.steeringBias);
       const sens = Math.max(0.45, Math.min(1.6, this.steeringSensitivity)) * rackEfficiency;
       const steerRate = (isCentering
-        ? (5.4 + Math.min(4.0, vSteer * 0.22)) * rackEfficiency
-        : (3.6 + (1 - Math.min(1, vSteer / 24)) * 1.6) * sens) * h;
+        ? (6.4 + Math.min(4.0, vSteer * 0.24)) * rackEfficiency
+        : (5.2 + (1 - Math.min(1, vSteer / 20)) * 3.4) * sens) * h;
       this.steerAngle += Math.max(-steerRate, Math.min(steerRate, rawTarget - this.steerAngle));
     }
 
@@ -1407,7 +1446,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const wb = Math.max(2.0, this.profile.frontAxleZ - this.profile.rearAxleZ);
       const halfT = this.profile.trackHalf;
       const turnR = wb / Math.tan(Math.abs(this.steerAngle));
-      const inner = Math.atan(wb / Math.max(0.85, turnR - halfT));
+      const inner = Math.atan(wb / Math.max(0.70, turnR - halfT));
       const outer = Math.atan(wb / (turnR + halfT));
       if (this.steerAngle > 0) {
         steerFL = inner;
@@ -1419,7 +1458,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
 
     // ---- 7-speed transmission, realistic redline rev-limiter fuel cut & engine damage power loss
-    const gRatio = this.gear === -1 ? 3.1 : GEAR_RATIOS[Math.max(0, Math.min(6, this.autoGear - 1))];
+    // Reverse uses exact 1st-gear ratio & full 1st-gear torque
+    const gRatio = this.gear === -1 ? GEAR_RATIOS[0] : GEAR_RATIOS[Math.max(0, Math.min(6, this.autoGear - 1))];
     const isSupercar = this.profile.width > 1.98 && this.profile.height < 1.25;
     const isMuscle = this.totalMass > 1750;
     const baseRedline = isSupercar ? 8000 : isMuscle ? 6800 : 7600;
@@ -1454,7 +1494,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       this.maxDriveForce * Math.max(0.15, enginePowerFactor),
       ((this.enginePower * enginePowerFactor) / Math.max(4.5, Math.abs(vForward))) * torqueCurve * Math.min(1.25, 0.62 + gRatio * 0.22),
     );
-    let driveForce = drive * rawDrive * clutchFactor * revLimitFactor * (this.gear === -1 ? 0.48 : 1);
+    let driveForce = drive * rawDrive * clutchFactor * revLimitFactor;
     // Over-rev engine braking if wheel speed exceeds current gear's redline (e.g. aggressive downshift)
     if (coupledRpmNow > effectiveRedline + 60 && !this.lateralSledActive) {
       driveForce -= Math.sign(vForward || this.gear) * Math.min(3600, (coupledRpmNow - effectiveRedline) * 4.5);
@@ -1676,7 +1716,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     if (groundedCount >= 2 && Yy > 0.72 && !this.lateralSledActive) {
       const wb = Math.max(2.2, this.profile.frontAxleZ - this.profile.rearAxleZ);
       const cgH = 0.56;
-      const pitchCouple = Math.max(-920, Math.min(1850, (totalLongForce * cgH) / wb));
+      const pitchCouple = Math.max(-480, Math.min(1850, (totalLongForce * cgH) / wb));
       const rollCouple = Math.max(-1350, Math.min(1350, totalLatForce * 0.14));
       if (Math.abs(pitchCouple) > 25 || Math.abs(rollCouple) > 25) {
         for (let w = 0; w < 4; w++) {
@@ -1684,8 +1724,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           if (!W.contact || W.detached) continue;
           // Under braking (pitchCouple < 0), compress front mildly and keep rear planted instead of lifting high
           const fPitch = W.front
-            ? (pitchCouple < 0 ? pitchCouple * 0.85 : pitchCouple)
-            : (pitchCouple < 0 ? -pitchCouple * 0.32 : -pitchCouple * 0.85);
+            ? (pitchCouple < 0 ? pitchCouple * 0.5 : pitchCouple)
+            : (pitchCouple < 0 ? -pitchCouple * 0.3 : -pitchCouple * 0.85);
           const fRoll = W.left ? rollCouple : -rollCouple;
           const fVert = fPitch + fRoll;
           const wn = W.nodes, ww = W.weights;
@@ -2752,9 +2792,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const brakeLit = this.input.brake > 0.05 || this.input.handbrake > 0;
     const speedKmhNow = Math.abs(this.speed) * 3.6;
     const absFlash = this.absActive && speedKmhNow > 25 && Math.sin(this.absPhase * 0.55) > 0;
-    // Make the actual red taillight LED lenses blaze brightly (idle -> night running -> brake -> blazing ABS strobe)
-    const tailEmissive = absFlash ? 9.5 : brakeLit ? 4.8 : hlOn ? 1.65 : 0.35;
-    const tailHex = absFlash ? 0xff4d58 : brakeLit ? 0xff1e2c : hlOn ? 0xd80a16 : 0x7a040c;
+    // Modern LED taillight signature: 1.5 running-light glow in dark/headlights, 4.5 intense flare on brake
+    const tailEmissive = absFlash ? 11.0 : brakeLit ? 7.5 : hlOn ? 2.8 : 0.7;
+    const tailHex = absFlash ? 0xff3a1e : brakeLit ? 0xff1800 : hlOn ? 0xff1800 : 0x990a00;
     this.src.materials.taillight.emissive.setHex(tailHex);
     this.src.materials.taillight.emissiveIntensity = tailEmissive;
     if (this.src.taillightMaterials) {
@@ -2764,12 +2804,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         tm.emissiveIntensity = tailEmissive;
       }
     }
-    const rearGlow = absFlash ? 9.5 : brakeLit ? 4.2 : hlOn ? 0.85 : 0;
-    const rearDist = absFlash ? 11 : brakeLit ? 7.5 : 4.5;
-    this.taillightL.intensity = rearGlow;
-    this.taillightL.distance = rearDist;
-    this.taillightR.intensity = rearGlow;
-    this.taillightR.distance = rearDist;
+    // Crisp self-lit LED taillight lenses only (no license-plate PointLight spill or floating halo orb)
+    this.rearBounceLight.intensity = 0;
+    this.tailHaloL.visible = false;
+    this.tailHaloR.visible = false;
   }
 
   private frameFromRender(W: Float32Array): void {
@@ -2936,6 +2974,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   }
 
   dispose(): void {
+    this.tailHaloMat.dispose();
     this.root.removeFromParent();
     this.glass.dispose();
     this.fluids.group.removeFromParent();
@@ -3652,10 +3691,21 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
         sm.metalness = 0.92;
         sm.roughness = 0.42;
         sm.envMapIntensity = 1.25;
-      } else if (/Taillights|Red_Light|brake_?light|redglass|ARm4_taillight|ARm4_chmsl/i.test(sm.name)) {
-        sm.color?.setHex(0xb80814);
-        sm.emissive?.setHex(0xff0a18);
-        sm.emissiveIntensity = 0.45;
+      } else if (/ARm4_glass_head_tinted|taillightglass|trunklight.*tinted/i.test(`${sm.name} ${e.path}`)) {
+        // Make outer smoked taillight lens cover crystal-clear so the glowing OLED snake LEDs behind it pop cleanly
+        sm.transparent = true;
+        sm.opacity = 0.14;
+        sm.depthWrite = false;
+        sm.roughness = 0.04;
+        sm.color?.setHex(0x28080a);
+      } else if (
+        /taillight|tail_?light|rear_?light|red_?light|brake_?light|redglass|ARm4_taillight|ARm4_chmsl/i.test(`${sm.name} ${e.path}`) &&
+        !/brakepedal|brakedisc|glass_head|taillightglass/i.test(`${sm.name} ${e.path}`)
+      ) {
+        sm.color?.setHex(0xff1100);
+        sm.emissive?.setHex(0xff1100);
+        // Preserve existing emissiveMap on the GLB material if present
+        sm.emissiveIntensity = 1.5;
         sm.toneMapped = false;
         taillightMaterials.push(sm);
       } else if (

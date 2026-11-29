@@ -2010,6 +2010,7 @@ export class CrashArena implements CollisionWorld {
     return g;
   }
 
+
   dispose(): void {
     this.radarTex?.dispose();
     this.group.traverse((o) => {
@@ -2027,6 +2028,7 @@ export class CrashArena implements CollisionWorld {
     this.group.clear();
   }
 }
+
 
 // ================================================================ Geometry & Texture Helpers
 

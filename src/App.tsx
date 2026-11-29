@@ -21,6 +21,7 @@ import { CarSelectorModal } from './components/CarSelectorModal';
 import { SettingsModal } from './components/SettingsModal';
 import { PauseMenu } from './components/PauseMenu';
 import { ArenaMapOverlay } from './components/ArenaMapOverlay';
+import { MetalBrakePedalSvg, MetalGasPedalSvg, MetalSteerArrowSvg } from './components/MetalTouchControls';
 import type { ArenaMapZone } from './engine/CrashArena';
 import {
   DEFAULT_SETTINGS,
@@ -277,37 +278,50 @@ export function App(): React.ReactElement {
     }, 80);
   };
 
+  const inFlightSelectRef = useRef<{ carId: string; promise: Promise<void> } | null>(null);
+
   const handleSelectCar = async (opt: CarOption) => {
     const eng = engineRef.current;
     if (!eng) return;
     setChosenCarId(opt.id);
     setLastSelectedCarId(opt.id);
-    if (eng.activeCarId === opt.id) {
+    if (eng.activeCarId === opt.id && !inFlightSelectRef.current) {
       captureCarThumb(opt.id);
+      return;
+    }
+    if (inFlightSelectRef.current?.carId === opt.id) {
+      await inFlightSelectRef.current.promise;
       return;
     }
     const seq = ++loadSeqRef.current;
     const cleanName = opt.name.replace(/\s*\((public\/|Saved)\)$/i, '');
     setLoadingState({ title: cleanName, step: 'Loading', pct: 10 });
-    try {
-      await eng.selectCar(opt, (step, pct) => {
+    const run = (async () => {
+      try {
+        await eng.selectCar(opt, (step, pct) => {
+          if (seq === loadSeqRef.current) {
+            setLoadingState({ title: cleanName, step, pct });
+          }
+        });
         if (seq === loadSeqRef.current) {
-          setLoadingState({ title: cleanName, step, pct });
+          eng.applySettings(settingsRef.current);
+          setStats(eng.collectStats());
+          const shot = eng.captureStudioPortrait(0.88);
+          if (shot) saveStudioThumb(opt.id, shot);
         }
-      });
-      if (seq === loadSeqRef.current) {
-        eng.applySettings(settingsRef.current);
-        setStats(eng.collectStats());
-        const shot = eng.captureStudioPortrait(0.88);
-        if (shot) saveStudioThumb(opt.id, shot);
+      } catch (err) {
+        console.error('[FlexWeb] Car switch failed:', err);
+      } finally {
+        if (inFlightSelectRef.current?.carId === opt.id) {
+          inFlightSelectRef.current = null;
+        }
+        if (seq === loadSeqRef.current) {
+          setLoadingState(null);
+        }
       }
-    } catch {
-      // Handled gracefully
-    } finally {
-      if (seq === loadSeqRef.current) {
-        setLoadingState(null);
-      }
-    }
+    })();
+    inFlightSelectRef.current = { carId: opt.id, promise: run };
+    await run;
   };
 
   // Sync Engine demo mode, overhead map zoom & pause state whenever screen changes
@@ -442,12 +456,22 @@ export function App(): React.ReactElement {
   }, [screen, loadingState]);
 
   const [headlightsOn, setHeadlightsOn] = useState(false);
+  const [camDrawerOpen, setCamDrawerOpen] = useState(false);
   const clusterRef = useRef<MotorsportClusterHandle | null>(null);
   const wheelSvgRef = useRef<SVGSVGElement | null>(null);
-  const brakeFillRef = useRef<HTMLDivElement | null>(null);
+  const brakeFaceRef = useRef<HTMLDivElement | null>(null);
   const brakePctRef = useRef<HTMLSpanElement | null>(null);
-  const gasFillRef = useRef<HTMLDivElement | null>(null);
+  const gasFaceRef = useRef<HTMLDivElement | null>(null);
   const gasPctRef = useRef<HTMLSpanElement | null>(null);
+  const brakePtrIdRef = useRef<number | null>(null);
+  const gasPtrIdRef = useRef<number | null>(null);
+
+  const applyPedalDepress = (el: HTMLDivElement | null, val: number) => {
+    if (!el) return;
+    const v = Math.max(0, Math.min(1, val));
+    el.style.transform = `perspective(260px) rotateX(${(v * 28).toFixed(1)}deg) translateY(${(v * 8).toFixed(1)}px) scale(${(1 - v * 0.09).toFixed(3)})`;
+    el.style.filter = `brightness(${(1 - v * 0.28).toFixed(2)}) drop-shadow(0 ${(10 - v * 8).toFixed(1)}px ${(14 - v * 10).toFixed(1)}px rgba(0, 0, 0, ${(0.62 - v * 0.24).toFixed(2)}))`;
+  };
 
   // Boot 3D Engine & discover cars
   useEffect(() => {
@@ -789,7 +813,10 @@ export function App(): React.ReactElement {
           slides={menuSlides}
           activeCarName={chosenCar?.name.replace(/\s*\((public\/|Saved)\)$/i, '') ?? 'BMW M4 F82'}
           fps={stats?.fps ?? 60}
-          onOpenMaps={() => { engineRef.current?.unlockAudio(); setScreen('maps'); }}
+          onPlay={() => {
+            engineRef.current?.unlockAudio();
+            setScreen('maps');
+          }}
           onOpenCars={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('cars'); }}
           onOpenSettings={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('settings'); }}
           onBackHome={() => setScreen('menu')}
@@ -819,8 +846,16 @@ export function App(): React.ReactElement {
             })();
           }}
           onDeleteSavedCar={(opt) => void handleDeleteSavedCar(opt)}
-          confirmLabel={returnScreen === 'paused' ? 'Resume with This Vehicle' : 'Start on Crash Test Arena'}
-          onConfirmPlay={(car) => { void launchArenaPlay(car); }}
+          confirmLabel={returnScreen === 'paused' ? 'Resume with This Vehicle' : 'Select'}
+          onConfirmPlay={(car) => {
+            if (returnScreen === 'menu') {
+              setChosenCarId(car.id);
+              setLastSelectedCarId(car.id);
+              setScreen('menu');
+            } else {
+              void launchArenaPlay(car);
+            }
+          }}
           onClose={() => setScreen(returnScreen)}
         />
       )}
@@ -863,117 +898,177 @@ export function App(): React.ReactElement {
       {/* ---------------- 5. Ultra-Clean In-Game Minimalist HUD ---------------- */}
       {screen === 'playing' && (
         <>
-          {/* Top-left: single clean PAUSE (Esc) button + ultra-compact quick strip */}
-          <div className="bng-ingame-topleft">
-            <button
-              id="pause-menu-btn"
-              type="button"
-              className="bng-pause-pill"
-              title="Pause (Esc)"
-              onClick={() => setScreen('paused')}
-            >
-              <span>❚❚</span>
-              {!isPhone && <span>PAUSE</span>}
-              {!isPhone && !device.isTouch && <kbd>Esc</kbd>}
-            </button>
+          {/* Top-left: Brushed-Steel & Carbon-Fiber FLEXWEB Game Header */}
+          <header className="fx-metal-header" aria-label="Game Controls Header">
+            <div className="fx-metal-topbar">
+              <span className="fx-metal-brand">FLEXWEB</span>
+              <div className="fx-metal-sheen" />
+            </div>
 
-            {settings.showHud && (
-              <div className="bng-quick-strip">
-                <button
-                  id="quick-map-btn"
-                  type="button"
-                  className="btn"
-                  title="Arena Map"
-                  onClick={() => setScreen('mapview')}
-                >
-                  {isPhone ? '🗺' : 'Map'}
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  title="Cycle Camera"
-                  onClick={() => {
-                    const eng = engineRef.current;
-                    if (!eng) return;
-                    const idx = CAMERA_MODES.findIndex((m) => m.id === eng.cameraMode);
-                    eng.setCameraMode(CAMERA_MODES[(idx + 1) % CAMERA_MODES.length].id);
-                  }}
-                >
-                  {isPhone ? `🎥 ${stats?.cameraMode ?? 'chase'}` : `Cam: ${stats?.cameraMode ?? 'chase'}`}
-                </button>
-                <button
-                  id="toggle-nodes-btn"
-                  type="button"
-                  className={`btn ${stats?.showLattice ? 'active' : ''}`}
-                  title="Show JBeam Nodes & Beams with maximum Ghost bodywork"
-                  onClick={() => {
-                    const eng = engineRef.current;
-                    if (!eng) return;
-                    const nextOn = !eng.showLattice;
-                    eng.setShowLattice(nextOn);
-                    eng.setBodyOpacity(nextOn ? 0.18 : 1.0);
-                  }}
-                >
-                  Nodes: {stats?.showLattice ? 'ON' : 'OFF'}
-                </button>
-                <button
-                  type="button"
-                  className={`btn ${stats?.timeScale === 0.25 ? 'active' : ''}`}
-                  title="Toggle Slow Motion"
-                  onClick={() => {
-                    const eng = engineRef.current;
-                    if (!eng) return;
-                    eng.loop.timeScale = eng.loop.timeScale === 1 ? 0.25 : 1;
-                  }}
-                >
-                  {stats?.timeScale === 0.25 ? '0.25x' : '1x'}
-                </button>
-                <button
-                  id="toggle-fullscreen-btn"
-                  type="button"
-                  className={`btn ${isFullscreen ? 'active' : ''}`}
-                  title={isFullscreen ? 'Exit Fullscreen' : 'Enter True Fullscreen'}
-                  onClick={toggleFullscreen}
-                >
-                  {isPhone ? '⛶' : isFullscreen ? '⛶ Exit' : '⛶ Full'}
-                </button>
-                <button
-                  id="toggle-headlights-btn"
-                  type="button"
-                  className={`btn ${headlightsOn ? 'active' : ''}`}
-                  title="Phares (L)"
-                  onClick={() => {
-                    const eng = engineRef.current;
-                    if (!eng) return;
-                    setHeadlightsOn(eng.toggleHeadlights());
-                  }}
-                >
-                  {isPhone ? '💡' : headlightsOn ? 'Phares: ON' : 'Phares'}
-                </button>
-                <button
-                  id="repair-vehicle-btn"
-                  type="button"
-                  className="btn btn-repair"
-                  title="Réparer la voiture sur place"
-                  onClick={() => engineRef.current?.repairInPlace()}
-                >
-                  {isPhone ? '🔧' : 'Réparer'}
-                </button>
-                <button
-                  id="reset-vehicle-btn"
-                  type="button"
-                  className="btn btn-reset"
-                  title="Reset Vehicle (R)"
-                  onClick={() => engineRef.current?.reset()}
-                >
-                  {isPhone ? '↺' : 'Reset (R)'}
-                </button>
-                <span className="device-badge hud-device-badge" title={`Detected: ${device.label} (${device.viewportWidth}×${device.viewportHeight})`}>
-                  {device.label}
-                </span>
+            <div className="fx-metal-tray">
+              <button
+                id="pause-menu-btn"
+                type="button"
+                className="fx-alu-btn"
+                title="Pause (Esc)"
+                onClick={() => setScreen('paused')}
+              >
+                <svg viewBox="0 0 16 16" className="fx-alu-ico" aria-hidden="true">
+                  <rect x="3" y="2.5" width="3.5" height="11" rx="0.8" fill="currentColor" />
+                  <rect x="9.5" y="2.5" width="3.5" height="11" rx="0.8" fill="currentColor" />
+                </svg>
+                <span>PAUSE</span>
+              </button>
+
+              {settings.showHud && (
+                <>
+                  <button
+                    id="quick-map-btn"
+                    type="button"
+                    className="fx-alu-btn"
+                    title="Arena Map (M)"
+                    onClick={() => setScreen('mapview')}
+                  >
+                    <svg viewBox="0 0 16 16" className="fx-alu-ico" aria-hidden="true">
+                      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                      <ellipse cx="8" cy="8" rx="2.7" ry="6" fill="none" stroke="currentColor" strokeWidth="1.2" />
+                      <line x1="2.2" y1="8" x2="13.8" y2="8" stroke="currentColor" strokeWidth="1.2" />
+                    </svg>
+                    <span>MAP</span>
+                  </button>
+
+                  <button
+                    id="cam-drawer-btn"
+                    type="button"
+                    className={`fx-alu-btn ${camDrawerOpen ? 'active' : ''}`}
+                    title={`Camera: ${stats?.cameraMode ?? 'chase'} (C)`}
+                    onClick={() => setCamDrawerOpen((v) => !v)}
+                  >
+                    <svg viewBox="0 0 18 16" className="fx-alu-ico" aria-hidden="true">
+                      <rect x="1.5" y="4" width="10.5" height="8" rx="1.6" fill="currentColor" />
+                      <polygon points="12.5,6.2 16.5,3.8 16.5,12.2 12.5,9.8" fill="currentColor" />
+                    </svg>
+                    <span>CAM</span>
+                    <span className="fx-alu-caret">{camDrawerOpen ? '▴' : '▾'}</span>
+                  </button>
+
+                  <button
+                    id="toggle-nodes-btn"
+                    type="button"
+                    className={`fx-alu-btn ${stats?.showLattice ? 'active' : ''}`}
+                    title="Show JBeam Nodes & Beams (B)"
+                    onClick={() => {
+                      const eng = engineRef.current;
+                      if (!eng) return;
+                      const nextOn = !eng.showLattice;
+                      eng.setShowLattice(nextOn);
+                      eng.setBodyOpacity(nextOn ? 0.18 : 1.0);
+                    }}
+                  >
+                    <svg viewBox="0 0 16 16" className="fx-alu-ico" aria-hidden="true">
+                      <line x1="8" y1="3.5" x2="3.5" y2="12" stroke="currentColor" strokeWidth="1.6" />
+                      <line x1="8" y1="3.5" x2="12.5" y2="12" stroke="currentColor" strokeWidth="1.6" />
+                      <circle cx="8" cy="3.5" r="2.1" fill="currentColor" />
+                      <circle cx="3.5" cy="12" r="2.1" fill="currentColor" />
+                      <circle cx="12.5" cy="12" r="2.1" fill="currentColor" />
+                    </svg>
+                    <span>NODES</span>
+                  </button>
+
+                  <button
+                    id="toggle-fullscreen-btn"
+                    type="button"
+                    className={`fx-alu-btn ${isFullscreen ? 'active' : ''}`}
+                    title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+                    onClick={toggleFullscreen}
+                  >
+                    <svg viewBox="0 0 16 16" className="fx-alu-ico" aria-hidden="true">
+                      <path d="M2 6V2h4M14 6V2h-4M2 10v4h4M14 10v4h-4" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                    <span>{isPhone ? 'FULL' : 'FULL SCREEN'}</span>
+                  </button>
+
+                  <button
+                    id="reset-vehicle-btn"
+                    type="button"
+                    className="fx-alu-btn"
+                    title="Respawn Vehicle (R)"
+                    onClick={() => engineRef.current?.reset()}
+                  >
+                    <svg viewBox="0 0 16 16" className="fx-alu-ico" aria-hidden="true">
+                      <path d="M13 8a5 5 0 1 1-1.4-3.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+                      <polygon points="13.8,2.2 13.8,6.2 9.8,6.2" fill="currentColor" />
+                    </svg>
+                    <span>RESPAWN</span>
+                  </button>
+
+                  <button
+                    id="repair-vehicle-btn"
+                    type="button"
+                    className="fx-alu-btn"
+                    title="Réparer sur place"
+                    onClick={() => engineRef.current?.repairInPlace()}
+                  >
+                    <svg viewBox="0 0 16 16" className="fx-alu-ico" aria-hidden="true">
+                      <path d="M10.8 2.4a3.3 3.3 0 0 0-3.9 4.2L2.6 10.9a1.4 1.4 0 0 0 2 2l4.3-4.3a3.3 3.3 0 0 0 4.2-3.9l-2 2-1.6-.4-.4-1.6 1.7-2.3z" fill="currentColor" />
+                    </svg>
+                    <span>REPAIR</span>
+                  </button>
+
+                  <button
+                    id="toggle-headlights-btn"
+                    type="button"
+                    className={`fx-alu-btn compact ${headlightsOn ? 'active' : ''}`}
+                    title="Phares (L)"
+                    onClick={() => {
+                      const eng = engineRef.current;
+                      if (!eng) return;
+                      setHeadlightsOn(eng.toggleHeadlights());
+                    }}
+                  >
+                    <span>{headlightsOn ? 'LIGHTS ON' : 'LIGHTS'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`fx-alu-btn compact ${stats?.timeScale === 0.25 ? 'active' : ''}`}
+                    title="Slow Motion (T)"
+                    onClick={() => {
+                      const eng = engineRef.current;
+                      if (!eng) return;
+                      eng.loop.timeScale = eng.loop.timeScale === 1 ? 0.25 : 1;
+                    }}
+                  >
+                    <span>{stats?.timeScale === 0.25 ? '0.25×' : '1×'}</span>
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* Camera Modes Dropdown Drawer */}
+            {settings.showHud && camDrawerOpen && (
+              <div className="fx-cam-drawer" role="menu" aria-label="Camera Modes">
+                {CAMERA_MODES.map((m) => {
+                  const isActive = (stats?.cameraMode ?? 'chase') === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      role="menuitem"
+                      className={`fx-cam-item ${isActive ? 'active' : ''}`}
+                      onClick={() => {
+                        engineRef.current?.setCameraMode(m.id);
+                        setCamDrawerOpen(false);
+                      }}
+                    >
+                      <span>{m.label}</span>
+                      {isActive && <span className="fx-cam-dot" />}
+                    </button>
+                  );
+                })}
               </div>
             )}
-          </div>
+          </header>
 
           {/* Bottom-Center: Side-Oriented Horizontal Vehicle Diagnostics + Live Breakage Alerts ABOVE */}
           {settings.showHud && settings.showDiagnostics && (
@@ -1045,30 +1140,30 @@ export function App(): React.ReactElement {
                     <button
                       id="touch-steer-left"
                       type="button"
-                      className={`touch-btn ${touchPressed.left ? 'pressed' : ''}`}
+                      aria-label="Steer Left"
+                      className={`metal-steer-btn left ${touchPressed.left ? 'pressed' : ''}`}
                       onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); setTouch('left', true); }}
                       onPointerUp={() => setTouch('left', false)}
                       onPointerCancel={() => setTouch('left', false)}
                     >
-                      <span>◀</span>
-                      <span>LEFT</span>
+                      <MetalSteerArrowSvg dir="left" />
                     </button>
                     <button
                       id="touch-steer-right"
                       type="button"
-                      className={`touch-btn ${touchPressed.right ? 'pressed' : ''}`}
+                      aria-label="Steer Right"
+                      className={`metal-steer-btn right ${touchPressed.right ? 'pressed' : ''}`}
                       onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); setTouch('right', true); }}
                       onPointerUp={() => setTouch('right', false)}
                       onPointerCancel={() => setTouch('right', false)}
                     >
-                      <span>▶</span>
-                      <span>RIGHT</span>
+                      <MetalSteerArrowSvg dir="right" />
                     </button>
                   </>
                 )}
               </div>
 
-              {/* Right: Shift Buttons directly ABOVE Pedals + Handbrake + Analog Brake & Gas Pedals */}
+              {/* Right: Shift Buttons directly ABOVE Pedals + Handbrake + Brushed-Aluminum Analog Brake & Gas Pedals */}
               <div className="touch-right-stack">
                 {settings.transmissionMode !== 'auto' && (
                   <div className="touch-shift-row">
@@ -1099,7 +1194,7 @@ export function App(): React.ReactElement {
                   </div>
                 )}
 
-                <div className="touch-pad-group touch-pedals-row">
+                <div className="touch-pad-group touch-pedals-row metal-pedals-row">
                   <button
                     id="touch-handbrake"
                     type="button"
@@ -1119,54 +1214,59 @@ export function App(): React.ReactElement {
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={Math.round((analogUI.brake || (touchPressed.brake ? 1 : 0)) * 100)}
-                    className={`touch-pedal pedal-stop ${analogUI.brake > 0.05 || touchPressed.brake ? 'pressed' : ''}`}
+                    className={`metal-pedal-slot brake ${analogUI.brake > 0.05 || touchPressed.brake ? 'pressed' : ''}`}
                     onPointerDown={(e) => {
                       e.currentTarget.setPointerCapture(e.pointerId);
+                      brakePtrIdRef.current = e.pointerId;
                       engineRef.current?.unlockAudio();
                       if (settings.analogPedals) {
                         const rect = e.currentTarget.getBoundingClientRect();
                         const val = Math.max(0.15, Math.min(1, (rect.bottom - e.clientY) / rect.height));
                         analogTouchRef.current.brake = val;
+                        applyPedalDepress(brakeFaceRef.current, val);
+                        if (brakePctRef.current) brakePctRef.current.textContent = `${Math.round(val * 100)}%`;
                         setAnalogUI((prev) => ({ ...prev, brake: val }));
                         syncVehicleInputs();
                       } else {
+                        applyPedalDepress(brakeFaceRef.current, 1);
                         setTouch('brake', true);
                       }
                     }}
                     onPointerMove={(e) => {
-                      if (!settings.analogPedals || e.buttons === 0) return;
+                      if (!settings.analogPedals || brakePtrIdRef.current !== e.pointerId) return;
                       const rect = e.currentTarget.getBoundingClientRect();
                       const val = Math.max(0.05, Math.min(1, (rect.bottom - e.clientY) / rect.height));
                       analogTouchRef.current.brake = val;
-                      const pct = Math.round(val * 100);
-                      if (brakeFillRef.current) brakeFillRef.current.style.height = `${pct}%`;
-                      if (brakePctRef.current) brakePctRef.current.textContent = `${pct}%`;
+                      applyPedalDepress(brakeFaceRef.current, val);
+                      if (brakePctRef.current) brakePctRef.current.textContent = `${Math.round(val * 100)}%`;
                       syncVehicleInputs();
                     }}
-                    onPointerUp={() => {
+                    onPointerUp={(e) => {
+                      if (brakePtrIdRef.current !== null && brakePtrIdRef.current !== e.pointerId) return;
+                      brakePtrIdRef.current = null;
                       analogTouchRef.current.brake = 0;
-                      if (brakeFillRef.current) brakeFillRef.current.style.height = '0%';
-                      if (brakePctRef.current) brakePctRef.current.textContent = settings.analogPedals ? '0%' : 'REV';
+                      applyPedalDepress(brakeFaceRef.current, 0);
+                      if (brakePctRef.current) brakePctRef.current.textContent = settings.analogPedals ? '0%' : '';
                       setAnalogUI((prev) => ({ ...prev, brake: 0 }));
                       setTouch('brake', false);
                     }}
                     onPointerCancel={() => {
+                      brakePtrIdRef.current = null;
                       analogTouchRef.current.brake = 0;
-                      if (brakeFillRef.current) brakeFillRef.current.style.height = '0%';
-                      if (brakePctRef.current) brakePctRef.current.textContent = settings.analogPedals ? '0%' : 'REV';
+                      applyPedalDepress(brakeFaceRef.current, 0);
+                      if (brakePctRef.current) brakePctRef.current.textContent = settings.analogPedals ? '0%' : '';
                       setAnalogUI((prev) => ({ ...prev, brake: 0 }));
                       setTouch('brake', false);
                     }}
                   >
-                    <div
-                      ref={brakeFillRef}
-                      className="touch-pedal-fill brake"
-                      style={{ height: `${Math.round((settings.analogPedals ? analogUI.brake : touchPressed.brake ? 1 : 0) * 100)}%` }}
-                    />
-                    <span className="touch-pedal-label">BRAKE</span>
-                    <span ref={brakePctRef} className="touch-pedal-pct">
-                      {settings.analogPedals ? `${Math.round(analogUI.brake * 100)}%` : 'REV'}
-                    </span>
+                    <div ref={brakeFaceRef} className="metal-pedal-face">
+                      <MetalBrakePedalSvg />
+                    </div>
+                    {settings.analogPedals && (
+                      <span ref={brakePctRef} className="metal-pedal-pct">
+                        {Math.round(analogUI.brake * 100)}%
+                      </span>
+                    )}
                   </div>
 
                   <div
@@ -1176,54 +1276,59 @@ export function App(): React.ReactElement {
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={Math.round((analogUI.throttle || (touchPressed.throttle ? 1 : 0)) * 100)}
-                    className={`touch-pedal pedal-go ${analogUI.throttle > 0.05 || touchPressed.throttle ? 'pressed' : ''}`}
+                    className={`metal-pedal-slot gas ${analogUI.throttle > 0.05 || touchPressed.throttle ? 'pressed' : ''}`}
                     onPointerDown={(e) => {
                       e.currentTarget.setPointerCapture(e.pointerId);
+                      gasPtrIdRef.current = e.pointerId;
                       engineRef.current?.unlockAudio();
                       if (settings.analogPedals) {
                         const rect = e.currentTarget.getBoundingClientRect();
                         const val = Math.max(0.15, Math.min(1, (rect.bottom - e.clientY) / rect.height));
                         analogTouchRef.current.throttle = val;
+                        applyPedalDepress(gasFaceRef.current, val);
+                        if (gasPctRef.current) gasPctRef.current.textContent = `${Math.round(val * 100)}%`;
                         setAnalogUI((prev) => ({ ...prev, throttle: val }));
                         syncVehicleInputs();
                       } else {
+                        applyPedalDepress(gasFaceRef.current, 1);
                         setTouch('throttle', true);
                       }
                     }}
                     onPointerMove={(e) => {
-                      if (!settings.analogPedals || e.buttons === 0) return;
+                      if (!settings.analogPedals || gasPtrIdRef.current !== e.pointerId) return;
                       const rect = e.currentTarget.getBoundingClientRect();
                       const val = Math.max(0.05, Math.min(1, (rect.bottom - e.clientY) / rect.height));
                       analogTouchRef.current.throttle = val;
-                      const pct = Math.round(val * 100);
-                      if (gasFillRef.current) gasFillRef.current.style.height = `${pct}%`;
-                      if (gasPctRef.current) gasPctRef.current.textContent = `${pct}%`;
+                      applyPedalDepress(gasFaceRef.current, val);
+                      if (gasPctRef.current) gasPctRef.current.textContent = `${Math.round(val * 100)}%`;
                       syncVehicleInputs();
                     }}
-                    onPointerUp={() => {
+                    onPointerUp={(e) => {
+                      if (gasPtrIdRef.current !== null && gasPtrIdRef.current !== e.pointerId) return;
+                      gasPtrIdRef.current = null;
                       analogTouchRef.current.throttle = 0;
-                      if (gasFillRef.current) gasFillRef.current.style.height = '0%';
-                      if (gasPctRef.current) gasPctRef.current.textContent = settings.analogPedals ? '0%' : 'GO';
+                      applyPedalDepress(gasFaceRef.current, 0);
+                      if (gasPctRef.current) gasPctRef.current.textContent = settings.analogPedals ? '0%' : '';
                       setAnalogUI((prev) => ({ ...prev, throttle: 0 }));
                       setTouch('throttle', false);
                     }}
                     onPointerCancel={() => {
+                      gasPtrIdRef.current = null;
                       analogTouchRef.current.throttle = 0;
-                      if (gasFillRef.current) gasFillRef.current.style.height = '0%';
-                      if (gasPctRef.current) gasPctRef.current.textContent = settings.analogPedals ? '0%' : 'GO';
+                      applyPedalDepress(gasFaceRef.current, 0);
+                      if (gasPctRef.current) gasPctRef.current.textContent = settings.analogPedals ? '0%' : '';
                       setAnalogUI((prev) => ({ ...prev, throttle: 0 }));
                       setTouch('throttle', false);
                     }}
                   >
-                    <div
-                      ref={gasFillRef}
-                      className="touch-pedal-fill gas"
-                      style={{ height: `${Math.round((settings.analogPedals ? analogUI.throttle : touchPressed.throttle ? 1 : 0) * 100)}%` }}
-                    />
-                    <span className="touch-pedal-label">GAS</span>
-                    <span ref={gasPctRef} className="touch-pedal-pct">
-                      {settings.analogPedals ? `${Math.round(analogUI.throttle * 100)}%` : 'GO'}
-                    </span>
+                    <div ref={gasFaceRef} className="metal-pedal-face">
+                      <MetalGasPedalSvg />
+                    </div>
+                    {settings.analogPedals && (
+                      <span ref={gasPctRef} className="metal-pedal-pct">
+                        {Math.round(analogUI.throttle * 100)}%
+                      </span>
+                    )}
                   </div>
                 </div>
               </div>
