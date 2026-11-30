@@ -22,9 +22,44 @@ function dmgColor(dmg: number): string {
 }
 
 function partColor(state: string | undefined, fallbackDmg: number): string {
-  if (state === 'detached') return '#ef4444';
+  if (state === 'detached') return '#3f3f46';
   if (state === 'unlatched') return '#f59e0b';
   return dmgColor(fallbackDmg);
+}
+
+function partSvgProps(
+  state: string | undefined,
+  fill: string,
+  baseOpacity: number,
+  baseStroke: string,
+): {
+  fill: string;
+  fillOpacity: number;
+  stroke: string;
+  strokeDasharray?: string;
+  className?: string;
+} {
+  if (state === 'detached') {
+    return {
+      fill: '#3f3f46',
+      fillOpacity: 0.28,
+      stroke: '#71717a',
+      strokeDasharray: '3 2',
+    };
+  }
+  if (state === 'unlatched') {
+    return {
+      fill: '#f59e0b',
+      fillOpacity: Math.max(baseOpacity, 0.72),
+      stroke: '#fbbf24',
+      className: 'diag-part-unlatched',
+    };
+  }
+  return {
+    fill,
+    fillOpacity: baseOpacity,
+    stroke: baseStroke,
+  };
 }
 
 const TIRE_NAMES = ['Front Left Tire', 'Front Right Tire', 'Rear Left Tire', 'Rear Right Tire'] as const;
@@ -218,22 +253,22 @@ export const VehicleDiagnostics: React.FC<VehicleDiagnosticsProps> = ({ telemetr
             aria-label="Vehicle structural and mechanical health diagram"
           >
             {/* Rear Bumper (left) */}
-            <path d="M 10 21 Q 3 46 10 71 L 21 69 L 21 23 Z" fill={bumperRCol} fillOpacity="0.86" stroke="#0b0f17" strokeWidth="1.2" />
+            <path d="M 10 21 Q 3 46 10 71 L 21 69 L 21 23 Z" {...partSvgProps(bumperRState, bumperRCol, 0.86, '#0b0f17')} strokeWidth="1.2" />
             {/* Trunk + Fuel Tank */}
-            <path d="M 23 23 L 58 25 L 58 67 L 23 69 Z" fill={trunkCol} fillOpacity="0.46" stroke={trunkCol} strokeWidth="1.2" />
+            <path d="M 23 23 L 58 25 L 58 67 L 23 69 Z" {...partSvgProps(trunkState, trunkCol, 0.46, trunkCol)} strokeWidth="1.2" />
             <rect x="26" y="34" width="11" height="24" rx="3" fill={fuelCol} fillOpacity="0.88" stroke="#0b0f17" strokeWidth="1" />
             {/* Rear Axle */}
             <line x1="42" y1="15" x2="42" y2="77" stroke={dmgColor(m?.rearAxleDamage ?? 0)} strokeWidth="2.6" strokeLinecap="round" />
 
             {/* Left (top) & Right (bottom) Doors / Flanks */}
-            <path d="M 32 15 L 166 15 L 168 23 L 30 23 Z" fill={doorLCol} fillOpacity="0.65" stroke="#0b0f17" strokeWidth="1.1" />
-            <path d="M 30 69 L 168 69 L 166 77 L 32 77 Z" fill={doorRCol} fillOpacity="0.65" stroke="#0b0f17" strokeWidth="1.1" />
+            <path d="M 32 15 L 166 15 L 168 23 L 30 23 Z" {...partSvgProps(doorLState, doorLCol, 0.65, '#0b0f17')} strokeWidth="1.1" />
+            <path d="M 30 69 L 168 69 L 166 77 L 32 77 Z" {...partSvgProps(doorRState, doorRCol, 0.65, '#0b0f17')} strokeWidth="1.1" />
 
             {/* Survival Cell / Cabin */}
             <rect x="61" y="25" width="58" height="42" rx="7" fill={cabinCol} fillOpacity="0.48" stroke={cabinCol} strokeWidth="1.5" />
 
             {/* Front Hood (right) */}
-            <path d="M 122 25 L 178 23 L 178 69 L 122 67 Z" fill={hoodCol} fillOpacity="0.46" stroke={hoodCol} strokeWidth="1.2" />
+            <path d="M 122 25 L 178 23 L 178 69 L 122 67 Z" {...partSvgProps(hoodState, hoodCol, 0.46, hoodCol)} strokeWidth="1.2" />
 
             {/* Steering Rack (front axle) */}
             <line x1="155" y1="15" x2="155" y2="77" stroke={steerCol} strokeWidth="2.8" strokeLinecap="round" />
@@ -258,7 +293,7 @@ export const VehicleDiagnostics: React.FC<VehicleDiagnosticsProps> = ({ telemetr
             <rect x="180" y="29" width="5" height="34" rx="2" fill={radCol} fillOpacity="0.95" />
 
             {/* Front Bumper (right) */}
-            <path d="M 187 22 L 198 20 Q 206 46 198 72 L 187 70 Z" fill={bumperFCol} fillOpacity="0.86" stroke="#0b0f17" strokeWidth="1.2" />
+            <path d="M 187 22 L 198 20 Q 206 46 198 72 L 187 70 Z" {...partSvgProps(bumperFState, bumperFCol, 0.86, '#0b0f17')} strokeWidth="1.2" />
 
             {/* 4 Wheels: RL (top-left), RR (bottom-left), FL (top-right), FR (bottom-right) */}
             <rect x="29" y="4" width="26" height="10" rx="3" fill="#0b0f17" stroke={wheelCols[2]} strokeWidth="2.2" />

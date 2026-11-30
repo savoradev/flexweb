@@ -86,7 +86,7 @@ export function SettingsModal({
               className={`bng-tab-btn ${tab === 'weather' ? 'active' : ''}`}
               onClick={() => setTab('weather')}
             >
-              Météo
+              Weather
             </button>
           </nav>
 
@@ -447,13 +447,13 @@ export function SettingsModal({
               <div className="bng-settings-group">
                 <div className="bng-setting-row">
                   <div>
-                    <strong>Jour / Nuit</strong>
-                    <span>Transition douce du ciel entre le jour, le crépuscule et la nuit étoilée</span>
+                    <strong>Day / Night</strong>
+                    <span>Smooth sky transition between daytime, dusk, and starry night</span>
                   </div>
                   <div className="bng-seg-group">
                     {([
-                      { id: 'day', label: 'Jour' },
-                      { id: 'night', label: 'Nuit' },
+                      { id: 'day', label: 'Day' },
+                      { id: 'night', label: 'Night' },
                     ] as const).map((t) => (
                       <button
                         key={t.id}
@@ -469,14 +469,14 @@ export function SettingsModal({
 
                 <div className="bng-setting-row">
                   <div>
-                    <strong>Pluie HD</strong>
-                    <span>Gouttes sur carrosserie et vitres, asphalte mouillé et éclaboussures</span>
+                    <strong>HD Rain</strong>
+                    <span>Raindrops on body and glass, wet asphalt, and road spray</span>
                   </div>
                   <div className="bng-seg-group">
                     {([
                       { id: 'off', label: 'Off' },
-                      { id: 'drizzle', label: 'Bruine' },
-                      { id: 'heavy', label: 'Forte pluie' },
+                      { id: 'drizzle', label: 'Drizzle' },
+                      { id: 'heavy', label: 'Heavy Rain' },
                     ] as const).map((w) => (
                       <button
                         key={w.id}
@@ -492,8 +492,8 @@ export function SettingsModal({
 
                 <div className="bng-setting-row">
                   <div>
-                    <strong>Nuages animés</strong>
-                    <span>Nuages volumétriques légers dans le ciel</span>
+                    <strong>Animated Clouds</strong>
+                    <span>Lightweight volumetric clouds across the sky</span>
                   </div>
                   <button
                     type="button"

@@ -9,9 +9,8 @@ let sharedLoader: GLTFLoader | null = null;
 function getSharedDracoLoader(): DRACOLoader {
   if (!sharedDraco) {
     sharedDraco = new DRACOLoader();
-    // Standard Three.js Draco WASM/JS decoder path (falls back cleanly if unused by uncompressed GLBs)
-    sharedDraco.setDecoderPath('https://www.gstatic.com/draco/versioned/decoders/1.5.7/');
-    sharedDraco.setDecoderConfig({ type: 'wasm' });
+    // Fast local WASM/JS Draco decoder served from public/draco/ (zero external CDN latency)
+    sharedDraco.setDecoderPath('/draco/');
   }
   return sharedDraco;
 }

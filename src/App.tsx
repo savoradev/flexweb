@@ -22,6 +22,7 @@ import { SettingsModal } from './components/SettingsModal';
 import { PauseMenu } from './components/PauseMenu';
 import { ArenaMapOverlay } from './components/ArenaMapOverlay';
 import { MetalBrakePedalSvg, MetalGasPedalSvg, MetalSteerArrowSvg } from './components/MetalTouchControls';
+import { abortThumbnailCapture } from './engine/VehicleThumbnailCapturer';
 import type { ArenaMapZone } from './engine/CrashArena';
 import {
   DEFAULT_SETTINGS,
@@ -283,6 +284,8 @@ export function App(): React.ReactElement {
   const handleSelectCar = async (opt: CarOption) => {
     const eng = engineRef.current;
     if (!eng) return;
+    // Immediately yield any background thumbnail capture so car switching gets 100% bandwidth & CPU
+    abortThumbnailCapture();
     setChosenCarId(opt.id);
     setLastSelectedCarId(opt.id);
     if (eng.activeCarId === opt.id && !inFlightSelectRef.current) {
@@ -311,6 +314,7 @@ export function App(): React.ReactElement {
         }
       } catch (err) {
         console.error('[FlexWeb] Car switch failed:', err);
+        setChosenCarId(eng.activeCarId);
       } finally {
         if (inFlightSelectRef.current?.carId === opt.id) {
           inFlightSelectRef.current = null;
@@ -353,10 +357,11 @@ export function App(): React.ReactElement {
       GITHUB_CAR_OPTIONS[2] ?? GITHUB_CAR_OPTIONS[0], // Dodge Challenger SRT Demon
       GITHUB_CAR_OPTIONS[1] ?? GITHUB_CAR_OPTIONS[0], // McLaren P1
     ].filter(Boolean);
-    const demoZoneIds = ['wall', 'double-press', 'offset', 'pendulums', 'pole', 'rollers', 'mega-canyon', 'small-overlap'];
+    const demoZoneIds = ['wall', 'double-press', 'offset', 'pendulums', 'pole', 'mega-canyon', 'small-overlap'];
 
     let phase: 'idle' | 'running' = 'idle';
     let launchTime = 0;
+    let impactedAt = 0;
     let settledSince = 0;
     let shotTaken = false;
 
@@ -392,6 +397,7 @@ export function App(): React.ReactElement {
           if (preset) eng.launchPreset(preset);
         }
         launchTime = performance.now();
+        impactedAt = 0;
         settledSince = 0;
         shotTaken = false;
         phase = 'running';
@@ -404,19 +410,31 @@ export function App(): React.ReactElement {
     };
 
     const startTimer = window.setTimeout(() => { void runCrashCycle(); }, 450);
-    // Poll every 350ms: only switch to the next crash AFTER the car has impacted AND come to rest!
+    // Poll every 350ms: switch cleanly to the next crash after impact + settle, never getting stuck
     const watcher = window.setInterval(() => {
       const eng = engineRef.current;
       if (!eng || cancelled || busy || loadingState) return;
-      if (phase !== 'running') return;
+      if (phase === 'idle') {
+        void runCrashCycle();
+        return;
+      }
 
       const now = performance.now();
       const elapsed = now - launchTime;
       const tel = eng.vehicle.telemetry;
-      const hasImpacted = tel.peakImpactKmh > 10 || tel.brokenBeams > 0 || tel.damage.front > 0.03 || tel.damage.cabin > 0.03;
+      const hasImpacted =
+        tel.peakImpactKmh > 8 ||
+        tel.brokenBeams > 0 ||
+        tel.damage.front > 0.02 ||
+        tel.damage.rear > 0.02 ||
+        tel.damage.cabin > 0.02;
+
+      if (hasImpacted && impactedAt === 0) {
+        impactedAt = now;
+      }
 
       // Capture arena thumbnail 0.8s after impact (with fluid leaks & steam)
-      if (!shotTaken && hasImpacted && elapsed > 1800) {
+      if (!shotTaken && hasImpacted && elapsed > 1600) {
         shotTaken = true;
         window.setTimeout(() => {
           if (cancelled || !engineRef.current) return;
@@ -431,20 +449,22 @@ export function App(): React.ReactElement {
         }, 800);
       }
 
-      // Wait until the car has finished its impact and settled (speed < 4 km/h for 1.8s), or safety max 16s
-      const isSettled = hasImpacted && tel.speedKmh < 4.0 && elapsed > 3200;
+      // Advance when settled (< 6.5 km/h for 1.6s), OR 4.5s after impact, OR 12s max total
+      const isSettled = hasImpacted && tel.speedKmh < 6.5 && elapsed > 2600;
       if (isSettled) {
         if (settledSince === 0) settledSince = now;
-        if (now - settledSince >= 1800) {
+        if (now - settledSince >= 1600) {
           phase = 'idle';
           void runCrashCycle();
+          return;
         }
       } else {
         settledSince = 0;
-        if (elapsed >= 16000) {
-          phase = 'idle';
-          void runCrashCycle();
-        }
+      }
+
+      if ((impactedAt > 0 && now - impactedAt >= 4500) || elapsed >= 12000) {
+        phase = 'idle';
+        void runCrashCycle();
       }
     }, 350);
 
@@ -794,14 +814,18 @@ export function App(): React.ReactElement {
       )}
 
       {loadingState && (
-        <div className="loading-overlay" role="status" aria-live="polite">
-          <div className="loading-card loading-minimal">
-            <span className="loading-word">Loading</span>
-            <span className="loading-dots" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
+        <div className="loading-overlay fx-load-overlay" role="status" aria-live="polite">
+          <div className="fx-load-card">
+            <div className="fx-load-head">
+              <span className="fx-load-eyebrow">DOWNLOADING ASSETS</span>
+              <span className="fx-load-pct">{Math.max(0, Math.min(100, Math.round(loadingState.pct)))}%</span>
+            </div>
+            <div className="fx-load-track" aria-hidden="true">
+              <div
+                className="fx-load-fill"
+                style={{ width: `${Math.max(4, Math.min(100, Math.round(loadingState.pct)))}%` }}
+              />
+            </div>
           </div>
         </div>
       )}
@@ -828,22 +852,13 @@ export function App(): React.ReactElement {
       {screen === 'cars' && (
         <CarSelectorModal
           cars={carOptions}
-          activeCarId={chosenCarId}
+          activeCarId={engineRef.current?.activeCarId || chosenCarId}
           carThumbs={carThumbs}
           onSelectCar={handleSelectCar}
           onPickPaint={(car, hex) => {
-            void (async () => {
-              const eng = engineRef.current;
-              if (!eng) return;
-              eng.setPaintColor(hex, car.id);
-              if (eng.activeCarId !== car.id) {
-                await handleSelectCar(car);
-                if (!engineRef.current || engineRef.current.activeCarId !== car.id) return;
-                engineRef.current.setPaintColor(hex, car.id);
-              }
-              const shot = engineRef.current?.captureStudioPortrait(0.80);
-              if (shot) saveStudioThumb(car.id, shot);
-            })();
+            const eng = engineRef.current;
+            if (!eng) return;
+            eng.setPaintColor(hex, car.id);
           }}
           onDeleteSavedCar={(opt) => void handleDeleteSavedCar(opt)}
           confirmLabel={returnScreen === 'paused' ? 'Resume with This Vehicle' : 'Select'}
@@ -1006,7 +1021,7 @@ export function App(): React.ReactElement {
                     id="repair-vehicle-btn"
                     type="button"
                     className="fx-alu-btn"
-                    title="Réparer sur place"
+                    title="Repair in Place"
                     onClick={() => engineRef.current?.repairInPlace()}
                   >
                     <svg viewBox="0 0 16 16" className="fx-alu-ico" aria-hidden="true">
@@ -1348,9 +1363,9 @@ export function App(): React.ReactElement {
             <rect x="6" y="2.5" width="12" height="19" rx="2.5" />
             <line x1="10" y1="18.5" x2="14" y2="18.5" />
           </svg>
-          <h2 className="mobile-portrait-title">Mode Portrait uniquement</h2>
+          <h2 className="mobile-portrait-title">Portrait Mode Only</h2>
           <p className="mobile-portrait-sub">
-            Tournez votre téléphone à la verticale pour continuer à jouer.
+            Rotate your phone to portrait orientation to continue playing.
           </p>
         </div>
       )}

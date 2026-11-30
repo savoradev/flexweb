@@ -773,9 +773,9 @@ export class SoftBodySolver {
         const isPress = this.activeBoxIsPress[a] === 1;
 
         if (isPress && ry < hy * 0.65) {
-          const minPressY = gs.h + 0.96;
+          const minPressY = gs.h + 0.42;
           if (py[i] > minPressY) {
-            const pBottom = Math.min(0.014, hy + ry, py[i] - minPressY);
+            const pBottom = Math.min(0.045, hy + ry, py[i] - minPressY);
             this.contact(i, 0, -1, 0, pBottom, 0.94, 1);
           }
           this.vx[i] *= 0.86;
@@ -802,16 +802,23 @@ export class SoftBodySolver {
         else if (ax === 2) { nx = sg * s; nz = sg * c; }
         else ny = sg;
 
-        // Transfer kinematic velocity from swinging pendulum hammers smoothly
+        // Transfer kinematic velocity from swinging pendulum hammers with strong sideways push & low snag friction
+        let boxFriction = B[o + 8];
         if (world.getBoxVelocity && world.getBoxVelocity(boxIdx, this.kinVel)) {
           const kvx = this.kinVel[0], kvy = this.kinVel[1], kvz = this.kinVel[2];
           const relN = (kvx - this.vx[i]) * nx + (kvy - this.vy[i]) * ny + (kvz - this.vz[i]) * nz;
           if (relN > 0) {
-            const push = Math.min(relN, 18.0) * h;
+            const push = Math.min(relN * 1.4, 24.0) * h;
             px[i] += nx * push; py[i] += ny * push; pz[i] += nz * push;
+            const kick = Math.min(relN * 0.62, 12.0);
+            this.vx[i] += nx * kick + kvx * 0.25;
+            this.vy[i] += Math.max(0, ny * kick * 0.4 + 0.35);
+            this.vz[i] += nz * kick + kvz * 0.25;
           }
+          // Low tangential friction prevents body panels from snagging/hooking onto swinging hammers
+          boxFriction = 0.08;
         }
-        this.contact(i, nx, ny, nz, pen, B[o + 8], 1);
+        this.contact(i, nx, ny, nz, pen, boxFriction, 1);
       }
 
       // 3. Slow Progressive Crusher Rollers (horizontal steel drums rotating above ground)

@@ -200,6 +200,7 @@ export class EngineCore {
   private skinningWorker: Worker | null = null;
   private workerReqId = 1;
   private loadGeneration = 0;
+  private activeFetchAbort: AbortController | null = null;
   private readonly memSkinCache = new Map<string, PrecomputedBindingData[]>();
   /** Bounded LRU in-memory vehicle template cache (max 2 on mobile/4GB tablets, max 4 on desktop) for < 5ms switching. */
   private readonly vehicleTemplateCache = new BoundedVehicleTemplateCache<SoftBodyVehicle>();
@@ -1432,6 +1433,13 @@ export class EngineCore {
    */
   async selectCar(option: CarOption, onProgress?: LoadProgressCallback): Promise<void> {
     const gen = ++this.loadGeneration;
+    // Immediately abort any previous in-flight .glb network stream so bandwidth is never wasted
+    if (this.activeFetchAbort) {
+      this.activeFetchAbort.abort();
+      this.activeFetchAbort = null;
+    }
+    const abortCtrl = new AbortController();
+    this.activeFetchAbort = abortCtrl;
     const isRemote = Boolean(option.remoteUrls && option.remoteUrls.length > 0);
     // Fast path: switching paint colour between built-in GT-S variants reuses the active vehicle
     if (!option.url && !option.savedInDB && !isRemote && this.activeCarId.startsWith('builtin-') && option.id.startsWith('builtin-')) {
@@ -1460,8 +1468,17 @@ export class EngineCore {
 
     // Instant < 5 ms switching if this vehicle is already active or parked in the bounded LRU template cache
     if (this.activeCacheKey === cacheKey && this.activeCarId === option.id) {
+      if (!this.vehicle.root.parent) this.scene.add(this.vehicle.root);
+      if (!this.vehicle.glass.mesh.parent) this.scene.add(this.vehicle.glass.mesh);
+      if (!this.vehicle.fluids.group.parent) this.scene.add(this.vehicle.fluids.group);
+      this.vehicle.root.visible = true;
+      this.vehicle.glass.mesh.visible = true;
+      this.vehicle.fluids.group.visible = true;
+      this.vehicle.headlightsOn = this.headlightsOn;
       if (option.paint !== undefined) this.setPaintColor(option.paint);
       this.reset(0, 0, 0, 0);
+      this.vehicle.render(1, 0);
+      this.renderer.render(this.scene, this.camera);
       onProgress?.('Vehicle Spawned', 100);
       console.timeEnd(totalTag);
       return;
@@ -1480,6 +1497,9 @@ export class EngineCore {
       this.activeCacheKey = cacheKey;
       this.vehicle.solver.substeps = this.loop.maxSubstepsPerFrame;
       this.vehicle.root.visible = true;
+      this.vehicle.glass.mesh.visible = true;
+      this.vehicle.fluids.group.visible = true;
+      this.vehicle.headlightsOn = this.headlightsOn;
       if (this.currentSettings) {
         this.vehicle.steeringSensitivity = this.currentSettings.steeringSensitivity;
         this.vehicle.absEnabled = this.currentSettings.absEnabled;
@@ -1516,7 +1536,7 @@ export class EngineCore {
       let sceneRoot: Object3D;
       console.time('[FlexWeb Load] GLTFLoader parse');
       if (isRemote && option.remoteUrls) {
-        const res = await loadRemoteCarWithFallbacks(option.id, option.remoteUrls, onProgress);
+        const res = await loadRemoteCarWithFallbacks(option.id, option.remoteUrls, onProgress, abortCtrl.signal);
         sceneRoot = res.scene;
       } else if (option.savedInDB) {
         onProgress?.('Reading saved vehicle from storage…', 15);
@@ -1539,14 +1559,14 @@ export class EngineCore {
         console.info(`[FlexWeb Load] Loading GLB URL: ${resolvedUrl}`);
         onProgress?.('Loading 3D Mesh…', 14);
         const bytes = resolvedUrl.startsWith('/')
-          ? await fetchLocalModelChunked(resolvedUrl, 14, 42, onProgress)
+          ? await fetchLocalModelChunked(resolvedUrl, 14, 42, onProgress, abortCtrl.signal)
           : await (async () => {
               const cached = await getCachedAssetBytes(resolvedUrl);
               if (cached && cached.byteLength >= 12 && cached[0] !== 0x3c) {
                 onProgress?.('Loaded 3D Mesh from local cache…', 42);
                 return cached;
               }
-              const res = await fetch(resolvedUrl, { cache: 'default' });
+              const res = await fetch(resolvedUrl, { cache: 'default', signal: abortCtrl.signal, priority: 'high' } as RequestInit);
               if (!res.ok) throw new Error(`HTTP ${res.status} while fetching "${resolvedUrl}"`);
               const fetched = new Uint8Array(await res.arrayBuffer());
               if (fetched.byteLength >= 12 && fetched[0] !== 0x3c) {
@@ -1583,12 +1603,14 @@ export class EngineCore {
 
       await this.installGLBScene(sceneRoot, option.id, option.name, cacheKey, memHit ?? null, cachePromise, option.paint, gen, onProgress);
     } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return;
       console.error(`[FlexWeb Load] Failed to load vehicle "${option.name}"; keeping active vehicle:`, err);
       if (!this.vehicle.root.parent) {
         this.scene.add(this.vehicle.root);
       }
       throw err;
     } finally {
+      if (this.activeFetchAbort === abortCtrl) this.activeFetchAbort = null;
       console.timeEnd(totalTag);
     }
   }
@@ -1688,7 +1710,7 @@ export class EngineCore {
   ): Promise<void> {
     const devType = detectDeviceProfile().deviceType;
     const isMobileOrTablet = this.constrained || devType === 'phone' || devType === 'tablet';
-    const maxTexDim = isMobileOrTablet ? 512 : 1024;
+    const maxTexDim = isMobileOrTablet ? 1024 : 2048;
 
     // Decode & resize oversized textures asynchronously in parallel with IndexedDB cache lookup
     onProgress?.('Decoding & optimizing textures…', 52);
@@ -1759,22 +1781,19 @@ export class EngineCore {
       }
       console.timeEnd('[FlexWeb Load] skinning weights + adjacency build');
 
-      onProgress?.('Saving skinning cache & settings…', 92);
-      await yieldFrame();
       const exported = nextVehicle.deformer.exportBindingsForCache();
       this.memSkinCache.set(cacheKey, exported);
-      try {
-        await saveCachedSkinning({
-          key: cacheKey,
-          schemaVersion: SKINNING_CACHE_SCHEMA_VERSION,
-          nodeCount: nextVehicle.solver.nodeCount,
-          totalVerts: nextVehicle.deformer.totalVehicleVerts,
-          savedAt: Date.now(),
-          bindings: exported,
-        });
-      } catch {
+      // Persist skinning bindings in IndexedDB asynchronously so vehicle spawn is NEVER delayed
+      void saveCachedSkinning({
+        key: cacheKey,
+        schemaVersion: SKINNING_CACHE_SCHEMA_VERSION,
+        nodeCount: nextVehicle.solver.nodeCount,
+        totalVerts: nextVehicle.deformer.totalVehicleVerts,
+        savedAt: Date.now(),
+        bindings: exported,
+      }).catch(() => {
         // non-fatal if IndexedDB quota is full
-      }
+      });
     }
 
     if (gen !== this.loadGeneration) {
@@ -1822,15 +1841,11 @@ export class EngineCore {
     this.renderDirty = true;
     this.reset(0, 0, 0, 0);
 
-    // Warm up vehicle frame & render without freezing mobile GPUs with heavy synchronous compile stalls
+    // Warm up vehicle frame & render without blocking the main thread on full-scene shader compilation
     this.vehicle.render(1, 0);
     this.updateCamera(0.016);
     this.updateShadowLight();
     if (this.showLattice) this.updateLatticeOverlay();
-    if (!this.isMobilePhone && !this.constrained) {
-      await yieldFrame();
-      this.renderer.compile(this.scene, this.camera);
-    }
     await yieldFrame();
     this.renderer.render(this.scene, this.camera);
     await yieldFrame();
@@ -1848,7 +1863,7 @@ export class EngineCore {
     if (this.secondaryPreloadScheduled) return;
     this.secondaryPreloadScheduled = true;
     const nav = navigator as Navigator & { connection?: { saveData?: boolean } };
-    if (nav.connection?.saveData) return;
+    if (this.constrained || nav.connection?.saveData) return;
 
     const urls: string[] = [];
     for (const c of GITHUB_CARS) {

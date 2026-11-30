@@ -184,18 +184,23 @@ export async function fetchLocalModelChunked(
   pctStart = 12,
   pctEnd = 42,
   onProgress?: (step: string, pct: number) => void,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
-  const fileName = url.split('/').pop() || 'model.glb';
-
   // 1. Check versioned persistent local cache (Cache Storage -> IndexedDB fallback) first
   const cached = await getCachedAssetBytes(url);
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (cached && cached.byteLength >= 12 && cached[0] !== 0x3c) {
     console.info(`[FlexWeb Cache] HIT (${formatMB(cached.byteLength)}): ${url}`);
-    onProgress?.(`Loaded ${fileName} from cache (${formatMB(cached.byteLength)})`, pctEnd);
+    onProgress?.('Downloading assets…', pctEnd);
     return cached;
   }
 
-  const metaRes = await fetch(`/api/model-chunk?path=${encodeURIComponent(url)}&meta=1`, { cache: 'no-cache' }).catch(() => null);
+  const metaRes = await fetch(`/api/model-chunk?path=${encodeURIComponent(url)}&meta=1`, {
+    cache: 'no-cache',
+    signal,
+    priority: 'high',
+  } as RequestInit).catch(() => null);
+  if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   if (metaRes && metaRes.ok) {
     const meta = (await metaRes.json()) as { ok?: boolean; size?: number };
     if (meta.ok && typeof meta.size === 'number' && meta.size > 0) {
@@ -204,10 +209,11 @@ export async function fetchLocalModelChunked(
       const CHUNK = 2 * 1024 * 1024; // 2 MB per request — safe under every proxy limit
       let offset = 0;
       while (offset < total) {
+        if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
         const end = Math.min(total, offset + CHUNK);
         const chunkRes = await fetch(
           `/api/model-chunk?path=${encodeURIComponent(url)}&start=${offset}&end=${end}`,
-          { cache: 'default' },
+          { cache: 'default', signal, priority: 'high' } as RequestInit,
         );
         if (!chunkRes.ok) {
           throw new Error(`HTTP ${chunkRes.status} on chunk ${offset}-${end} of "${url}"`);
@@ -220,7 +226,7 @@ export async function fetchLocalModelChunked(
         offset = end;
         const frac = offset / total;
         const pct = Math.round(pctStart + frac * (pctEnd - pctStart));
-        onProgress?.(`Loading ${fileName}… ${formatMB(offset)} / ${formatMB(total)}`, pct);
+        onProgress?.('Downloading assets…', pct);
       }
       // Persist cloned binary in Cache Storage / IndexedDB for instant future reloads (quota-safe)
       if (out.byteLength >= 12 && out[0] !== 0x3c) {
@@ -230,12 +236,12 @@ export async function fetchLocalModelChunked(
     }
   }
 
-  // Fallback for static hosting without dev/preview middleware
-  const res = await fetch(url, { cache: 'default' });
+  // Fallback for static hosting (Vercel / CDN) with high-priority ReadableStream byte progress
+  const res = await fetch(url, { cache: 'default', signal, priority: 'high' } as RequestInit);
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} while fetching "${url}"`);
   }
-  const bytes = await readResponseWithProgress(res, fileName, pctStart, pctEnd, onProgress);
+  const bytes = await readResponseWithProgress(res, 'assets', pctStart, pctEnd, onProgress, signal);
   if (bytes.byteLength >= 12 && bytes[0] !== 0x3c) {
     void putCachedAssetBytes(url, bytes);
   }
@@ -247,16 +253,17 @@ export async function fetchLocalModelChunked(
  */
 async function readResponseWithProgress(
   res: Response,
-  label: string,
+  _label: string,
   pctStart: number,
   pctEnd: number,
   onProgress?: (step: string, pct: number) => void,
+  signal?: AbortSignal,
 ): Promise<Uint8Array> {
   const total = Number(res.headers.get('content-length') || 0);
   const reader = res.body?.getReader();
   if (!reader) {
     const buf = await res.arrayBuffer();
-    onProgress?.(`Downloaded ${label} (${formatMB(buf.byteLength)})`, pctEnd);
+    onProgress?.('Downloading assets…', pctEnd);
     return new Uint8Array(buf);
   }
 
@@ -265,6 +272,10 @@ async function readResponseWithProgress(
   let lastEmit = 0;
 
   while (true) {
+    if (signal?.aborted) {
+      try { await reader.cancel(); } catch { /* ignore */ }
+      throw new DOMException('Aborted', 'AbortError');
+    }
     const { done, value } = await reader.read();
     if (done) break;
     if (value) {
@@ -276,10 +287,10 @@ async function readResponseWithProgress(
         if (total > 0) {
           const frac = Math.min(1, loaded / total);
           const pct = Math.round(pctStart + frac * (pctEnd - pctStart));
-          onProgress?.(`Downloading ${label}… ${formatMB(loaded)} / ${formatMB(total)}`, pct);
+          onProgress?.('Downloading assets…', pct);
         } else {
           const pct = Math.min(pctEnd - 1, Math.round(pctStart + Math.min(0.9, loaded / (25 * 1024 * 1024)) * (pctEnd - pctStart)));
-          onProgress?.(`Downloading ${label}… ${formatMB(loaded)}`, pct);
+          onProgress?.('Downloading assets…', pct);
         }
       }
     }
@@ -291,7 +302,7 @@ async function readResponseWithProgress(
     out.set(c, offset);
     offset += c.byteLength;
   }
-  onProgress?.(`Downloaded ${label} (${formatMB(loaded)})`, pctEnd);
+  onProgress?.('Downloading assets…', pctEnd);
   return out;
 }
 
@@ -469,16 +480,18 @@ export async function loadRemoteCarWithFallbacks(
   carId: string,
   urls: string[],
   onProgress?: (step: string, pct: number) => void,
+  signal?: AbortSignal,
 ): Promise<{ scene: Object3D; resolvedUrl: string; bytes: number }> {
   const hasLocalGlbPrimary = urls.length > 0 && /^\/models\/.+\.glb(\?|$)/i.test(urls[0]);
 
   // 1. Instant local cache hit (IndexedDB or session RAM) — skip stale ZIP cache if a direct local .glb is now available
   if (!hasLocalGlbPrimary) {
-    onProgress?.('Checking local model cache…', 10);
+    onProgress?.('Downloading assets…', 10);
     const cached = await loadCachedRemoteModel(carId);
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     if (cached) {
       console.info(`[FlexWeb Load] Cache HIT (${cached.kind}, ${formatMB(cached.totalBytes)}) for ${carId}: ${cached.resolvedUrl}`);
-      onProgress?.(`Loaded from local cache (${formatMB(cached.totalBytes)})`, 34);
+      onProgress?.('Downloading assets…', 34);
       await yieldTick();
       if (cached.kind === 'zip' && cached.bytes) {
         try {
@@ -489,7 +502,7 @@ export async function loadRemoteCarWithFallbacks(
         }
       }
       if (cached.kind === 'glb' && cached.bytes) {
-        onProgress?.('Parsing cached .GLB mesh…', 44);
+        onProgress?.('Downloading assets…', 44);
         await yieldTick();
         const loader = getSharedGltfLoader();
         const gltf = await loader.parseAsync(cached.bytes.slice(0), '/');
@@ -508,20 +521,20 @@ export async function loadRemoteCarWithFallbacks(
 
   const errors: string[] = [];
   for (let idx = 0; idx < ordered.length; idx++) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
     const url = ordered[idx];
-    const fileName = url.split('/').pop() || 'model';
     const isLocalModel = url.startsWith('/models/');
     console.info(`[FlexWeb Load] Trying vehicle URL (${idx + 1}/${ordered.length}): ${url}`);
-    onProgress?.(isLocalModel ? `Loading ${fileName}…` : `Connecting to GitHub (${fileName})…`, 12 + Math.min(6, idx));
+    onProgress?.('Downloading assets…', 12 + Math.min(6, idx));
     try {
       if (isLocalModel && /\.glb(\?|$)/i.test(url)) {
-        const bytes = await fetchLocalModelChunked(url, 14, 42, onProgress);
+        const bytes = await fetchLocalModelChunked(url, 14, 42, onProgress, signal);
         if (bytes.byteLength < 12 || new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true) !== 0x46546c67) {
           errors.push(`${url} -> invalid GLB magic (${bytes.byteLength} bytes)`);
           continue;
         }
         setSavedResolvedUrl(carId, url);
-        onProgress?.('Parsing 3D Mesh…', 46);
+        onProgress?.('Downloading assets…', 46);
         await yieldTick();
         const loader = getSharedGltfLoader();
         const basePath = url.substring(0, url.lastIndexOf('/') + 1);
@@ -533,14 +546,17 @@ export async function loadRemoteCarWithFallbacks(
         return { scene: gltf.scene, resolvedUrl: url, bytes: bytes.byteLength };
       }
 
-      const res = await fetch(url, isLocalModel ? { cache: 'default' } : { mode: 'cors', cache: 'default' });
+      const res = await fetch(
+        url,
+        (isLocalModel ? { cache: 'default', signal, priority: 'high' } : { mode: 'cors', cache: 'default', signal, priority: 'high' }) as RequestInit,
+      );
       if (!res.ok) {
         errors.push(`${url} -> HTTP ${res.status}`);
         continue;
       }
 
       if (/\.zip(\?|$)/i.test(url)) {
-        const bytes = await readResponseWithProgress(res, fileName, 16, 36, onProgress);
+        const bytes = await readResponseWithProgress(res, 'assets', 16, 36, onProgress, signal);
         if (bytes.byteLength < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
           errors.push(`${url} -> invalid ZIP header`);
           continue;
@@ -559,7 +575,7 @@ export async function loadRemoteCarWithFallbacks(
       }
 
       if (/\.glb(\?|$)/i.test(url)) {
-        const bytes = await readResponseWithProgress(res, fileName, 16, 40, onProgress);
+        const bytes = await readResponseWithProgress(res, 'assets', 16, 40, onProgress, signal);
         if (bytes.byteLength < 12 || new DataView(bytes.buffer, bytes.byteOffset, 4).getUint32(0, true) !== 0x46546c67) {
           errors.push(`${url} -> invalid GLB magic`);
           continue;

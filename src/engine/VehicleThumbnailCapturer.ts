@@ -11,21 +11,21 @@ import {
   MeshStandardMaterial,
   Object3D,
   PerspectiveCamera,
-  PMREMGenerator,
   Scene,
   SRGBColorSpace,
   Texture,
   Vector3,
   WebGLRenderer,
 } from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type { CarOption } from './EngineCore';
-import { getSharedGltfLoader } from './SharedGltfLoader';
 import { loadSavedCarBuffer } from './SavedCarsDB';
 
 const SESSION_CACHE_KEY = 'flexweb_vehicle_thumbs_v3';
 const memCache = new Map<string, string>();
 let sessionHydrated = false;
+let aborted = false;
 
 function hydrateSessionCache(): void {
   if (sessionHydrated) return;
@@ -70,6 +70,11 @@ export function setCachedVehicleThumbnail(carId: string, dataUrl: string): void 
   persistSessionCache();
 }
 
+/** Stops any background thumbnail capture batch immediately so car switching gets 100% bandwidth & CPU. */
+export function abortThumbnailCapture(): void {
+  aborted = true;
+}
+
 function disposeObjectTree(root: Object3D): void {
   root.traverse((obj) => {
     const mesh = obj as Mesh;
@@ -91,7 +96,10 @@ function disposeObjectTree(root: Object3D): void {
 }
 
 async function resolveModelSourceUrl(car: CarOption): Promise<{ url: string; revoke: boolean } | null> {
-  if (car.url) return { url: car.url, revoke: false };
+  if (car.url) {
+    const clean = car.url.replace(/^\/?public\//i, '/');
+    return { url: clean.startsWith('/') || /^https?:\/\//i.test(clean) ? clean : `/${clean}`, revoke: false };
+  }
   if (car.remoteUrls && car.remoteUrls.length > 0) {
     return { url: car.remoteUrls[0], revoke: false };
   }
@@ -106,12 +114,13 @@ async function resolveModelSourceUrl(car: CarOption): Promise<{ url: string; rev
 }
 
 let activeBatch: Promise<void> | null = null;
+const listeners = new Set<(carId: string, dataUrl: string) => void>();
 
 /**
  * Sequentially captures clean 16:9 3D studio thumbnails for any vehicle in `cars`
- * that does not yet have a cached image. Creates one temporary offscreen WebGLRenderer,
- * renders a single three-quarter studio frame per missing .glb model, caches in memory
- * and sessionStorage, and immediately disposes all temporary GPU resources.
+ * that does not yet have a cached image. Uses a dedicated standalone GLTFLoader
+ * (never contending with EngineCore's loader) and lightweight 3-point studio lighting,
+ * caches in memory + sessionStorage, and immediately disposes all temporary GPU resources.
  */
 export function captureMissingVehicleThumbnails(
   cars: CarOption[],
@@ -119,8 +128,8 @@ export function captureMissingVehicleThumbnails(
   onCaptured: (carId: string, dataUrl: string) => void,
 ): Promise<void> {
   hydrateSessionCache();
+  listeners.add(onCaptured);
 
-  // Emit any session-cached thumbs immediately
   const missing: CarOption[] = [];
   for (const car of cars) {
     const cached = memCache.get(car.id);
@@ -137,15 +146,17 @@ export function captureMissingVehicleThumbnails(
     }
   }
 
-  if (missing.length === 0) return Promise.resolve();
+  if (missing.length === 0) {
+    listeners.delete(onCaptured);
+    return Promise.resolve();
+  }
   if (activeBatch) return activeBatch;
 
+  aborted = false;
   activeBatch = (async () => {
     const width = 640;
     const height = 360;
     let renderer: WebGLRenderer | null = null;
-    let pmrem: PMREMGenerator | null = null;
-    let envTarget: ReturnType<PMREMGenerator['fromScene']> | null = null;
     let floorGeo: CircleGeometry | null = null;
     let floorMat: MeshStandardMaterial | null = null;
 
@@ -160,53 +171,60 @@ export function captureMissingVehicleThumbnails(
       renderer.setSize(width, height, false);
       renderer.outputColorSpace = SRGBColorSpace;
       renderer.toneMapping = ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.22;
+      renderer.toneMappingExposure = 1.35;
 
       const scene = new Scene();
       scene.background = new Color(0x0b0d12);
 
-      // Soft studio environment map for crisp metallic paint & glass reflections
-      pmrem = new PMREMGenerator(renderer);
-      const roomEnv = new RoomEnvironment();
-      envTarget = pmrem.fromScene(roomEnv, 0.04);
-      scene.environment = envTarget.texture;
-      roomEnv.dispose();
-
       // Subtle dark showroom floor
       floorGeo = new CircleGeometry(14, 40);
       floorMat = new MeshStandardMaterial({
-        color: 0x10131a,
-        roughness: 0.42,
-        metalness: 0.22,
+        color: 0x12151d,
+        roughness: 0.45,
+        metalness: 0.18,
       });
       const floor = new Mesh(floorGeo, floorMat);
       floor.rotation.x = -Math.PI / 2;
       floor.position.y = -0.005;
       scene.add(floor);
 
-      // Clean 3-point studio lighting with subtle motorsport amber rim
-      const hemi = new HemisphereLight(0xeef4ff, 0x181a22, 0.85);
+      // Clean 4-point studio lighting (fast, zero PMREM shader stalls)
+      const hemi = new HemisphereLight(0xf1f5f9, 0x1e222b, 1.45);
       scene.add(hemi);
 
-      const keyLight = new DirectionalLight(0xffffff, 2.2);
-      keyLight.position.set(5.5, 6.5, 6.0);
+      const keyLight = new DirectionalLight(0xffffff, 2.6);
+      keyLight.position.set(5.5, 7.0, 6.0);
       scene.add(keyLight);
 
-      const rimLight = new DirectionalLight(0xf59e0b, 1.15);
-      rimLight.position.set(-6.0, 3.2, -5.0);
+      const fillLight = new DirectionalLight(0xdbeafe, 1.15);
+      fillLight.position.set(-5.0, 4.0, 4.5);
+      scene.add(fillLight);
+
+      const rimLight = new DirectionalLight(0xf59e0b, 1.35);
+      rimLight.position.set(-5.5, 3.5, -5.5);
       scene.add(rimLight);
 
       const camera = new PerspectiveCamera(30, width / height, 0.1, 60);
-      const loader = getSharedGltfLoader();
+      // Dedicated standalone loader so EngineCore car-switching is NEVER blocked
+      const loader = new GLTFLoader();
+      loader.setMeshoptDecoder(MeshoptDecoder);
 
       for (const car of missing) {
+        if (aborted) break;
         if (memCache.has(car.id)) continue;
         const src = await resolveModelSourceUrl(car);
-        if (!src) continue;
+        if (!src || aborted) {
+          if (src?.revoke) URL.revokeObjectURL(src.url);
+          continue;
+        }
 
         let wrapper: Group | null = null;
         try {
           const gltf = await loader.loadAsync(src.url);
+          if (aborted) {
+            disposeObjectTree(gltf.scene);
+            break;
+          }
           wrapper = new Group();
           const model = gltf.scene;
           wrapper.add(model);
@@ -242,7 +260,7 @@ export function captureMissingVehicleThumbnails(
 
           // Frame a sleek 3/4 front-side studio angle filling ~75% of the 16:9 canvas
           const radius = Math.max(size1.length() * 0.5, 1.8);
-          const dist = radius * 2.18;
+          const dist = radius * 2.15;
           camera.position.set(dist * 0.65, Math.max(1.15, size1.y * 0.92), dist * 0.78);
           camera.lookAt(0, size1.y * 0.38, 0);
           camera.updateProjectionMatrix();
@@ -258,10 +276,10 @@ export function captureMissingVehicleThumbnails(
           if (dataUrl && dataUrl.length > 256) {
             memCache.set(car.id, dataUrl);
             persistSessionCache();
-            onCaptured(car.id, dataUrl);
+            for (const cb of listeners) cb(car.id, dataUrl);
           }
-        } catch {
-          // Non-fatal: leave fallback card if a model fails to load
+        } catch (err) {
+          console.warn(`[FlexWeb Thumb] Failed to capture 3D thumbnail for ${car.name}:`, err);
         } finally {
           if (wrapper) {
             scene.remove(wrapper);
@@ -270,18 +288,15 @@ export function captureMissingVehicleThumbnails(
           if (src.revoke) URL.revokeObjectURL(src.url);
         }
 
-        // Yield a frame between models so UI stays silky smooth
-        await new Promise((r) => window.setTimeout(r, 16));
+        await new Promise((r) => window.setTimeout(r, 24));
       }
+    } catch (err) {
+      console.warn('[FlexWeb Thumb] Offscreen renderer unavailable:', err);
     } finally {
       if (floorGeo) floorGeo.dispose();
       if (floorMat) floorMat.dispose();
-      if (envTarget) envTarget.dispose();
-      if (pmrem) pmrem.dispose();
-      if (renderer) {
-        renderer.dispose();
-        renderer.forceContextLoss();
-      }
+      if (renderer) renderer.dispose();
+      listeners.clear();
       activeBatch = null;
     }
   })();

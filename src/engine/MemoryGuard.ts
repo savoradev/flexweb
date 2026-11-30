@@ -119,7 +119,7 @@ export class BoundedVehicleTemplateCache<T extends { dispose(): void }> {
   readonly maxEntries: number;
 
   constructor(maxEntries?: number) {
-    this.maxEntries = maxEntries ?? (isConstrainedDevice() ? 2 : 4);
+    this.maxEntries = maxEntries ?? (isConstrainedDevice() ? 2 : 3);
   }
 
   get(key: string): T | undefined {
@@ -170,3 +170,67 @@ export class BoundedVehicleTemplateCache<T extends { dispose(): void }> {
     return this.entries.size;
   }
 }
+
+/** Fixed object-pool cap for detached rigid-body car panels (zero GC spikes during multi-part crashes). */
+export const MAX_DETACHED_PARTS = 12;
+const MAX_NODES_PER_PART = 64;
+
+export interface DetachedPartSlot {
+  active: boolean;
+  sleeping: boolean;
+  partIdx: number;
+  group: number;
+  cx: number;
+  cy: number;
+  cz: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  wx: number;
+  wy: number;
+  wz: number;
+  halfY: number;
+  sleepTimer: number;
+  nodeCount: number;
+  readonly nodeIds: Uint16Array;
+  /** Frozen deformed node offsets relative to part centroid at moment of detachment. */
+  readonly localOff: Float32Array;
+}
+
+export function createDetachedPartPool(): DetachedPartSlot[] {
+  const pool: DetachedPartSlot[] = [];
+  for (let i = 0; i < MAX_DETACHED_PARTS; i++) {
+    pool.push({
+      active: false,
+      sleeping: false,
+      partIdx: -1,
+      group: -1,
+      cx: 0, cy: 0, cz: 0,
+      vx: 0, vy: 0, vz: 0,
+      rx: 0, ry: 0, rz: 0,
+      wx: 0, wy: 0, wz: 0,
+      halfY: 0.14,
+      sleepTimer: 0,
+      nodeCount: 0,
+      nodeIds: new Uint16Array(MAX_NODES_PER_PART),
+      localOff: new Float32Array(MAX_NODES_PER_PART * 3),
+    });
+  }
+  return pool;
+}
+
+export function resetDetachedPartPool(pool: DetachedPartSlot[]): void {
+  for (let i = 0; i < pool.length; i++) {
+    const s = pool[i];
+    s.active = false;
+    s.sleeping = false;
+    s.partIdx = -1;
+    s.group = -1;
+    s.nodeCount = 0;
+    s.sleepTimer = 0;
+  }
+}
+

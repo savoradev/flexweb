@@ -6626,3 +6626,130 @@ html[data-device="phone"] .aux-digital-box span {
 .fx-selector-cta:active:not(:disabled) {
   transform: scale(0.99);
 }
+
+/* ===== Sleek Dark-Glass & Amber-Orange Chassis Stream Progress Bar ===== */
+.fx-load-overlay {
+  background: rgba(5, 6, 10, 0.52);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+.fx-load-card {
+  width: min(380px, 90vw);
+  padding: 18px 20px;
+  border-radius: 12px;
+  background: rgba(9, 9, 11, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.fx-load-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.fx-load-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #fbbf24;
+}
+.fx-load-pct {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #fbbf24;
+}
+.fx-load-title {
+  font-size: 1.04rem;
+  font-weight: 800;
+  color: #ffffff;
+  letter-spacing: 0.02em;
+}
+.fx-load-track {
+  width: 100%;
+  height: 6px;
+  border-radius: 999px;
+  background: #27272a;
+  overflow: hidden;
+}
+.fx-load-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #f59e0b, #ea580c);
+  transition: width 0.14s linear;
+}
+.fx-load-step {
+  font-family: var(--font-mono);
+  font-size: 0.70rem;
+  color: #a1a1aa;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ===== Fix Vehicle Selector full 16:9 card framing & remove legacy cyan catalog box ===== */
+.fx-selector-catalog.fx-catalog-full {
+  border: none !important;
+  border-left: none !important;
+  border-right: none !important;
+  box-shadow: none !important;
+  background: transparent !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.fx-selector-full {
+  padding: 16px 20px 14px !important;
+  overflow: hidden !important;
+}
+
+.fx-car-grid.fx-car-grid-big {
+  display: grid !important;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)) !important;
+  gap: 18px !important;
+  align-content: start !important;
+  overflow-y: auto !important;
+  flex: 1 !important;
+  min-height: 0 !important;
+  padding: 4px 4px 8px !important;
+}
+
+.fx-car-tile.fx-car-tile-big {
+  height: auto !important;
+  flex-shrink: 0 !important;
+  overflow: hidden !important;
+}
+
+.fx-car-tile-media.fx-car-media-big {
+  height: auto !important;
+  width: 100% !important;
+  aspect-ratio: 16 / 9 !important;
+  min-height: 168px !important;
+  max-height: 280px !important;
+}
+
+.fx-car-tile-media.fx-car-media-big img {
+  width: 100% !important;
+  height: 100% !important;
+  object-fit: cover !important;
+  object-position: center 55% !important;
+  display: block !important;
+}
+
+/* ===== Unlatched / Hinged Panel Amber Pulse on Damage Diagram ===== */
+@keyframes diag-amber-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.42; }
+}
+.diag-part-unlatched {
+  animation: diag-amber-pulse 1.1s ease-in-out infinite;
+}

@@ -129,7 +129,7 @@ export class CrashArena implements CollisionWorld {
   readonly boxes: Float32Array;
   readonly cyls: Float32Array;
   readonly rollers: Float32Array;
-  readonly rollerCount = 3;
+  readonly rollerCount = 0;
   boxCount = 0;
   cylCount = 0;
   readonly ramps: Ramp[] = [];
@@ -354,30 +354,7 @@ export class CrashArena implements CollisionWorld {
       this.addBox(251.5, 3.7, pz, 0.3, 3.7, 0.3, 0, 0.5);
     }
 
-    // C. 3 Slow Progressive Crusher Rollers at x = 295, z = 142, 150, 158
-    // Stride 7: cx, cy, cz, halfW, radius, surfaceVz, minGapY
-    this.rollers = new Float32Array(this.rollerCount * ROLLER_STRIDE);
-    const rollerSpecs: [number, number, number, number][] = [
-      [142, 2.04, 0.72, 1.08], // Roller 1: bottom at 1.32 m (touches roofline gently)
-      [150, 1.88, 0.72, 1.00], // Roller 2: bottom at 1.16 m (progressive A/B/C pillar press)
-      [158, 1.76, 0.72, 0.96], // Roller 3: bottom at 1.04 m (cabin cage limit, never touches hood!)
-    ];
-    for (let r = 0; r < this.rollerCount; r++) {
-      const [rz, rcy, rad, minGap] = rollerSpecs[r];
-      const ro = r * ROLLER_STRIDE;
-      this.rollers[ro] = 295;
-      this.rollers[ro + 1] = rcy;
-      this.rollers[ro + 2] = rz;
-      this.rollers[ro + 3] = 2.6;
-      this.rollers[ro + 4] = rad;
-      this.rollers[ro + 5] = 1.85; // slow progressive feed speed (m/s)
-      this.rollers[ro + 6] = minGap;
-    }
-    // Side retaining walls for crusher roller bay
-    this.steelBoxIndices.add(this.boxList.length);
-    this.addBox(291.9, 1.5, 150, 0.35, 1.5, 14, 0, 0.4);
-    this.steelBoxIndices.add(this.boxList.length);
-    this.addBox(298.1, 1.5, 150, 0.35, 1.5, 14, 0, 0.4);
+    this.rollers = new Float32Array(0);
 
     // ================================================================
     // ZONE 3: ENDURANCE & SUSPENSION CIRCUIT (West: x in [-360, -160], z in [-240, +285])
@@ -812,7 +789,7 @@ export class CrashArena implements CollisionWorld {
       for (let p = 0; p < this.pressBoxIds.length; p++) {
         const bIdx = this.pressBoxIds[p];
         const wave = 0.5 + 0.5 * Math.sin(this.simTime * 0.9 + p * 1.3);
-        const pressCy = 1.55 + wave * 1.50; // bottom oscillates between 1.00 m and 2.50 m
+        const pressCy = 1.07 + wave * 1.75; // bottom descends down to 0.52 m to crush roof & cabin flat!
         this.boxes[bIdx * BOX_STRIDE + 1] = pressCy;
       }
 

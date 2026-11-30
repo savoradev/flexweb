@@ -80,6 +80,14 @@ interface CarSelectorModalProps {
   confirmLabel?: string;
 }
 
+function getStaticCarThumb(opt: CarOption): string | undefined {
+  const key = `${opt.id} ${opt.name}`.toLowerCase();
+  if (key.includes('bmw') || key.includes('m4')) return '/thumbs/bmw-m4-f82.webp';
+  if (key.includes('dodge') || key.includes('demon') || key.includes('challenger')) return '/thumbs/dodge-challenger-srt-demon.webp';
+  if (key.includes('mclaren') || key.includes('p1')) return '/thumbs/mclaren-p1.webp';
+  return undefined;
+}
+
 export function CarSelectorModal({
   cars,
   activeCarId,
@@ -99,8 +107,10 @@ export function CarSelectorModal({
 
   useEffect(() => {
     let alive = true;
+    const customWithoutStatic = cars.filter((c) => !getStaticCarThumb(c));
+    if (customWithoutStatic.length === 0) return;
     const merged = { ...getCachedVehicleThumbnails(), ...carThumbs };
-    void captureMissingVehicleThumbnails(cars, merged, (carId, dataUrl) => {
+    void captureMissingVehicleThumbnails(customWithoutStatic, merged, (carId, dataUrl) => {
       if (!alive) return;
       setCapturedThumbs((prev) => (prev[carId] === dataUrl ? prev : { ...prev, [carId]: dataUrl }));
     });
@@ -109,7 +119,8 @@ export function CarSelectorModal({
     };
   }, [cars, carThumbs]);
 
-  const getThumb = (carId: string): string | undefined => capturedThumbs[carId] || carThumbs[carId];
+  const getThumb = (car: CarOption): string | undefined =>
+    getStaticCarThumb(car) || capturedThumbs[car.id] || carThumbs[car.id];
 
   const filteredCars = cars.filter((c) => {
     if (filterMode === 'glb') return Boolean(c.url || c.savedInDB || (c.remoteUrls && c.remoteUrls.length > 0));
@@ -157,7 +168,7 @@ export function CarSelectorModal({
             <div className="fx-car-grid fx-car-grid-big">
               {displayCars.map((car) => {
                 const sp = getCarSpecs(car);
-                const thumb = getThumb(car.id);
+                const thumb = getThumb(car);
                 const isSelected = car.id === (pickedCar?.id ?? activeCarId);
                 const cleanTitle = car.name.replace(/\s*\((public\/|Saved)\)$/i, '');
                 return (
@@ -234,8 +245,8 @@ export function CarSelectorModal({
             </div>
 
             <div className="fx-paint-popup-preview">
-              {getThumb(pickedCar.id) ? (
-                <img src={getThumb(pickedCar.id)} alt={pickedCar.name} />
+              {getThumb(pickedCar) ? (
+                <img src={getThumb(pickedCar)} alt={pickedCar.name} />
               ) : (
                 <div className="fx-car-tile-fallback">
                   <span className="fx-car-render-pill">RENDERING 3D…</span>

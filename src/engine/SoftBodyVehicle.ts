@@ -2,7 +2,7 @@ import { AdditiveBlending, Box3, BoxGeometry, BufferAttribute, BufferGeometry, C
 import { CarProfile, createSedanProfile, createSupercarProfile } from './CarProfile';
 import { MeshDeformer, ensurePlainAttributes } from './MeshDeformer';
 import type { PrecomputedBindingData } from './MeshCacheDB';
-import { BaselineSnapshot } from './MemoryGuard';
+import { BaselineSnapshot, createDetachedPartPool, DetachedPartSlot, resetDetachedPartPool } from './MemoryGuard';
 import {
   CarMaterials, CarPart, DEFORM_GROUP_COUNT, DeformGroup, WheelGeometrySet, buildDetailedEngineAssembly, buildProceduralCar, buildWheelVisual, createCarMaterials, createWheelGeometries,
 } from './ProceduralCar';
@@ -198,6 +198,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   readonly restLocal: Float32Array;
 
   autopilotSpeed = 0; // m/s, crash-test cruise control (0 = off)
+  autopilotYaw = 0;
+  autopilotOriginX = 0;
+  autopilotOriginZ = 0;
   /** Dynamic road wetness (0 = dry, 1 = heavy rain) subtly reducing peak tire friction. */
   wetness = 0;
 
@@ -297,6 +300,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   private readonly doorAngle = new Float32Array(2);
   private readonly doorAngVel = new Float32Array(2);
   private readonly doorDent = new Float32Array(16);
+  private readonly detachedPool: DetachedPartSlot[] = createDetachedPartPool();
   private spoilerGroup: Group | null = null;
   private spoilerPivot: [number, number, number] = [0, 0, 0];
   private spoilerDeploy = 0;
@@ -1302,14 +1306,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.engineMount.position.set(0, 0, 0);
     this.engineMount.rotation.set(0, 0, 0);
     this.engineMount.scale.set(1, 1, 1);
+    const initOmega = lateral ? 0 : speed / Math.max(0.25, this.profile.wheelRadius);
     for (const w of this.wheels) {
-      w.s = this.suspTop; w.sPrev = this.suspTop; w.spin = 0; w.omega = 0; w.steer = 0; w.contact = false;
+      w.s = this.suspTop; w.sPrev = this.suspTop; w.spin = 0; w.omega = initOmega; w.steer = 0; w.contact = false;
       w.bentCamber = 0; w.bentToe = 0; w.detached = false;
       w.tyreFlat = 0; w.tyreLeaking = 0;
       w.knuckle.rotation.set(0, 0, 0);
       w.knuckle.scale.set(1, 1, 1);
     }
     for (const p of this.parts) p.state = 'attached';
+    resetDetachedPartPool(this.detachedPool);
     this.doorAngle.fill(0);
     this.doorAngVel.fill(0);
     this.doorDent.fill(0);
@@ -1324,6 +1330,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.peakG = 0;
     this.maxBroken = 0;
     this.autopilotSpeed = 0;
+    this.autopilotYaw = yaw;
+    this.autopilotOriginX = x;
+    this.autopilotOriginZ = z;
     this.lateralSledActive = lateral && speed > 0;
     this.frontImpacted = false;
     this.rearImpacted = false;
@@ -1389,9 +1398,24 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       this.lateralSledActive = false;
     }
     let throttle = inp.throttle, brake = inp.brake;
+    let autopilotSteerTarget: number | null = null;
     if (this.autopilotSpeed > 0) {
-      if (S.lastImpact > 2 || inp.brake > 0 || inp.throttle > 0 || this.engineStalled) this.autopilotSpeed = 0;
-      else { const err = this.autopilotSpeed - vForward; throttle = Math.max(0, Math.min(1, err * 0.8)); brake = err < -1 ? 0.3 : 0; }
+      if (S.lastImpact > 2 || inp.brake > 0 || inp.throttle > 0 || Math.abs(inp.steer) > 0.05 || this.engineStalled) {
+        this.autopilotSpeed = 0;
+      } else {
+        const err = this.autopilotSpeed - vForward;
+        throttle = Math.max(0, Math.min(1, err * 0.8));
+        brake = err < -1 ? 0.3 : 0;
+        // Precision straight-line lane-keeping so high-speed map launches stay dead-center on target
+        const curYaw = Math.atan2(Zx, Zz);
+        let yawErr = this.autopilotYaw - curYaw;
+        while (yawErr > Math.PI) yawErr -= Math.PI * 2;
+        while (yawErr < -Math.PI) yawErr += Math.PI * 2;
+        const dx = F[0] - this.autopilotOriginX;
+        const dz = F[2] - this.autopilotOriginZ;
+        const latErr = dx * Math.cos(this.autopilotYaw) - dz * Math.sin(this.autopilotYaw);
+        autopilotSteerTarget = Math.max(-0.28, Math.min(0.28, yawErr * 1.5 - latErr * 0.14));
+      }
     }
 
     let drive = 0, brakeIn = 0;
@@ -1426,7 +1450,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     // Responsive low-speed steering lock (44.7 deg) tapering smoothly at highway speed + rack damage support
     const rackEfficiency = Math.max(0.28, 1 - this.steeringDmg * 0.72);
     const maxSteer = (0.78 / (1 + Math.pow(vSteer / 16.5, 1.35))) * rackEfficiency;
-    const rawTarget = -inp.steer * maxSteer + this.steeringBias;
+    const rawTarget = autopilotSteerTarget !== null ? autopilotSteerTarget : (-inp.steer * maxSteer + this.steeringBias);
     if (this.steeringLocked) {
       // Steering rack jammed solid — player input can barely flex the bent column (±0.035 rad)
       const jammedTarget = this.steeringLockAngle - inp.steer * 0.035;
@@ -2073,6 +2097,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
 
     this.updateParts();
+    this.stepDetachedParts(dt);
     this.updateMechanicalDamage(dt);
   }
 
@@ -2508,6 +2533,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         if (p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.65)) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
+          this.detachPartToPool(pIdx);
           continue;
         }
         let latchBroken = 0;
@@ -2533,9 +2559,55 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         continue;
       }
 
-      // Doors remain permanently welded/closed (no opening doors)
+      // Doors: Two-stage realistic failure (Stage 1 = latch pops -> A-pillar hinge swing; Stage 2 = hinges shear -> full rigid-body detach)
       if (p.group === DeformGroup.DoorL || p.group === DeformGroup.DoorR) {
-        p.state = 'attached';
+        const isLeft = p.group === DeformGroup.DoorL;
+        const sideHit = isLeft ? this.leftImpacted : this.rightImpacted;
+        if (!sideHit) {
+          p.state = 'attached';
+          continue;
+        }
+        let hingeBroken = 0;
+        for (let k = 0; k < p.hingeBeams.length; k++) {
+          const b = p.hingeBeams[k];
+          if (flags[b] & BEAM_BROKEN) {
+            hingeBroken++;
+          } else {
+            const r0 = rest0[b] || 1;
+            if (Math.abs(rest[b] - r0) / r0 > 0.055) {
+              flags[b] |= BEAM_BROKEN;
+              hingeBroken++;
+            }
+          }
+        }
+        if ((p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.65)) || S.lastImpact > 24.5) {
+          for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
+          p.state = 'detached';
+          this.detachPartToPool(pIdx);
+          continue;
+        }
+        let latchBroken = 0;
+        for (let k = 0; k < p.latchBeams.length; k++) {
+          const b = p.latchBeams[k];
+          if (flags[b] & BEAM_BROKEN) {
+            latchBroken++;
+          } else {
+            const r0 = rest0[b] || 1;
+            if (Math.abs(rest[b] - r0) / r0 > 0.028) {
+              flags[b] |= BEAM_BROKEN;
+              latchBroken++;
+            }
+          }
+        }
+        if (latchBroken > 0 || (p.state === 'attached' && S.lastImpact > 11.5)) {
+          const wasAttached = p.state === 'attached';
+          for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
+          p.state = 'unlatched';
+          if (wasAttached) {
+            const dSide = isLeft ? 0 : 1;
+            this.doorAngVel[dSide] = Math.max(this.doorAngVel[dSide], 2.4);
+          }
+        }
         continue;
       }
 
@@ -2552,6 +2624,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         if (p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.65)) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
+          this.detachPartToPool(pIdx);
         } else if (latchBroken >= 2) {
           for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
           p.state = 'unlatched';
@@ -2588,6 +2661,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         if (intact === 0 || (leftIntact === 0 && rightIntact === 0) || intact <= Math.max(1, Math.floor(p.beams.length * 0.22))) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
+          this.detachPartToPool(pIdx);
         } else if (leftIntact === 0 || rightIntact === 0 || intact < p.beams.length) {
           p.state = 'unlatched';
         }
@@ -2616,6 +2690,187 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     if (!this.glassShattered[3] && (this.parts[1].state !== 'attached' || (this.rearImpacted && S.peakImpact > 13.5))) {
       this.glassShattered[3] = 1;
       this.spawnWindowBurst(0, beltMidY + 0.04, P.deckZ + 0.18, 0, 0.74, -0.66, 28);
+    }
+  }
+
+  /**
+   * Claims a pre-allocated slot from `detachedPool` (zero GC), freezes the part's deformed
+   * soft-body vertex offsets around its centroid, and transfers vehicle linear + angular velocity.
+   */
+  private detachPartToPool(partIdx: number): void {
+    const p = this.parts[partIdx];
+    if (!p) return;
+    const pool = this.detachedPool;
+    // Prevent duplicate slot for same part
+    for (let i = 0; i < pool.length; i++) {
+      if (pool[i].active && pool[i].partIdx === partIdx) return;
+    }
+    let slot: DetachedPartSlot | null = null;
+    for (let i = 0; i < pool.length; i++) {
+      if (!pool[i].active) { slot = pool[i]; break; }
+    }
+    if (!slot) {
+      // Recycle oldest sleeping slot if pool is full
+      for (let i = 0; i < pool.length; i++) {
+        if (pool[i].sleeping) { slot = pool[i]; break; }
+      }
+      if (!slot) return;
+    }
+
+    const S = this.solver;
+    const grp = p.group;
+    let count = 0;
+    let cx = 0, cy = 0, cz = 0;
+    let vx = 0, vy = 0, vz = 0;
+    const maxN = slot.nodeIds.length;
+    for (let i = 0; i < S.nodeCount && count < maxN; i++) {
+      if (S.group[i] !== grp) continue;
+      slot.nodeIds[count] = i;
+      cx += S.px[i]; cy += S.py[i]; cz += S.pz[i];
+      vx += S.vx[i]; vy += S.vy[i]; vz += S.vz[i];
+      count++;
+    }
+    if (count === 0) return;
+
+    const invC = 1 / count;
+    cx *= invC; cy *= invC; cz *= invC;
+    vx *= invC; vy *= invC; vz *= invC;
+
+    // Freeze current deformed offsets relative to centroid so crumpled panels stay crumpled in flight
+    let maxAbsY = 0.12;
+    const off = slot.localOff;
+    for (let k = 0; k < count; k++) {
+      const ni = slot.nodeIds[k];
+      const ox = S.px[ni] - cx;
+      const oy = S.py[ni] - cy;
+      const oz = S.pz[ni] - cz;
+      off[k * 3] = ox;
+      off[k * 3 + 1] = oy;
+      off[k * 3 + 2] = oz;
+      const ay = Math.abs(oy);
+      if (ay > maxAbsY) maxAbsY = ay;
+    }
+
+    // Transfer vehicle velocity + slight outward separation kick & realistic tumble angular velocity
+    const F = this.frame;
+    const relX = cx - F[0];
+    const relZ = cz - F[2];
+    const sepX = grp === DeformGroup.DoorL ? F[3] * 2.2 : grp === DeformGroup.DoorR ? -F[3] * 2.2 : relX * 0.65;
+    const sepZ = grp === DeformGroup.BumperF ? F[11] * 1.4 : grp === DeformGroup.BumperR ? -F[11] * 1.4 : relZ * 0.45;
+    const sepY = grp === DeformGroup.Hood ? 2.8 : 1.4;
+
+    slot.active = true;
+    slot.sleeping = false;
+    slot.partIdx = partIdx;
+    slot.group = grp;
+    slot.nodeCount = count;
+    slot.cx = cx; slot.cy = cy; slot.cz = cz;
+    slot.vx = vx + sepX;
+    slot.vy = Math.max(0.8, vy + sepY);
+    slot.vz = vz + sepZ;
+    slot.rx = 0; slot.ry = 0; slot.rz = 0;
+    const impactSpin = Math.min(5.5, 1.4 + S.lastImpact * 0.14);
+    slot.wx = (grp === DeformGroup.Hood || grp === DeformGroup.Trunk ? 1 : 0.6) * impactSpin;
+    slot.wy = (grp === DeformGroup.DoorL ? 1 : -1) * impactSpin * 0.7;
+    slot.wz = (relX >= 0 ? -0.5 : 0.5) * impactSpin;
+    slot.halfY = Math.min(0.32, Math.max(0.08, maxAbsY * 0.75));
+    slot.sleepTimer = 0;
+  }
+
+  /**
+   * Lightweight zero-GC rigid-body debris simulation for all detached panels:
+   * gravity, aerodynamic tumble drag, ground bounce (restitution 0.18), sliding friction,
+   * and automatic sleep once speed drops below 0.15 m/s.
+   */
+  private stepDetachedParts(dt: number): void {
+    const pool = this.detachedPool;
+    const S = this.solver;
+    const px = S.px, py = S.py, pz = S.pz;
+    const vx = S.vx, vy = S.vy, vz = S.vz;
+    const airDrag = Math.max(0, 1 - 0.35 * dt);
+    const rotDrag = Math.max(0, 1 - 1.4 * dt);
+
+    for (let sIdx = 0; sIdx < pool.length; sIdx++) {
+      const slot = pool[sIdx];
+      if (!slot.active || slot.sleeping) continue;
+
+      slot.vy -= 9.81 * dt;
+      slot.vx *= airDrag;
+      slot.vz *= airDrag;
+      slot.wx *= rotDrag;
+      slot.wy *= rotDrag;
+      slot.wz *= rotDrag;
+
+      slot.cx += slot.vx * dt;
+      slot.cy += slot.vy * dt;
+      slot.cz += slot.vz * dt;
+      slot.rx += slot.wx * dt;
+      slot.ry += slot.wy * dt;
+      slot.rz += slot.wz * dt;
+
+      // Ground plane + terrain height bounce (restitution ~0.18) & sliding friction
+      if (S.world) S.world.groundAt(slot.cx, slot.cz, this.ground); else this.ground.h = 0;
+      const minY = this.ground.h + slot.halfY;
+      let onGround = false;
+      if (slot.cy <= minY) {
+        slot.cy = minY;
+        onGround = true;
+        if (slot.vy < -0.6) {
+          slot.vy = -slot.vy * 0.18;
+        } else {
+          slot.vy = 0;
+        }
+        const slideFric = Math.max(0, 1 - 5.2 * dt);
+        slot.vx *= slideFric;
+        slot.vz *= slideFric;
+        slot.wx *= slideFric;
+        slot.wy *= slideFric;
+        slot.wz *= slideFric;
+      }
+
+      // Compute Euler rotation matrix (YXZ) without allocations
+      const cxR = Math.cos(slot.rx), sxR = Math.sin(slot.rx);
+      const cyR = Math.cos(slot.ry), syR = Math.sin(slot.ry);
+      const czR = Math.cos(slot.rz), szR = Math.sin(slot.rz);
+      const m00 = cyR * czR + syR * sxR * szR;
+      const m01 = czR * syR * sxR - cyR * szR;
+      const m02 = cxR * syR;
+      const m10 = cxR * szR;
+      const m11 = cxR * czR;
+      const m12 = -sxR;
+      const m20 = cyR * sxR * szR - czR * syR;
+      const m21 = syR * szR + cyR * czR * sxR;
+      const m22 = cyR * cxR;
+
+      const off = slot.localOff;
+      const nIds = slot.nodeIds;
+      for (let k = 0; k < slot.nodeCount; k++) {
+        const ni = nIds[k];
+        const ox = off[k * 3], oy = off[k * 3 + 1], oz = off[k * 3 + 2];
+        const wxPos = slot.cx + m00 * ox + m01 * oy + m02 * oz;
+        const wyPos = Math.max(this.ground.h + 0.02, slot.cy + m10 * ox + m11 * oy + m12 * oz);
+        const wzPos = slot.cz + m20 * ox + m21 * oy + m22 * oz;
+        px[ni] = wxPos;
+        py[ni] = wyPos;
+        pz[ni] = wzPos;
+        vx[ni] = slot.vx;
+        vy[ni] = slot.vy;
+        vz[ni] = slot.vz;
+      }
+
+      // Auto-sleep once settled below 0.15 m/s on the ground to save CPU
+      const spd2 = slot.vx * slot.vx + slot.vy * slot.vy + slot.vz * slot.vz;
+      const rot2 = slot.wx * slot.wx + slot.wy * slot.wy + slot.wz * slot.wz;
+      if (onGround && spd2 < 0.0225 && rot2 < 0.04) {
+        slot.sleepTimer += dt;
+        if (slot.sleepTimer > 0.35) {
+          slot.vx = 0; slot.vy = 0; slot.vz = 0;
+          slot.wx = 0; slot.wy = 0; slot.wz = 0;
+          slot.sleeping = true;
+        }
+      } else {
+        slot.sleepTimer = 0;
+      }
     }
   }
 
