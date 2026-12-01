@@ -23,6 +23,8 @@ import type { SkinningWorkerPartInput, SkinningWorkerRequest, SkinningWorkerResp
 import { BEAM_BROKEN } from './SoftBodySolver';
 import type { SimulatorSettings } from '../types/settings';
 import { SoundEngine } from './SoundEngine';
+import { ReplayRecorder, type ReplayUIState } from './ReplayRecorder';
+export type { ReplayUIState };
 import {
   createProceduralVehicleSource, fitGLBToVehicleSource, SoftBodyVehicle, VehicleTelemetry,
 } from './SoftBodyVehicle';
@@ -72,6 +74,7 @@ export interface EngineStats {
   bodyOpacity: number;
   activeCarId: string;
   telemetry: VehicleTelemetry;
+  replay: ReplayUIState;
 }
 
 export type LoadProgressCallback = (step: string, pct: number) => void;
@@ -212,6 +215,11 @@ export class EngineCore {
   private mobileReflBaked = false;
   /** Zero-cost weather hook (0 = Off: skips all weather/rain updates & shader work). */
   private readonly rain: RainWeatherSystem;
+  readonly replay: ReplayRecorder;
+  private readonly writeReplayWheelsBound = (out: Float32Array, off: number) => this.vehicle.writeReplayWheels(out, off);
+  private readonly applyReplayWheelsBound = (buf: Float32Array, off: number) => this.vehicle.applyReplayWheels(buf, off);
+  private readonly applyReplayWheelsLerpBound = (buf: Float32Array, off0: number, off1: number, t: number) =>
+    this.vehicle.applyReplayWheelsLerp(buf, off0, off1, t);
   private readonly wheelSprayPos = new Float32Array(12);
   private readonly wheelSprayGrounded = new Uint8Array(4);
   private rainIntensity = 0;
@@ -432,6 +440,7 @@ export class EngineCore {
     this.scene.add(this.vehicle.glass.mesh);
     this.scene.add(this.vehicle.fluids.group);
     this.rain = new RainWeatherSystem(this.isMobilePhone || this.constrained);
+    this.replay = new ReplayRecorder(this.isMobilePhone || this.constrained);
     this.scene.add(this.rain.group);
     this.rain.attachToVehicle(this.vehicle.root);
     this.buildLatticeOverlay();
@@ -602,8 +611,22 @@ export class EngineCore {
   // ================================================================ loop
 
   private step(dt: number): void {
+    if (this.replay.active) return;
     this.arena.updateDynamic(dt, this.vehicle.solver);
     this.vehicle.step(dt);
+    if (!this.menuDemoMode) {
+      const S = this.vehicle.solver;
+      this.replay.record(
+        dt,
+        S.px,
+        S.py,
+        S.pz,
+        S.nodeCount,
+        this.writeReplayWheelsBound,
+        this.vehicle.telemetry.speedKmh / 3.6,
+        this.vehicle.telemetry.rpm,
+      );
+    }
     this.renderDirty = true;
   }
 
@@ -624,7 +647,14 @@ export class EngineCore {
       }
       this.renderDirty = true;
     }
-    if (!this.loop.paused || this.renderDirty) {
+    if (this.replay.active) {
+      const S = this.vehicle.solver;
+      const meta = this.replay.stepPlayback(frameDt, S.px, S.py, S.pz, this.applyReplayWheelsLerpBound);
+      S.snapshotStepStart();
+      this.vehicle.setReplayMotion(meta.speed, meta.rpm);
+      this.vehicle.render(1, 0);
+      this.renderDirty = true;
+    } else if (!this.loop.paused || this.renderDirty) {
       this.skyUniforms.uTime.value += frameDt;
       this.vehicle.render(alpha, frameDt);
     }
@@ -667,8 +697,8 @@ export class EngineCore {
     if (this.dynamicPRCooldown <= 0 && !this.menuDemoMode && (this.currentSettings?.resolutionMode ?? 'medium') === 'medium') {
       const fms = this.loop.frameMs;
       const dpr = window.devicePixelRatio || 1;
-      const maxPR = this.isMobilePhone || this.constrained ? Math.min(dpr, 1.0) : Math.min(dpr, 1.5);
-      const minPR = 0.80;
+      const maxPR = this.isMobilePhone ? Math.min(dpr, 0.85) : this.constrained ? Math.min(dpr, 1.0) : Math.min(dpr, 1.5);
+      const minPR = this.isMobilePhone ? 0.65 : 0.80;
       if (fms > 17.0 && this.dynamicPRScale > minPR / Math.max(0.80, maxPR)) {
         this.dynamicPRScale = Math.max(minPR / Math.max(0.80, maxPR), this.dynamicPRScale - 0.06);
         this.renderer.setPixelRatio(Math.max(minPR, Math.min(maxPR, maxPR * this.dynamicPRScale)));
@@ -763,9 +793,10 @@ export class EngineCore {
       this.onHudFrame(liveTel, this.loop.fps, frameDt);
     }
 
-    // Throttled 4 Hz React stats sync (diagnostics bars & damage telemetry only)
+    // Throttled 4 Hz React stats sync (15 Hz during active replay so timeline scrubber glides smoothly)
     this.statsTimer += frameDt;
-    if (this.onStats && this.statsTimer >= 0.25) {
+    const statsInterval = this.replay.active ? 0.066 : 0.25;
+    if (this.onStats && this.statsTimer >= statsInterval) {
       this.statsTimer = 0;
       this.onStats(this.collectStats());
     }
@@ -940,19 +971,19 @@ export class EngineCore {
 
   applySettings(s: SimulatorSettings): void {
     this.currentSettings = s;
-    // 1. General driving assists & steering sensitivity
+    // 1. General driving assists (ABS, TCS, ESC permanently ON) & steering sensitivity
     this.vehicle.steeringSensitivity = s.steeringSensitivity;
-    this.vehicle.absEnabled = s.absEnabled;
-    this.vehicle.tcsEnabled = s.tcsEnabled;
-    this.vehicle.escEnabled = s.escEnabled;
+    this.vehicle.absEnabled = true;
+    this.vehicle.tcsEnabled = true;
+    this.vehicle.escEnabled = true;
     this.vehicle.transmissionMode = s.transmissionMode;
 
     // 2. Sounds volumes & mute
     this.sound.setVolumes(s.masterVolume, s.engineVolume, s.effectsVolume, s.muted);
 
-    // 3. Graphics: Shadows (Low Settings & Mobile Phones disable real-time shadow maps completely and use a single lightweight contact shadow plane)
+    // 3. Graphics: Shadows (Mobile phones ALWAYS disable expensive shadow maps and use a single ultra-fast contact blob shadow)
     const isLowPerf = s.resolutionMode === 'low' || this.isMobilePhone;
-    if (s.shadowQuality === 'off' || s.resolutionMode === 'low' || (this.isMobilePhone && s.shadowQuality === 'low')) {
+    if (this.isMobilePhone || s.shadowQuality === 'off' || s.resolutionMode === 'low') {
       this.renderer.shadowMap.enabled = false;
       this.dirLight.castShadow = false;
       this.ensureBlobShadow(s.shadowQuality !== 'off');
@@ -970,32 +1001,34 @@ export class EngineCore {
       this.renderer.shadowMap.needsUpdate = true;
     }
 
-    // 4. Strict fixed-timestep substeps (8 desktop, 6 mobile/tablet) for identical stability at 30/60/120 FPS
+    // 4. Strict fixed-timestep substeps (8 desktop, 6 mobile/tablet) + throttled normals on mobile
     this.vehicle.solver.substeps = this.loop.maxSubstepsPerFrame;
     this.vehicle.deformer.lowQualityNormals = isLowPerf;
 
-    // 5. Graphics: Real-time Reflections
-    this.reflectionQuality = s.reflectionQuality;
-    if (s.reflectionQuality === 'off') {
+    // 5. Graphics: Real-time Reflections (Mobile phones disable live CubeCamera passes and use zero-cost pre-baked studio env)
+    this.reflectionQuality = this.isMobilePhone ? 'off' : s.reflectionQuality;
+    if (this.isMobilePhone) {
+      this.scene.environment = this.studioEnvRT.texture;
+    } else if (s.reflectionQuality === 'off') {
       this.scene.environment = null;
     } else {
       this.scene.environment = (this.envRT ?? this.studioEnvRT).texture;
     }
 
-    // 6. Graphics: Pixel Quality (strict adaptive caps: <= 1.0 phone/tablet/constrained, <= 1.5 desktop)
+    // 6. Graphics: Pixel Quality (strict caps: <= 0.85 mobile phones, <= 1.0 tablets/constrained, <= 1.5 desktop)
     this.dynamicPRScale = 1.0;
     const dpr = window.devicePixelRatio || 1;
-    const maxAllowedPR = this.isMobilePhone || this.constrained ? 1.0 : 1.5;
+    const maxAllowedPR = this.isMobilePhone ? 0.85 : this.constrained ? 1.0 : 1.5;
     const targetPR =
-      s.resolutionMode === 'low'
+      s.resolutionMode === 'low' || this.isMobilePhone
         ? Math.min(dpr, 0.85)
         : Math.min(dpr, maxAllowedPR);
     this.renderer.setPixelRatio(targetPR);
     this.renderDirty = true;
     this.onResize();
 
-    // 6. Graphics: Full-Map + Skybox Far Plane (3600m > 3000m skyDome radius for crisp depth precision with zero Z-fighting)
-    this.camera.far = 3600;
+    // 7. Graphics: Draw Distance (1600m max on mobile phones for maximum FPS, 3600m on desktop)
+    this.camera.far = this.isMobilePhone ? 1600 : 3600;
     this.camera.updateProjectionMatrix();
     this.skyDome.visible = s.skyboxClouds;
     this.setWeatherMode(s.weatherMode ?? 'off');
@@ -1009,6 +1042,44 @@ export class EngineCore {
   setSoundEnabled(on: boolean): void {
     this.sound.unlock();
     this.sound.setEnabled(on);
+    if (this.onStats) this.onStats(this.collectStats());
+  }
+
+  enterReplay(): boolean {
+    if (this.replay.active) return true;
+    const S = this.vehicle.solver;
+    const ok = this.replay.enter(S.px, S.py, S.pz, S.vx, S.vy, S.vz, this.writeReplayWheelsBound);
+    if (ok) {
+      this.renderDirty = true;
+      if (this.onStats) this.onStats(this.collectStats());
+    }
+    return ok;
+  }
+
+  exitReplay(): void {
+    if (!this.replay.active) return;
+    const S = this.vehicle.solver;
+    this.replay.exit(S.px, S.py, S.pz, S.vx, S.vy, S.vz, this.applyReplayWheelsBound);
+    S.snapshotStepStart();
+    this.renderDirty = true;
+    if (this.onStats) this.onStats(this.collectStats());
+  }
+
+  setReplayPlaying(playing: boolean): void {
+    this.replay.playing = playing;
+    this.renderDirty = true;
+    if (this.onStats) this.onStats(this.collectStats());
+  }
+
+  setReplaySpeed(speed: number): void {
+    this.replay.speed = speed;
+    this.renderDirty = true;
+    if (this.onStats) this.onStats(this.collectStats());
+  }
+
+  seekReplay(norm01: number): void {
+    this.replay.seek(norm01);
+    this.renderDirty = true;
     if (this.onStats) this.onStats(this.collectStats());
   }
 
@@ -1028,6 +1099,7 @@ export class EngineCore {
       bodyOpacity: this.bodyOpacity,
       activeCarId: this.activeCarId,
       telemetry: this.vehicle.updateTelemetry(),
+      replay: this.replay.getUIState(),
     };
   }
 
@@ -1485,6 +1557,8 @@ export class EngineCore {
           }
         }
       });
+      this.renderDirty = true;
+      this.renderer.render(this.scene, this.camera);
     }
     this.paintByCar[carId] = hex;
     writePersistedSettings({ paintByCar: { [carId]: hex } });
@@ -1514,7 +1588,8 @@ export class EngineCore {
     if (!option.url && !option.savedInDB && !isRemote && this.activeCarId.startsWith('builtin-') && option.id.startsWith('builtin-')) {
       this.activeCarId = option.id;
       setLastSelectedCarId(option.id);
-      if (option.paint !== undefined) this.setPaintColor(option.paint);
+      const savedHex = this.paintByCar[option.id] ?? option.paint;
+      if (savedHex !== undefined) this.setPaintColor(savedHex, option.id);
       this.reset(0, 0, 0, 0);
       return;
     }
@@ -1523,7 +1598,7 @@ export class EngineCore {
       onProgress?.('Building Sculpted Coupe…', 55);
       await yieldFrame();
       if (gen !== this.loadGeneration) return;
-      const src = createProceduralVehicleSource(option.name, option.paint ?? 0x8e969d);
+      const src = createProceduralVehicleSource(option.name, this.paintByCar[option.id] ?? option.paint ?? 0x8e969d);
       this.activeCarId = option.id;
       setLastSelectedCarId(option.id);
       this.replaceActiveVehicle(src);
@@ -1544,7 +1619,8 @@ export class EngineCore {
       this.vehicle.glass.mesh.visible = true;
       this.vehicle.fluids.group.visible = true;
       this.vehicle.headlightsOn = this.headlightsOn;
-      if (option.paint !== undefined) this.setPaintColor(option.paint);
+      const savedHex = this.paintByCar[option.id] ?? option.paint;
+      if (savedHex !== undefined) this.setPaintColor(savedHex, option.id);
       this.reset(0, 0, 0, 0);
       this.vehicle.render(1, 0);
       this.renderer.render(this.scene, this.camera);
@@ -1571,9 +1647,9 @@ export class EngineCore {
       this.vehicle.headlightsOn = this.headlightsOn;
       if (this.currentSettings) {
         this.vehicle.steeringSensitivity = this.currentSettings.steeringSensitivity;
-        this.vehicle.absEnabled = this.currentSettings.absEnabled;
-        this.vehicle.tcsEnabled = this.currentSettings.tcsEnabled;
-        this.vehicle.escEnabled = this.currentSettings.escEnabled;
+        this.vehicle.absEnabled = true;
+        this.vehicle.tcsEnabled = true;
+        this.vehicle.escEnabled = true;
         this.vehicle.transmissionMode = this.currentSettings.transmissionMode;
       }
       this.sound.setProfileFromCarName(this.vehicle.name);
@@ -1586,6 +1662,7 @@ export class EngineCore {
       this.scene.add(this.vehicle.glass.mesh);
       this.scene.add(this.vehicle.fluids.group);
       this.rain.attachToVehicle(this.vehicle.root);
+    this.replay.clear();
       this.buildLatticeOverlay();
       this.renderDirty = true;
       this.reset(0, 0, 0, 0);
@@ -1780,7 +1857,7 @@ export class EngineCore {
   ): Promise<void> {
     const devType = detectDeviceProfile().deviceType;
     const isMobileOrTablet = this.constrained || devType === 'phone' || devType === 'tablet';
-    const maxTexDim = isMobileOrTablet ? 1024 : 2048;
+    const maxTexDim = this.isMobilePhone || devType === 'phone' ? 512 : isMobileOrTablet ? 1024 : 2048;
 
     // Decode & resize oversized textures asynchronously in parallel with IndexedDB cache lookup
     onProgress?.('Downloading assets…', 52);
@@ -1888,9 +1965,9 @@ export class EngineCore {
     this.vehicle.headlightsOn = this.headlightsOn;
     if (this.currentSettings) {
       this.vehicle.steeringSensitivity = this.currentSettings.steeringSensitivity;
-      this.vehicle.absEnabled = this.currentSettings.absEnabled;
-      this.vehicle.tcsEnabled = this.currentSettings.tcsEnabled;
-      this.vehicle.escEnabled = this.currentSettings.escEnabled;
+      this.vehicle.absEnabled = true;
+      this.vehicle.tcsEnabled = true;
+      this.vehicle.escEnabled = true;
       this.vehicle.transmissionMode = this.currentSettings.transmissionMode;
     }
     this.sound.setProfileFromCarName(this.vehicle.name);
@@ -1906,6 +1983,7 @@ export class EngineCore {
     this.scene.add(this.vehicle.glass.mesh);
     this.scene.add(this.vehicle.fluids.group);
     this.rain.attachToVehicle(this.vehicle.root);
+    this.replay.clear();
     this.buildLatticeOverlay();
     this.renderDirty = true;
     this.reset(0, 0, 0, 0);
@@ -2049,9 +2127,9 @@ export class EngineCore {
     this.vehicle.root.visible = true;
     if (this.currentSettings) {
       this.vehicle.steeringSensitivity = this.currentSettings.steeringSensitivity;
-      this.vehicle.absEnabled = this.currentSettings.absEnabled;
-      this.vehicle.tcsEnabled = this.currentSettings.tcsEnabled;
-      this.vehicle.escEnabled = this.currentSettings.escEnabled;
+      this.vehicle.absEnabled = true;
+      this.vehicle.tcsEnabled = true;
+      this.vehicle.escEnabled = true;
     }
     this.sound.setProfileFromCarName(this.vehicle.name);
     if (this.bodyOpacity < 0.99) this.vehicle.setBodyOpacity(this.bodyOpacity);
@@ -2059,6 +2137,7 @@ export class EngineCore {
     this.scene.add(this.vehicle.glass.mesh);
     this.scene.add(this.vehicle.fluids.group);
     this.rain.attachToVehicle(this.vehicle.root);
+    this.replay.clear();
     this.buildLatticeOverlay();
     this.renderDirty = true;
     this.reset(0, 0, 0, 0);

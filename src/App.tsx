@@ -106,8 +106,8 @@ export function App(): React.ReactElement {
   const device = useDeviceProfile();
   const isTouchDevice = device.isTouch;
   const isPhone = device.deviceType === 'phone';
-  const isPhoneLandscape = isPhone && !device.isPortrait;
-  const pausedBeforeLandscapeRef = useRef<boolean | null>(null);
+  const isPhonePortrait = isPhone && device.isPortrait;
+  const pausedBeforePortraitRef = useRef<boolean | null>(null);
   const [diagCollapsed, setDiagCollapsed] = useState(() => device.deviceType === 'phone');
   const [touchEnabled, setTouchEnabled] = useState(
     () => device.isTouch || device.deviceType === 'phone' || device.deviceType === 'tablet',
@@ -121,38 +121,38 @@ export function App(): React.ReactElement {
     }
   }, [device.deviceType, device.isTouch]);
 
-  // Attempt native Screen Orientation API portrait lock on mobile phones
+  // Attempt native Screen Orientation API landscape lock on mobile phones
   useEffect(() => {
     if (!isPhone) return;
-    const lockPortrait = () => {
+    const lockLandscape = () => {
       try {
         const ori = window.screen.orientation as ScreenOrientation & { lock?: (o: string) => Promise<void> };
         if (ori && typeof ori.lock === 'function') {
-          void ori.lock('portrait-primary').catch(() => { /* ignored on browsers requiring fullscreen */ });
+          void ori.lock('landscape').catch(() => { /* ignored on browsers requiring fullscreen */ });
         }
       } catch {
         // unsupported
       }
     };
-    lockPortrait();
-    window.addEventListener('pointerdown', lockPortrait, { once: true, passive: true });
-    return () => window.removeEventListener('pointerdown', lockPortrait);
+    lockLandscape();
+    window.addEventListener('pointerdown', lockLandscape, { once: true, passive: true });
+    return () => window.removeEventListener('pointerdown', lockLandscape);
   }, [isPhone]);
 
-  // Auto-pause simulation when a phone is rotated to landscape, resume when back in portrait
+  // Auto-pause simulation when a phone is held in portrait, resume when rotated to landscape
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng) return;
-    if (isPhoneLandscape) {
-      if (pausedBeforeLandscapeRef.current === null) {
-        pausedBeforeLandscapeRef.current = eng.loop.paused;
+    if (isPhonePortrait) {
+      if (pausedBeforePortraitRef.current === null) {
+        pausedBeforePortraitRef.current = eng.loop.paused;
       }
       eng.loop.paused = true;
-    } else if (pausedBeforeLandscapeRef.current !== null) {
-      eng.loop.paused = pausedBeforeLandscapeRef.current;
-      pausedBeforeLandscapeRef.current = null;
+    } else if (pausedBeforePortraitRef.current !== null) {
+      eng.loop.paused = pausedBeforePortraitRef.current;
+      pausedBeforePortraitRef.current = null;
     }
-  }, [isPhoneLandscape]);
+  }, [isPhonePortrait]);
 
   const [isFullscreen, setIsFullscreen] = useState(
     () => typeof document !== 'undefined' && Boolean(document.fullscreenElement),
@@ -1056,6 +1056,21 @@ export function App(): React.ReactElement {
                   >
                     <span>{stats?.timeScale === 0.25 ? '0.25×' : '1×'}</span>
                   </button>
+
+                  <button
+                    type="button"
+                    className={`fx-hud-pill ${stats?.replay?.active ? 'active' : ''}`}
+                    title="Instant Crash Replay (slow-motion timeline)"
+                    disabled={!stats?.replay?.active && !stats?.replay?.canReplay}
+                    onClick={() => {
+                      const eng = engineRef.current;
+                      if (!eng) return;
+                      if (eng.replay.active) eng.exitReplay();
+                      else eng.enterReplay();
+                    }}
+                  >
+                    <span>{stats?.replay?.active ? 'LIVE' : 'REPLAY'}</span>
+                  </button>
                 </>
               )}
             </div>
@@ -1085,8 +1100,58 @@ export function App(): React.ReactElement {
             )}
           </header>
 
+          {/* Instant Crash Replay Timeline Bar */}
+          {stats?.replay?.active && (
+            <div className="fx-replay-bar" role="region" aria-label="Replay Controls">
+              <div className="fx-replay-top">
+                <span className="fx-replay-badge">REPLAY</span>
+                <button
+                  type="button"
+                  className="fx-replay-btn"
+                  onClick={() => engineRef.current?.setReplayPlaying(!stats.replay.playing)}
+                >
+                  {stats.replay.playing ? 'PAUSE' : 'PLAY'}
+                </button>
+                <div className="fx-replay-speeds">
+                  {[0.25, 0.5, 1, 2].map((spd) => (
+                    <button
+                      key={spd}
+                      type="button"
+                      className={`fx-replay-spd ${stats.replay.speed === spd ? 'active' : ''}`}
+                      onClick={() => engineRef.current?.setReplaySpeed(spd)}
+                    >
+                      {spd}×
+                    </button>
+                  ))}
+                </div>
+                <span className="fx-replay-time">
+                  {stats.replay.currentSec.toFixed(1)}s / {stats.replay.durationSec.toFixed(1)}s
+                </span>
+                <button
+                  type="button"
+                  className="fx-replay-exit"
+                  onClick={() => engineRef.current?.exitReplay()}
+                >
+                  EXIT
+                </button>
+              </div>
+              <input
+                type="range"
+                className="fx-replay-scrubber"
+                aria-label="Replay Timeline"
+                min={0}
+                max={1000}
+                value={Math.round(stats.replay.progress * 1000)}
+                onChange={(e) => {
+                  engineRef.current?.setReplayPlaying(false);
+                  engineRef.current?.seekReplay(Number(e.target.value) / 1000);
+                }}
+              />
+            </div>
+          )}
+
           {/* Bottom-Center: Side-Oriented Horizontal Vehicle Diagnostics + Live Breakage Alerts ABOVE */}
-          {settings.showHud && settings.showDiagnostics && (
+          {settings.showHud && settings.showDiagnostics && !stats?.replay?.active && (
             <aside className="diag-bottom-center">
               <VehicleDiagnostics
                 telemetry={t}
@@ -1096,8 +1161,8 @@ export function App(): React.ReactElement {
             </aside>
           )}
 
-          {/* Upgraded Touch Controls (Steering Wheel OR Arrows + Shift Buttons ABOVE Pedals + Analog Gas/Brake Pedals) */}
-          {settings.showHud && touchEnabled && (
+          {/* Upgraded Touch Controls (hidden during replay playback so user can orbit freely) */}
+          {settings.showHud && touchEnabled && !stats?.replay?.active && (
             <div className="touch-layer">
               {/* Left: Steering Wheel OR Left/Right Arrows */}
               <div className="touch-pad-group">
@@ -1357,15 +1422,15 @@ export function App(): React.ReactElement {
         </>
       )}
 
-      {isPhoneLandscape && (
-        <div className="mobile-portrait-guard" role="dialog" aria-modal="true" aria-label="Portrait mode required">
+      {isPhonePortrait && (
+        <div className="mobile-portrait-guard" role="dialog" aria-modal="true" aria-label="Landscape mode required">
           <svg className="mobile-portrait-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="6" y="2.5" width="12" height="19" rx="2.5" />
-            <line x1="10" y1="18.5" x2="14" y2="18.5" />
+            <rect x="2.5" y="6" width="19" height="12" rx="2.5" />
+            <line x1="18.5" y1="10" x2="18.5" y2="14" />
           </svg>
-          <h2 className="mobile-portrait-title">Portrait Mode Only</h2>
+          <h2 className="mobile-portrait-title">Landscape Mode Only</h2>
           <p className="mobile-portrait-sub">
-            Rotate your phone to portrait orientation to continue playing.
+            Rotate your phone to landscape orientation to continue playing.
           </p>
         </div>
       )}

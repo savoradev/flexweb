@@ -115,48 +115,6 @@ export function SettingsModal({
 
                 <div className="bng-setting-row">
                   <div>
-                    <strong>ABS (Anti-Lock Braking)</strong>
-                    <span>14 Hz brake modulation with emergency brake light flash</span>
-                  </div>
-                  <button
-                    type="button"
-                    className={`bng-toggle-btn ${settings.absEnabled ? 'active' : ''}`}
-                    onClick={() => patch('absEnabled', !settings.absEnabled)}
-                  >
-                    {settings.absEnabled ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-
-                <div className="bng-setting-row">
-                  <div>
-                    <strong>TCS (Traction Control)</strong>
-                    <span>Limits driven wheelspin during hard acceleration and cornering</span>
-                  </div>
-                  <button
-                    type="button"
-                    className={`bng-toggle-btn ${settings.tcsEnabled ? 'active' : ''}`}
-                    onClick={() => patch('tcsEnabled', !settings.tcsEnabled)}
-                  >
-                    {settings.tcsEnabled ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-
-                <div className="bng-setting-row">
-                  <div>
-                    <strong>ESC (Stability Control)</strong>
-                    <span>Targeted single-wheel braking for yaw control; OFF allows full drift angles</span>
-                  </div>
-                  <button
-                    type="button"
-                    className={`bng-toggle-btn ${settings.escEnabled ? 'active' : ''}`}
-                    onClick={() => patch('escEnabled', !settings.escEnabled)}
-                  >
-                    {settings.escEnabled ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-
-                <div className="bng-setting-row">
-                  <div>
                     <strong>Transmission</strong>
                     <span>Auto, Semi-Auto (E/Q paddle shift), or Full Manual (R / N / 1–7)</span>
                   </div>

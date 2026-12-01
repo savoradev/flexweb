@@ -3578,6 +3578,60 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
   }
 
+  /** Zero-GC replay wheel state capture (stride 8 per wheel). */
+  writeReplayWheels(out: Float32Array, offset: number): void {
+    for (let w = 0; w < 4; w++) {
+      const W = this.wheels[w];
+      const o = offset + w * 8;
+      out[o] = W.s;
+      out[o + 1] = W.spin;
+      out[o + 2] = W.steer;
+      out[o + 3] = W.detached ? 1 : 0;
+      out[o + 4] = W.detX;
+      out[o + 5] = W.detY;
+      out[o + 6] = W.detZ;
+      out[o + 7] = W.detYaw;
+    }
+  }
+
+  /** Restores wheel states from a replay snapshot (zero GC). */
+  applyReplayWheels(buf: Float32Array, offset: number): void {
+    for (let w = 0; w < 4; w++) {
+      const W = this.wheels[w];
+      const o = offset + w * 8;
+      W.s = buf[o]; W.sPrev = buf[o];
+      W.spin = buf[o + 1];
+      W.steer = buf[o + 2];
+      W.detached = buf[o + 3] > 0.5;
+      W.detX = buf[o + 4]; W.detY = buf[o + 5]; W.detZ = buf[o + 6]; W.detYaw = buf[o + 7];
+    }
+  }
+
+  /** Interpolates wheel states smoothly between two replay frames for silky slow-motion playback (zero GC). */
+  applyReplayWheelsLerp(buf: Float32Array, off0: number, off1: number, t: number): void {
+    const omt = 1 - t;
+    for (let w = 0; w < 4; w++) {
+      const W = this.wheels[w];
+      const o0 = off0 + w * 8;
+      const o1 = off1 + w * 8;
+      const s = buf[o0] * omt + buf[o1] * t;
+      W.s = s; W.sPrev = s;
+      W.spin = buf[o0 + 1] * omt + buf[o1 + 1] * t;
+      W.steer = buf[o0 + 2] * omt + buf[o1 + 2] * t;
+      W.detached = buf[o0 + 3] > 0.5 || buf[o1 + 3] > 0.5;
+      W.detX = buf[o0 + 4] * omt + buf[o1 + 4] * t;
+      W.detY = buf[o0 + 5] * omt + buf[o1 + 5] * t;
+      W.detZ = buf[o0 + 6] * omt + buf[o1 + 6] * t;
+      W.detYaw = buf[o0 + 7] * omt + buf[o1 + 7] * t;
+    }
+  }
+
+  /** Applies interpolated speed/RPM to live telemetry during replay playback. */
+  setReplayMotion(speed: number, rpm: number): void {
+    this.speed = speed;
+    this.engineRpm = rpm;
+  }
+
   /** Adjusts body mesh transparency (0.15..1.0) for the X-Ray / Physics Inspector overlay. */
   setBodyOpacity(opacity: number): void {
     const clamped = Math.max(0.15, Math.min(1.0, opacity));
@@ -4114,6 +4168,26 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
               }
               continue;
             }
+          }
+        } else if ((bs.x > 0.95 || bs.z > 1.25) && bs.y < 0.36 && b.box.min.y >= 0.12 && b.box.max.y <= 0.65) {
+          // Case C: 4-corner wheel center caps / lug rings tagged with GLASS (e.g. Dodge Challenger Object_44)
+          const subs = splitByWheelQuadrant(b.geo);
+          const allInsideHubs = subs.length === 4 && subs.every((sub) => {
+            const sb = sub.boundingBox!;
+            const ss = new Vector3(); sb.getSize(ss);
+            const sc = new Vector3(); sb.getCenter(sc);
+            if (ss.x > 0.40 || ss.y > 0.40 || ss.z > 0.40) return false;
+            const q = (sc.z >= 0 ? 0 : 2) + (sc.x >= 0 ? 0 : 1);
+            const wh = wheelCenters[q];
+            return Math.hypot(sc.y - wh.c.y, sc.z - wh.c.z) < wh.r * 0.85 && Math.abs(sc.x - wh.c.x) < 0.35;
+          });
+          if (allInsideHubs) {
+            for (const sub of subs) {
+              const sc = new Vector3(); sub.boundingBox!.getCenter(sc);
+              const q = (sc.z >= 0 ? 0 : 2) + (sc.x >= 0 ? 0 : 1);
+              spinBuckets[q].push({ geo: sub, mat: b.mat, c: sc, box: sub.boundingBox! });
+            }
+            continue;
           }
         }
         keptBody.push(b);
