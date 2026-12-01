@@ -37,9 +37,19 @@ export class FixedTimestepLoop {
   private fpsFrames = 0;
   private fpsTime = 0;
 
+  private readonly onVisChange: () => void;
+
   constructor(private readonly cb: LoopCallbacks) {
     this.maxSubstepsPerFrame = cb.maxSubstepsPerFrame ?? 8;
     this.frame = this.frame.bind(this);
+    this.onVisChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        this.last = -1;
+        this.acc = 0;
+      } else {
+        this.last = -1;
+      }
+    };
   }
 
   start(): void {
@@ -47,11 +57,17 @@ export class FixedTimestepLoop {
     this.running = true;
     this.last = -1;
     this.acc = 0;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.onVisChange);
+    }
     this.raf = requestAnimationFrame(this.frame);
   }
 
   stop(): void {
     this.running = false;
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.onVisChange);
+    }
     cancelAnimationFrame(this.raf);
   }
 
@@ -64,10 +80,15 @@ export class FixedTimestepLoop {
     if (!this.running) return;
     this.raf = requestAnimationFrame(this.frame);
 
+    if (!Number.isFinite(now)) return;
     if (this.last < 0) this.last = now;
     const rawDt = (now - this.last) / 1000;
     this.last = now;
-    const frameDt = Math.min(Math.max(rawDt, 0), this.maxFrameDt);
+    if (!Number.isFinite(rawDt) || rawDt > 0.25) {
+      // Tab return or heavy OS stall: drop excess wall time cleanly without spiral of death
+      this.acc = 0;
+    }
+    const frameDt = Number.isFinite(rawDt) ? Math.min(Math.max(rawDt, 0), this.maxFrameDt) : this.fixedDt;
 
     this.frameMs += (frameDt * 1000 - this.frameMs) * 0.1;
     this.fpsFrames++;
@@ -80,7 +101,8 @@ export class FixedTimestepLoop {
 
     const t0 = performance.now();
     if (!this.paused) {
-      this.acc += frameDt * this.timeScale;
+      const ts = Number.isFinite(this.timeScale) ? Math.max(0, Math.min(2, this.timeScale)) : 1;
+      this.acc += frameDt * ts;
       let steps = 0;
       while (this.acc >= this.fixedDt && steps < this.maxStepsPerFrame) {
         this.cb.step(this.fixedDt);

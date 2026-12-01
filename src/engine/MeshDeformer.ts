@@ -50,6 +50,7 @@ export interface DeformBinding {
   triU: Uint32Array;           // 3 welded unique indices per triangle (for targeted local computeVertexNormals)
   uniqueNrm: Float32Array;     // 3 per unique vertex normal accumulator
   uniqueCrease: Float32Array;  // 0..1 deformation crease blend per unique vertex
+  hasCreaseNormals: boolean;   // true once uniqueNrm holds valid geometric dent normals
   maxDeformSq: number;         // peak squared displacement on this panel
   smoothIterations: number;
   fastAnalyticalNormals: boolean;
@@ -424,6 +425,7 @@ export class MeshDeformer {
       triU,
       uniqueNrm: P.f32(uniqueCount * 3),
       uniqueCrease: P.f32(uniqueCount),
+      hasCreaseNormals: false,
       maxDeformSq: 0,
       smoothIterations,
       fastAnalyticalNormals: this.totalVehicleVerts > 15000 || vertCount > 3500,
@@ -509,6 +511,7 @@ export class MeshDeformer {
       triU,
       uniqueNrm: P.f32(data.uniqueCount * 3),
       uniqueCrease: P.f32(data.uniqueCount),
+      hasCreaseNormals: false,
       maxDeformSq: 0,
       smoothIterations: data.smoothIterations,
       fastAnalyticalNormals: data.fastAnalyticalNormals,
@@ -756,6 +759,7 @@ export class MeshDeformer {
             }
           }
         }
+        B.hasCreaseNormals = true;
       }
     }
 
@@ -766,6 +770,7 @@ export class MeshDeformer {
     const map = B.vertToUnique;
     const nOff = B.normalOffsets;
     const vCount = B.vertCount;
+    const useCrease = B.hasCreaseNormals;
     let touchedVerts = 0;
     let minV = vCount;
     let maxV = -1;
@@ -787,18 +792,20 @@ export class MeshDeformer {
       let ny = F[f + 1] * nox + F[f + 4] * noy + F[f + 7] * noz;
       let nz = F[f + 2] * nox + F[f + 5] * noy + F[f + 8] * noz;
 
-      const cw = recomputeLocalNormals ? crease[u] : 0;
+      const cw = useCrease ? crease[u] : 0;
       if (cw > 0) {
         let gnx = uNrm[u3], gny = uNrm[u3 + 1], gnz = uNrm[u3 + 2];
-        // Ensure geometric normal faces same hemisphere as analytical normal (handles double-sided/mirrored tris)
-        if (gnx * nx + gny * ny + gnz * nz < 0) {
-          gnx = -gnx; gny = -gny; gnz = -gnz;
+        if (gnx !== 0 || gny !== 0 || gnz !== 0) {
+          // Ensure geometric normal faces same hemisphere as analytical normal (handles double-sided/mirrored tris)
+          if (gnx * nx + gny * ny + gnz * nz < 0) {
+            gnx = -gnx; gny = -gny; gnz = -gnz;
+          }
+          nx = nx * (1 - cw) + gnx * cw;
+          ny = ny * (1 - cw) + gny * cw;
+          nz = nz * (1 - cw) + gnz * cw;
+          const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+          nx /= nl; ny /= nl; nz /= nl;
         }
-        nx = nx * (1 - cw) + gnx * cw;
-        ny = ny * (1 - cw) + gny * cw;
-        nz = nz * (1 - cw) + gnz * cw;
-        const nl = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
-        nx /= nl; ny /= nl; nz /= nl;
       }
 
       nrmOut[v3] = nx;
@@ -826,6 +833,7 @@ export class MeshDeformer {
     const uCount = B.uniqueCount;
 
     let maxD2 = 0;
+    let maxFrameDeltaSq = 0;
     for (let u = 0; u < uCount; u++) {
       const u4 = u * 4, u12 = u * 12;
       let x = 0, y = 0, z = 0;
@@ -843,12 +851,17 @@ export class MeshDeformer {
       const dx = x - uniqueRest[u3];
       const dy = y - uniqueRest[u3 + 1];
       const dz = z - uniqueRest[u3 + 2];
+      const ddx = dx - disp[u3], ddy = dy - disp[u3 + 1], ddz = dz - disp[u3 + 2];
+      const fd2 = ddx * ddx + ddy * ddy + ddz * ddz;
+      if (fd2 > maxFrameDeltaSq) maxFrameDeltaSq = fd2;
       disp[u3] = dx;
       disp[u3 + 1] = dy;
       disp[u3 + 2] = dz;
       const d2 = dx * dx + dy * dy + dz * dz;
       if (d2 > maxD2) maxD2 = d2;
     }
+
+    if (maxFrameDeltaSq <= 1e-6) return 0;
 
     let src = disp, dst = B.disp2;
     if (B.smoothIterations > 0 && B.fixedAdj.length > 0) {
@@ -887,14 +900,17 @@ export class MeshDeformer {
       out[v3 + 1] = uniqueRest[u3 + 1] + src[u3 + 1];
       out[v3 + 2] = uniqueRest[u3 + 2] + src[u3 + 2];
     }
+    posAttr.clearUpdateRanges();
     posAttr.needsUpdate = true;
     if (maxD2 > 0.00032 && (!this.lowQualityNormals || ((this.normalFrameCounter++ & 1) === 0))) {
+      const nrmAttr = B.mesh.geometry.getAttribute('normal') as BufferAttribute | undefined;
+      nrmAttr?.clearUpdateRanges();
       B.mesh.geometry.computeVertexNormals();
     }
     return B.vertCount;
   }
 
-  /** Restore every bound mesh to its baseline snapshot (Reset). */
+  /** Restore every bound mesh to its baseline snapshot (Reset — full GPU buffer upload guaranteed). */
   restore(restLocal: Float32Array | Float64Array): void {
     for (const B of this.bindings) {
       const geo = B.mesh.geometry;
@@ -902,15 +918,25 @@ export class MeshDeformer {
       const nrm = geo.getAttribute('normal') as BufferAttribute;
       (p.array as Float32Array).set(B.restPos);
       (nrm.array as Float32Array).set(B.restNormal);
+      B.uniqueDirty.fill(0);
       B.disp.fill(0);
+      B.disp2.fill(0);
+      B.uniqueNrm.fill(0);
       B.uniqueCrease.fill(0);
+      B.hasCreaseNormals = false;
       B.maxDeformSq = 0;
-      p.needsUpdate = true; nrm.needsUpdate = true;
+      p.clearUpdateRanges();
+      nrm.clearUpdateRanges();
+      p.needsUpdate = true;
+      nrm.needsUpdate = true;
     }
     for (let i = 0; i < this.nodeCount * 3; i++) this.skinnedLocal[i] = restLocal[i];
     this.frames.set(this.restFrames);
     this.groupDirty.fill(0);
     this.nodeDirty.fill(0);
+    this.lastSkinnedVerts = 0;
+    this.hasDeformedThisFrame = false;
+    this.dirtyBounds = false;
   }
 
   get bytes(): number { return this.pool.totalBytes; }

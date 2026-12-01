@@ -119,7 +119,7 @@ export class BoundedVehicleTemplateCache<T extends { dispose(): void }> {
   readonly maxEntries: number;
 
   constructor(maxEntries?: number) {
-    this.maxEntries = maxEntries ?? (isConstrainedDevice() ? 1 : 2);
+    this.maxEntries = maxEntries ?? (isConstrainedDevice() ? 1 : 3);
   }
 
   get(key: string): T | undefined {
@@ -193,6 +193,7 @@ export interface DetachedPartSlot {
   wy: number;
   wz: number;
   halfY: number;
+  halfXZ: number;
   sleepTimer: number;
   nodeCount: number;
   readonly nodeIds: Uint16Array;
@@ -213,6 +214,7 @@ export function createDetachedPartPool(): DetachedPartSlot[] {
       rx: 0, ry: 0, rz: 0,
       wx: 0, wy: 0, wz: 0,
       halfY: 0.14,
+      halfXZ: 0.35,
       sleepTimer: 0,
       nodeCount: 0,
       nodeIds: new Uint16Array(MAX_NODES_PER_PART),

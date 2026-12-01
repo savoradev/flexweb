@@ -10,7 +10,7 @@
  * on mobile/tablet devices (such as 4 GB RAM tablets) never interrupt vehicle loading.
  */
 
-export const MODEL_CACHE_VERSION = 'v5';
+export const MODEL_CACHE_VERSION = 'v6';
 export const ASSET_CACHE_PREFIX = 'flexweb-vehicles-';
 export const ASSET_CACHE_NAME = `${ASSET_CACHE_PREFIX}${MODEL_CACHE_VERSION}`;
 
@@ -33,9 +33,14 @@ function isCacheStorageAvailable(): boolean {
   }
 }
 
-function buildCacheUrlKey(url: string): string {
+export function withModelCacheVersion(url: string): string {
+  if (/[?&]fwv=/.test(url)) return url;
   const sep = url.includes('?') ? '&' : '?';
   return `${url}${sep}fwv=${MODEL_CACHE_VERSION}`;
+}
+
+function buildCacheUrlKey(url: string): string {
+  return withModelCacheVersion(url);
 }
 
 function buildIdbKey(url: string): string {

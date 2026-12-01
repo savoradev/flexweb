@@ -1,7 +1,7 @@
 import { LoadingManager, Object3D } from 'three';
 import { createManagedGltfLoader, getSharedGltfLoader } from './SharedGltfLoader';
 import { unzipSync } from 'fflate';
-import { getCachedAssetBytes, putCachedAssetBytes } from './AssetCache';
+import { getCachedAssetBytes, putCachedAssetBytes, withModelCacheVersion } from './AssetCache';
 
 /**
  * ZipGltfLoader
@@ -237,7 +237,9 @@ export async function fetchLocalModelChunked(
   }
 
   // Fallback for static hosting (Vercel / CDN) with high-priority ReadableStream byte progress
-  const res = await fetch(url, { cache: 'default', signal, priority: 'high' } as RequestInit);
+  // Append ?fwv=<MODEL_CACHE_VERSION> so immutable 1-year HTTP disk/CDN caches bust immediately on GLB updates
+  const versionedUrl = withModelCacheVersion(url);
+  const res = await fetch(versionedUrl, { cache: 'default', signal, priority: 'high' } as RequestInit);
   if (!res.ok) {
     throw new Error(`HTTP ${res.status} while fetching "${url}"`);
   }
@@ -546,8 +548,9 @@ export async function loadRemoteCarWithFallbacks(
         return { scene: gltf.scene, resolvedUrl: url, bytes: bytes.byteLength };
       }
 
+      const fetchUrl = isLocalModel ? withModelCacheVersion(url) : url;
       const res = await fetch(
-        url,
+        fetchUrl,
         (isLocalModel ? { cache: 'default', signal, priority: 'high' } : { mode: 'cors', cache: 'default', signal, priority: 'high' }) as RequestInit,
       );
       if (!res.ok) {

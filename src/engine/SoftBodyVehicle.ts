@@ -10,7 +10,7 @@ import {
   getBrakeDiscTextures, getCarbonFiberTextures, isSharedProceduralTexture,
 } from './ProceduralTextures';
 import {
-  BEAM_BROKEN, BEAM_COLLIDE, BEAM_HOOD_LONG, BEAM_UNBREAKABLE, CollisionWorld, DEFAULT_ZONES, GroundSample,
+  BEAM_BROKEN, BEAM_COLLIDE, BEAM_HOOD_LONG, BEAM_UNBREAKABLE, BOX_STRIDE, CYL_STRIDE, CollisionWorld, DEFAULT_ZONES, GroundSample,
   SoftBodySolver, SolverBuildBeam, SolverBuildColtri, SolverBuildNode, SubstepForceProvider, Zone,
 } from './SoftBodySolver';
 import { GlassShatterSystem } from './GlassShatterSystem';
@@ -289,6 +289,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   };
   private misfirePhase = 0;
   private impactFxCooldown = 0;
+  private scrapeFxCooldown = 0;
+  /** Non-negative during Replay playback so brake lights flare accurately on recorded braking frames. */
+  replayBrakeOverride = -1;
   private steerAngle = 0;
   private gear: 1 | -1 = 1;
   private autoGear = 1;
@@ -307,6 +310,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   private readonly doorAngVel = new Float32Array(2);
   private readonly doorDent = new Float32Array(16);
   private readonly detachedPool: DetachedPartSlot[] = createDetachedPartPool();
+  private readonly debrisQueryIds = new Int32Array(16);
   private spoilerGroup: Group | null = null;
   private spoilerPivot: [number, number, number] = [0, 0, 0];
   private spoilerDeploy = 0;
@@ -1179,12 +1183,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.root.add(this.headlightR);
     this.root.add(this.headlightR.target);
 
-    // Single lightweight red PointLight centered right behind the rear bumper (castShadow=false, ~4m range)
+    // Single lightweight red PointLight low & aft behind the rear bumper (castShadow=false, pools on wet/dark asphalt without hitting trunk)
     const tlX = P.width * 0.36;
     const tlY = Math.max(0.68, P.beltY(-P.halfL + 0.14) - 0.03);
-    const tlZ = -P.halfL - 0.16;
-    this.rearBounceLight = new PointLight(0xff1100, 0, 4.0, 1.6);
-    this.rearBounceLight.position.set(0, tlY - 0.08, tlZ);
+    this.rearBounceLight = new PointLight(0xff1408, 0, 3.8, 1.8);
+    this.rearBounceLight.position.set(0, 0.28, -P.halfL - 0.52);
     this.rearBounceLight.castShadow = false;
     this.root.add(this.rearBounceLight);
 
@@ -1289,22 +1292,26 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
   /** Teleport to (x, z) with heading `yaw`, optional initial speed. Allocation free, well under 2 ms. */
   spawn(x: number, z: number, yaw: number, speed: number, lateral = false): void {
+    const safeX = Number.isFinite(x) ? x : 0;
+    const safeZ = Number.isFinite(z) ? z : 0;
+    const safeYaw = Number.isFinite(yaw) ? yaw : 0;
+    const safeSpeed = Number.isFinite(speed) ? speed : 0;
     const S = this.solver;
-    const c = Math.cos(yaw), s = Math.sin(yaw);
+    const c = Math.cos(safeYaw), s = Math.sin(safeYaw);
     // forward = (sin, 0, cos); left = (cos, 0, -sin)
-    const vx = lateral ? c * speed : s * speed;
-    const vz = lateral ? -s * speed : c * speed;
+    const vx = lateral ? c * safeSpeed : s * safeSpeed;
+    const vz = lateral ? -s * safeSpeed : c * safeSpeed;
     const R = this.restLocal;
     let groundY = 0;
     if (S.world) {
-      S.world.groundAt(x, z, this.ground);
-      groundY = this.ground.h;
+      S.world.groundAt(safeX, safeZ, this.ground);
+      groundY = Number.isFinite(this.ground.h) ? this.ground.h : 0;
     }
     for (let i = 0; i < S.nodeCount; i++) {
       const lx = R[i * 3], ly = R[i * 3 + 1], lz = R[i * 3 + 2];
-      S.px[i] = x + lx * c + lz * s;
+      S.px[i] = safeX + lx * c + lz * s;
       S.py[i] = groundY + ly + 0.01;
-      S.pz[i] = z - lx * s + lz * c;
+      S.pz[i] = safeZ - lx * s + lz * c;
       S.vx[i] = vx; S.vy[i] = 0; S.vz[i] = vz;
       S.fx[i] = 0; S.fy[i] = 0; S.fz[i] = 0;
     }
@@ -1312,6 +1319,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     S.snapshotStepStart();
     S.resetBeams();
     this.deformer.restore(this.restLocal);
+    for (let i = 0; i < this.src.parts.length; i++) {
+      this.src.parts[i].mesh.frustumCulled = true;
+    }
     this.glass.reset();
     this.fluids.reset();
     this.glassShattered.fill(0);
@@ -1338,15 +1348,22 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.headlightBrokenL = false;
     this.headlightBrokenR = false;
     this.misfirePhase = 0;
+    this.impactFxCooldown = 0;
+    this.scrapeFxCooldown = 0;
+    this.replayBrakeOverride = -1;
+    this.absActive = false;
+    this.absPhase = 0;
     this.engineMount.position.set(0, 0, 0);
     this.engineMount.rotation.set(0, 0, 0);
     this.engineMount.scale.set(1, 1, 1);
-    const initOmega = lateral ? 0 : speed / Math.max(0.25, this.profile.wheelRadius);
+    const initOmega = lateral ? 0 : safeSpeed / Math.max(0.25, this.profile.wheelRadius);
     for (const w of this.wheels) {
       w.s = this.suspTop; w.sPrev = this.suspTop; w.spin = 0; w.omega = initOmega; w.steer = 0; w.contact = false;
       w.slip = 0; w.slipRatio = 0; w.combinedSlip = 0; w.camberDyn = 0; w.hasPrevSkid = false;
       w.bentCamber = 0; w.bentToe = 0; w.detached = false;
       w.tyreFlat = 0; w.tyreLeaking = 0;
+      w.detX = 0; w.detY = 0; w.detZ = 0; w.detVx = 0; w.detVy = 0; w.detVz = 0; w.detYaw = 0;
+      w.spinner.rotation.x = 0;
       w.knuckle.rotation.set(0, 0, 0);
       w.knuckle.scale.set(1, 1, 1);
     }
@@ -1369,17 +1386,17 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.autoGear = 1;
     this.manualGear = 1;
     this.engineRpm = 850;
-    this.speed = speed;
-    this.prevSpeed = speed;
+    this.speed = safeSpeed;
+    this.prevSpeed = safeSpeed;
     this.gFiltered = 0;
     this.peakG = 0;
     this.maxBroken = 0;
     this.telemetry.brokenBeams = 0;
     this.autopilotSpeed = 0;
-    this.autopilotYaw = yaw;
-    this.autopilotOriginX = x;
-    this.autopilotOriginZ = z;
-    this.lateralSledActive = lateral && speed > 0;
+    this.autopilotYaw = safeYaw;
+    this.autopilotOriginX = safeX;
+    this.autopilotOriginZ = safeZ;
+    this.lateralSledActive = lateral && safeSpeed > 0;
     this.frontImpacted = false;
     this.rearImpacted = false;
     this.leftImpacted = false;
@@ -1394,24 +1411,48 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       this.spoilerGroup.rotation.x = 0;
     }
     this.updateFrame(S.px, S.py, S.pz);
+    this.render(1, 0);
+    this.updateTelemetry();
   }
 
   // ================================================================ physics
 
-  /** Body frame (origin + orthonormal axes) from the four cabin floor reference nodes. */
+  /** Body frame (origin + orthonormal axes) from the four cabin floor reference nodes, guarded against NaN/Infinity. */
   private updateFrame(px: ArrayLike<number>, py: ArrayLike<number>, pz: ArrayLike<number>): void {
     const [a, b, c, d] = this.refNodes;
     const F = this.frame;
+    if (
+      !Number.isFinite(px[a]) || !Number.isFinite(py[a]) || !Number.isFinite(pz[a]) ||
+      !Number.isFinite(px[b]) || !Number.isFinite(py[b]) || !Number.isFinite(pz[b]) ||
+      !Number.isFinite(px[c]) || !Number.isFinite(py[c]) || !Number.isFinite(pz[c]) ||
+      !Number.isFinite(px[d]) || !Number.isFinite(py[d]) || !Number.isFinite(pz[d])
+    ) {
+      if (!Number.isFinite(F[0])) { F[0] = 0; F[1] = 0.5; F[2] = 0; }
+      F[3] = 1; F[4] = 0; F[5] = 0;
+      F[6] = 0; F[7] = 1; F[8] = 0;
+      F[9] = 0; F[10] = 0; F[11] = 1;
+      return;
+    }
     let zx = (px[a] + px[b] - px[c] - px[d]) * 0.5, zy = (py[a] + py[b] - py[c] - py[d]) * 0.5, zz = (pz[a] + pz[b] - pz[c] - pz[d]) * 0.5;
-    let l = Math.sqrt(zx * zx + zy * zy + zz * zz) || 1;
+    let l = Math.sqrt(zx * zx + zy * zy + zz * zz);
+    if (!Number.isFinite(l) || l < 1e-4) { zx = 0; zy = 0; zz = 1; l = 1; }
     zx /= l; zy /= l; zz /= l;
     let xx = px[a] - px[b] + px[c] - px[d], xy = py[a] - py[b] + py[c] - py[d], xz = pz[a] - pz[b] + pz[c] - pz[d];
     // Y = Z x X
     let yx = zy * xz - zz * xy, yy = zz * xx - zx * xz, yz = zx * xy - zy * xx;
-    l = Math.sqrt(yx * yx + yy * yy + yz * yz) || 1;
+    l = Math.sqrt(yx * yx + yy * yy + yz * yz);
+    if (!Number.isFinite(l) || l < 1e-4) { yx = 0; yy = 1; yz = 0; l = 1; }
     yx /= l; yy /= l; yz /= l;
     // X = Y x Z
     xx = yy * zz - yz * zy; xy = yz * zx - yx * zz; xz = yx * zy - yy * zx;
+    const xl = Math.sqrt(xx * xx + xy * xy + xz * xz);
+    if (!Number.isFinite(xl) || xl < 1e-4) {
+      xx = 1; xy = 0; xz = 0;
+      yx = 0; yy = 1; yz = 0;
+      zx = 0; zy = 0; zz = 1;
+    } else {
+      xx /= xl; xy /= xl; xz /= xl;
+    }
     F[3] = xx; F[4] = xy; F[5] = xz;
     F[6] = yx; F[7] = yy; F[8] = yz;
     F[9] = zx; F[10] = zy; F[11] = zz;
@@ -1424,6 +1465,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
   /** Called by the solver once per substep: suspension, tyres, drivetrain, aero, hood buckling bias. */
   applySubstepForces(h: number): void {
+    if (!Number.isFinite(h) || h <= 0) return;
     const S = this.solver;
     const { px, py, pz, vx, vy, vz, fx, fy, fz } = S;
     this.updateFrame(px, py, pz);
@@ -1432,7 +1474,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
     // body velocity & dynamic chassis G-force / yaw-rate sensing (zero GC)
     let bvx = 0, bvy = 0, bvz = 0;
-    for (let k = 0; k < 4; k++) { const r = this.refNodes[k]; bvx += vx[r]; bvy += vy[r]; bvz += vz[r]; }
+    for (let k = 0; k < 4; k++) {
+      const r = this.refNodes[k];
+      if (Number.isFinite(vx[r])) bvx += vx[r];
+      if (Number.isFinite(vy[r])) bvy += vy[r];
+      if (Number.isFinite(vz[r])) bvz += vz[r];
+    }
     bvx *= 0.25; bvy *= 0.25; bvz *= 0.25;
     const vForward = bvx * Zx + bvy * Zy + bvz * Zz;
     const vBodyLat = bvx * Xx + bvy * Xy + bvz * Xz;
@@ -1450,6 +1497,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const accelAlpha = Math.min(1, h * 18);
     this.longAccelFilt += (rawLongA - this.longAccelFilt) * accelAlpha;
     this.latAccelFilt += (rawLatA - this.latAccelFilt) * accelAlpha;
+    if (!Number.isFinite(this.longAccelFilt)) this.longAccelFilt = 0;
+    if (!Number.isFinite(this.latAccelFilt)) this.latAccelFilt = 0;
 
     // Instantaneous chassis yaw rate (rad/s, + = turning left / CCW) from front vs rear floor refNodes
     const r0 = this.refNodes[0], r1 = this.refNodes[1], r2 = this.refNodes[2], r3 = this.refNodes[3];
@@ -1457,7 +1506,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const vRearLat = 0.5 * ((vx[r2] + vx[r3]) * Xx + (vy[r2] + vy[r3]) * Xy + (vz[r2] + vz[r3]) * Xz);
     const refWb = Math.max(0.8, 0.5 * (this.restLocal[r0 * 3 + 2] + this.restLocal[r1 * 3 + 2]) - 0.5 * (this.restLocal[r2 * 3 + 2] + this.restLocal[r3 * 3 + 2]));
     const rawYawRate = (vFrontLat - vRearLat) / refWb;
-    this.yawRate += (rawYawRate - this.yawRate) * Math.min(1, h * 26);
+    if (Number.isFinite(rawYawRate)) {
+      this.yawRate += (rawYawRate - this.yawRate) * Math.min(1, h * 26);
+    } else {
+      this.yawRate = 0;
+    }
 
     // ---- driver / autopilot
     const inp = this.input;
@@ -1532,7 +1585,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       // Strongest when coasting/releasing or counter-steering; yields cleanly if driver steers hard into the slide
       const driverSteerSign = -Math.sign(inp.steer);
       const isCountering = driverMag < 0.08 || driverSteerSign === Math.sign(bodyBeta);
-      const satWeight = isCountering ? (driverMag < 0.08 ? 0.58 : 0.28) : 0.06;
+      const satWeight = isCountering ? (driverMag < 0.08 ? 0.62 : 0.30) : 0.06;
       satAssist = Math.max(-maxSteer * 0.85, Math.min(maxSteer * 0.85, bodyBeta * satSpeedGain * satWeight));
     }
 
@@ -1552,6 +1605,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         : (5.4 + (1 - Math.min(1, vSteer / 22)) * 3.6) * sens) * h;
       this.steerAngle += Math.max(-steerRate, Math.min(steerRate, rawTarget - this.steerAngle));
     }
+    if (!Number.isFinite(this.steerAngle)) this.steerAngle = 0;
 
     // True Ackermann geometry: inner front wheel turns tighter than outer wheel, capped to avoid fender clipping
     const wheelbase = Math.max(2.0, this.profile.frontAxleZ - this.profile.rearAxleZ);
@@ -1639,7 +1693,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     for (let w = 0; w < 4; w++) {
       const W = this.wheels[w];
       if (W.detached) {
-        // Lightweight rigid-wheel rolling & ground bounce in world space (zero allocations)
+        // Lightweight rigid-wheel rolling, ground bounce & barrier bounce in world space (zero allocations)
+        if (!Number.isFinite(W.detX) || !Number.isFinite(W.detY) || !Number.isFinite(W.detZ)) {
+          W.detX = F[0]; W.detY = Math.max(0.5, F[1]); W.detZ = F[2];
+          W.detVx = 0; W.detVy = 0; W.detVz = 0;
+        }
         W.detVy -= 9.81 * h;
         W.detVx *= 1 - 0.18 * h;
         W.detVz *= 1 - 0.18 * h;
@@ -1656,6 +1714,43 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             W.detVz *= 1 - 0.65 * h;
             const fwdV = W.detVx * Math.sin(W.detYaw) + W.detVz * Math.cos(W.detYaw);
             W.omega = fwdV / Math.max(0.2, W.radius);
+          }
+          // Collide detached wheel against nearby barriers/walls so it bounces off cleanly instead of passing through
+          const wr = W.radius;
+          const bFound = S.world.queryBoxes
+            ? S.world.queryBoxes(W.detX - wr, W.detZ - wr, W.detX + wr, W.detZ + wr, this.debrisQueryIds, 8)
+            : 0;
+          const B = S.world.boxes;
+          for (let bi = 0; bi < bFound; bi++) {
+            const bIdx = this.debrisQueryIds[bi];
+            const o = bIdx * BOX_STRIDE;
+            const dy = W.detY - B[o + 1];
+            if (Math.abs(dy) > B[o + 4] + wr) continue;
+            const rx = W.detX - B[o], rz = W.detZ - B[o + 2];
+            const bc = B[o + 6], bs = B[o + 7];
+            const lx = rx * bc - rz * bs, lz = rx * bs + rz * bc;
+            const ex = B[o + 3] + wr, ez = B[o + 5] + wr;
+            const dxPen = ex - Math.abs(lx), dzPen = ez - Math.abs(lz);
+            if (dxPen > 0 && dzPen > 0) {
+              let nx = 0, nz = 0, pen = 0;
+              if (dxPen < dzPen) {
+                pen = dxPen;
+                const sgn = lx >= 0 ? 1 : -1;
+                nx = sgn * bc; nz = -sgn * bs;
+              } else {
+                pen = dzPen;
+                const sgn = lz >= 0 ? 1 : -1;
+                nx = sgn * bs; nz = sgn * bc;
+              }
+              W.detX += nx * pen;
+              W.detZ += nz * pen;
+              const vn = W.detVx * nx + W.detVz * nz;
+              if (vn < 0) {
+                W.detVx -= 1.32 * vn * nx;
+                W.detVz -= 1.32 * vn * nz;
+                W.detYaw = Math.atan2(W.detVx, W.detVz);
+              }
+            }
           }
         }
         W.contact = false;
@@ -1755,7 +1850,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           if (S.lastImpact > S.peakImpact) S.peakImpact = S.lastImpact;
         }
       }
-      if (Fs < 0) Fs = 0;
+      if (Fs < 0 || !Number.isFinite(Fs)) Fs = 0;
 
       wFs[w] = Fs;
       wComp[w] = comp;
@@ -1794,9 +1889,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const physMaxYaw = (this.tireMu * (1 - this.wetness * 0.30) * 9.81) / Math.max(6.0, vForward);
       const targetYaw = Math.max(-physMaxYaw, Math.min(physMaxYaw, (vForward * Math.tan(this.steerAngle)) / wheelbase));
       const yawErr = this.yawRate - targetYaw;
-      if (Math.abs(yawErr) > 0.22) {
+      if (Math.abs(yawErr) > 0.25) {
         this.escActive = true;
-        const escIntensity = Math.min(1.0, (Math.abs(yawErr) - 0.22) * 1.35);
+        const escIntensity = Math.min(1.0, (Math.abs(yawErr) - 0.25) * 1.35);
         const escForce = escIntensity * this.maxBrakeForce * 0.42;
         const isOversteer = Math.abs(this.yawRate) > Math.abs(targetYaw) + 0.16 || (Math.sign(this.yawRate) !== Math.sign(targetYaw) && Math.abs(this.yawRate) > 0.25);
         if (isOversteer) {
@@ -1889,7 +1984,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const halfShaftFactor = axDmg > 0.78 ? 0 : Math.max(0.15, 1 - axDmg * 0.88);
         let df = driveForce * 0.5 * halfShaftFactor;
         if (this.tcsEnabled && !hbActiveGlobal && Math.abs(drive) > 0.12) {
-          const tractionCap = Fmax * (Math.abs(slipAngle) > 0.24 ? 0.78 : 0.95);
+          const tractionCap = Fmax * (Math.abs(slipAngle) > 0.24 ? 0.82 : 0.96);
           if (Math.abs(df) > tractionCap) {
             this.tcsActive = true;
             df = Math.sign(df) * tractionCap;
@@ -1900,11 +1995,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
         // Smooth RWD power-slide balance: throttle softens rear lateral grip progressively without snapping
         if (!W.front && !hbActiveGlobal && drive > 0.35 && (!this.tcsEnabled || Math.abs(slipAngle) > 0.18)) {
-          Fy *= !this.tcsEnabled ? 0.78 : 0.88;
+          Fy *= !this.tcsEnabled ? 0.76 : 0.88;
         }
         Fx += df;
-        const excessTorque = Math.max(0, Math.abs(df) - Fmax * (this.tcsEnabled ? 0.96 : 0.78)) * Math.sign(df);
-        wheelTorque += excessTorque * effRadius * (!this.tcsEnabled ? 1.15 : 0.35);
+        const excessTorque = Math.max(0, Math.abs(df) - Fmax * (this.tcsEnabled ? 0.96 : 0.76)) * Math.sign(df);
+        wheelTorque += excessTorque * effRadius * (!this.tcsEnabled ? 1.20 : 0.35);
       }
 
       const brakeBias = W.front ? 0.62 : 0.38;
@@ -1929,22 +2024,23 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       if (!W.front && inp.handbrake > 0) {
         W.omega = 0;
         kappa = Math.abs(vLong) > 0.5 ? -Math.sign(vLong) : 0;
-        const hbBrk = Math.abs(this.steerAngle) > 0.08 ? Fmax * 0.54 : Fmax * 0.86;
+        const hbBrk = Math.abs(this.steerAngle) > 0.08 ? Fmax * 0.52 : Fmax * 0.86;
         Fx = -Math.sign(vLong) * Math.min(hbBrk, longCancel);
-        Fy *= Math.abs(vForward) > 4.0 ? 0.22 : 0.36;
+        Fy *= Math.abs(vForward) > 4.0 ? 0.20 : 0.35;
         if (Math.abs(this.steerAngle) > 0.06 && Math.abs(vForward) > 5.0) {
-          const kick = -Math.sign(this.steerAngle) * Math.min(1, Math.abs(this.steerAngle) * 2.2) * Math.min(1, Math.abs(vForward) / 14) * Fmax * 0.32;
+          const kick = -Math.sign(this.steerAngle) * Math.min(1, Math.abs(this.steerAngle) * 2.3) * Math.min(1, Math.abs(vForward) / 14) * Fmax * 0.34;
           Fy += kick;
         }
       } else {
         const targetOmega = vLong / Math.max(0.18, effRadius);
-        const roadReactionGain = (W.driven && !this.tcsEnabled && Math.abs(drive) > 0.35) ? 0.022 : 0.048;
+        const roadReactionGain = (W.driven && !this.tcsEnabled && Math.abs(drive) > 0.35) ? 0.020 : 0.048;
         const roadReactionTorque = -(W.omega - targetOmega) * Math.max(24, Fmax * effRadius * roadReactionGain);
         const dOmega = ((wheelTorque + roadReactionTorque) / wheelInertia) * h;
-        W.omega += dOmega;
-        const maxSpin = Math.max(Math.abs(targetOmega) + (this.tcsEnabled ? 4 : 24), this.tcsEnabled ? 40 : 72);
+        W.omega += Number.isFinite(dOmega) ? dOmega : 0;
+        const maxSpin = Math.max(Math.abs(targetOmega) + (this.tcsEnabled ? 4 : 26), this.tcsEnabled ? 40 : 75);
         if (W.omega > maxSpin) W.omega = maxSpin;
         else if (W.omega < -maxSpin) W.omega = -maxSpin;
+        if (!Number.isFinite(W.omega)) W.omega = 0;
         kappa = Math.max(-1.2, Math.min(1.2, (W.omega * effRadius - vLong) / Math.max(Math.abs(vLong), 2.2)));
       }
       W.slipRatio = kappa;
@@ -3011,7 +3107,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
   /**
    * Claims a pre-allocated slot from `detachedPool` (zero GC), freezes the part's deformed
-   * soft-body vertex offsets around its centroid, and transfers vehicle linear + angular velocity.
+   * soft-body vertex offsets around its centroid, disables frustum culling so world-separated
+   * debris never vanishes, and transfers vehicle linear + angular momentum (v + ω × r).
    */
   private detachPartToPool(partIdx: number): void {
     const p = this.parts[partIdx];
@@ -3042,18 +3139,29 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     for (let i = 0; i < S.nodeCount && count < maxN; i++) {
       if (S.group[i] !== grp) continue;
       slot.nodeIds[count] = i;
+      S.nodeDetached[i] = 1;
       cx += S.px[i]; cy += S.py[i]; cz += S.pz[i];
       vx += S.vx[i]; vy += S.vy[i]; vz += S.vz[i];
       count++;
     }
     if (count === 0) return;
 
+    // Disable frustum culling on detached part meshes (their vertices move in car-local space far outside rest bounds)
+    for (let i = 0; i < this.src.parts.length; i++) {
+      if (this.src.parts[i].group === grp) {
+        this.src.parts[i].mesh.frustumCulled = false;
+      }
+    }
+
     const invC = 1 / count;
     cx *= invC; cy *= invC; cz *= invC;
     vx *= invC; vy *= invC; vz *= invC;
 
-    // Freeze current deformed offsets relative to centroid so crumpled panels stay crumpled in flight
+    // Freeze current deformed offsets relative to centroid & compute true angular momentum L = sum(r_i × dv_i)
     let maxAbsY = 0.12;
+    let maxR2XZ = 0.09;
+    let lxMom = 0, lyMom = 0, lzMom = 0;
+    let inertiaSum = 0;
     const off = slot.localOff;
     for (let k = 0; k < count; k++) {
       const ni = slot.nodeIds[k];
@@ -3065,15 +3173,29 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       off[k * 3 + 2] = oz;
       const ay = Math.abs(oy);
       if (ay > maxAbsY) maxAbsY = ay;
+      const r2xz = ox * ox + oz * oz;
+      if (r2xz > maxR2XZ) maxR2XZ = r2xz;
+      const dvx = S.vx[ni] - vx;
+      const dvy = S.vy[ni] - vy;
+      const dvz = S.vz[ni] - vz;
+      lxMom += oy * dvz - oz * dvy;
+      lyMom += oz * dvx - ox * dvz;
+      lzMom += ox * dvy - oy * dvx;
+      inertiaSum += r2xz + oy * oy;
     }
 
-    // Transfer vehicle velocity + slight outward separation kick & realistic tumble angular velocity
+    // Transfer vehicle velocity + outward separation impulse + physical angular velocity ω = L / I
     const F = this.frame;
     const relX = cx - F[0];
     const relZ = cz - F[2];
-    const sepX = grp === DeformGroup.DoorL ? F[3] * 2.2 : grp === DeformGroup.DoorR ? -F[3] * 2.2 : relX * 0.65;
-    const sepZ = grp === DeformGroup.BumperF ? F[11] * 1.4 : grp === DeformGroup.BumperR ? -F[11] * 1.4 : relZ * 0.45;
-    const sepY = grp === DeformGroup.Hood ? 2.8 : 1.4;
+    const sepX = grp === DeformGroup.DoorL ? F[3] * 2.1 : grp === DeformGroup.DoorR ? -F[3] * 2.1 : relX * 0.58;
+    const sepZ = grp === DeformGroup.BumperF ? F[11] * 1.3 : grp === DeformGroup.BumperR ? -F[11] * 1.3 : relZ * 0.42;
+    const sepY = grp === DeformGroup.Hood ? 2.6 : 1.3;
+
+    const invI = 1 / Math.max(0.12, inertiaSum);
+    const physWx = Math.max(-7, Math.min(7, lxMom * invI));
+    const physWy = Math.max(-7, Math.min(7, lyMom * invI));
+    const physWz = Math.max(-7, Math.min(7, lzMom * invI));
 
     slot.active = true;
     slot.sleeping = false;
@@ -3082,33 +3204,72 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     slot.nodeCount = count;
     slot.cx = cx; slot.cy = cy; slot.cz = cz;
     slot.vx = vx + sepX;
-    slot.vy = Math.max(0.8, vy + sepY);
+    slot.vy = Math.max(0.75, vy + sepY);
     slot.vz = vz + sepZ;
     slot.rx = 0; slot.ry = 0; slot.rz = 0;
-    const impactSpin = Math.min(5.5, 1.4 + S.lastImpact * 0.14);
-    slot.wx = (grp === DeformGroup.Hood || grp === DeformGroup.Trunk ? 1 : 0.6) * impactSpin;
-    slot.wy = (grp === DeformGroup.DoorL ? 1 : -1) * impactSpin * 0.7;
-    slot.wz = (relX >= 0 ? -0.5 : 0.5) * impactSpin;
+    const impactSpin = Math.min(4.8, 1.1 + S.lastImpact * 0.12);
+    slot.wx = physWx * 0.65 + (grp === DeformGroup.Hood || grp === DeformGroup.Trunk ? 0.85 : 0.45) * impactSpin;
+    slot.wy = physWy * 0.65 + (grp === DeformGroup.DoorL ? 0.65 : -0.65) * impactSpin;
+    slot.wz = physWz * 0.65 + (relX >= 0 ? -0.45 : 0.45) * impactSpin;
     slot.halfY = Math.min(0.32, Math.max(0.08, maxAbsY * 0.75));
+    slot.halfXZ = Math.min(1.10, Math.max(0.24, Math.sqrt(maxR2XZ) * 0.68));
     slot.sleepTimer = 0;
   }
 
   /**
    * Lightweight zero-GC rigid-body debris simulation for all detached panels:
-   * gravity, aerodynamic tumble drag, ground bounce (restitution 0.18), sliding friction,
-   * and automatic sleep once speed drops below 0.15 m/s.
+   * gravity, aerodynamic tumble drag, ground + barrier + pole collisions (restitution ~0.16),
+   * sliding friction, automatic sleep when settled, and wake-on-contact when struck by the car.
    */
   private stepDetachedParts(dt: number): void {
+    if (!Number.isFinite(dt) || dt <= 0) return;
     const pool = this.detachedPool;
     const S = this.solver;
     const px = S.px, py = S.py, pz = S.pz;
+    const qx = S.qx, qy = S.qy, qz = S.qz;
     const vx = S.vx, vy = S.vy, vz = S.vz;
     const airDrag = Math.max(0, 1 - 0.35 * dt);
     const rotDrag = Math.max(0, 1 - 1.4 * dt);
+    const F = this.frame;
+    const carX = F[0], carY = F[1], carZ = F[2];
+    const ref0 = this.refNodes[0];
+    const carVx = vx[ref0], carVz = vz[ref0];
+    const carSpd = Math.hypot(carVx, carVz);
 
     for (let sIdx = 0; sIdx < pool.length; sIdx++) {
       const slot = pool[sIdx];
-      if (!slot.active || slot.sleeping) continue;
+      if (!slot.active) continue;
+
+      if (slot.sleeping) {
+        // Wake settled debris if the live vehicle drives directly into it!
+        if (carSpd > 1.2) {
+          const dx = slot.cx - carX;
+          const dz = slot.cz - carZ;
+          const wakeR = 2.2 + slot.halfXZ;
+          if (dx * dx + dz * dz < wakeR * wakeR && Math.abs(slot.cy - carY) < 1.35) {
+            const d = Math.hypot(dx, dz) || 1;
+            slot.sleeping = false;
+            slot.sleepTimer = 0;
+            slot.vx = carVx * 0.55 + (dx / d) * Math.min(6.0, carSpd * 0.45);
+            slot.vy = Math.min(2.8, 0.75 + carSpd * 0.12);
+            slot.vz = carVz * 0.55 + (dz / d) * Math.min(6.0, carSpd * 0.45);
+            slot.wy = ((dx * carVz - dz * carVx) / d) * 0.35;
+            for (let k = 0; k < slot.nodeCount; k++) {
+              S.nodeDetached[slot.nodeIds[k]] = 1;
+            }
+          } else {
+            continue;
+          }
+        } else {
+          continue;
+        }
+      }
+
+      if (!Number.isFinite(slot.cx) || !Number.isFinite(slot.cy) || !Number.isFinite(slot.cz)) {
+        slot.cx = carX; slot.cy = Math.max(0.4, carY); slot.cz = carZ;
+        slot.vx = 0; slot.vy = 0; slot.vz = 0;
+        slot.wx = 0; slot.wy = 0; slot.wz = 0;
+      }
 
       slot.vy -= 9.81 * dt;
       slot.vx *= airDrag;
@@ -3124,7 +3285,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       slot.ry += slot.wy * dt;
       slot.rz += slot.wz * dt;
 
-      // Ground plane + terrain height bounce (restitution ~0.18) & sliding friction
+      // Ground plane + terrain height bounce (restitution ~0.16) & sliding friction
       if (S.world) S.world.groundAt(slot.cx, slot.cz, this.ground); else this.ground.h = 0;
       const minY = this.ground.h + slot.halfY;
       let onGround = false;
@@ -3132,7 +3293,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         slot.cy = minY;
         onGround = true;
         if (slot.vy < -0.6) {
-          slot.vy = -slot.vy * 0.18;
+          slot.vy = -slot.vy * 0.16;
         } else {
           slot.vy = 0;
         }
@@ -3142,6 +3303,85 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         slot.wx *= slideFric;
         slot.wy *= slideFric;
         slot.wz *= slideFric;
+      }
+
+      // World obstacle collisions (barriers, walls, poles) using pre-allocated broadphase query buffer
+      if (S.world) {
+        const rad = slot.halfXZ;
+        const bFound = S.world.queryBoxes
+          ? S.world.queryBoxes(slot.cx - rad, slot.cz - rad, slot.cx + rad, slot.cz + rad, this.debrisQueryIds, 12)
+          : 0;
+        const B = S.world.boxes;
+        for (let bi = 0; bi < bFound; bi++) {
+          const bIdx = this.debrisQueryIds[bi];
+          if (S.world.isPressBox && S.world.isPressBox(bIdx)) continue;
+          const o = bIdx * BOX_STRIDE;
+          const dy = slot.cy - B[o + 1];
+          const hy = B[o + 4] + slot.halfY;
+          if (Math.abs(dy) > hy) continue;
+          const rx = slot.cx - B[o], rz = slot.cz - B[o + 2];
+          const bc = B[o + 6], bs = B[o + 7];
+          const lx = rx * bc - rz * bs, lz = rx * bs + rz * bc;
+          const ex = B[o + 3] + rad, ez = B[o + 5] + rad;
+          const dxPen = ex - Math.abs(lx), dzPen = ez - Math.abs(lz);
+          const dyPen = hy - Math.abs(dy);
+          if (dxPen > 0 && dzPen > 0 && dyPen > 0) {
+            if (dyPen < dxPen && dyPen < dzPen && dy >= 0) {
+              slot.cy = B[o + 1] + hy;
+              onGround = true;
+              if (slot.vy < 0) slot.vy = -slot.vy * 0.14;
+              slot.vx *= 0.85;
+              slot.vz *= 0.85;
+            } else {
+              let nx = 0, nz = 0, pen = 0;
+              if (dxPen < dzPen) {
+                pen = dxPen;
+                const sgn = lx >= 0 ? 1 : -1;
+                nx = sgn * bc; nz = -sgn * bs;
+              } else {
+                pen = dzPen;
+                const sgn = lz >= 0 ? 1 : -1;
+                nx = sgn * bs; nz = sgn * bc;
+              }
+              slot.cx += nx * pen;
+              slot.cz += nz * pen;
+              const vn = slot.vx * nx + slot.vz * nz;
+              if (vn < 0) {
+                slot.vx -= 1.16 * vn * nx;
+                slot.vz -= 1.16 * vn * nz;
+                slot.vx *= 0.78;
+                slot.vz *= 0.78;
+                slot.wy += (nx * slot.vz - nz * slot.vx) * 0.25;
+              }
+            }
+          }
+        }
+
+        const cFound = S.world.queryCyls
+          ? S.world.queryCyls(slot.cx - rad, slot.cz - rad, slot.cx + rad, slot.cz + rad, this.debrisQueryIds, 8)
+          : 0;
+        const C = S.world.cyls;
+        for (let ci = 0; ci < cFound; ci++) {
+          const cIdx = this.debrisQueryIds[ci];
+          const o = cIdx * CYL_STRIDE;
+          if (slot.cy + slot.halfY < C[o + 3] || slot.cy - slot.halfY > C[o + 4]) continue;
+          const dx = slot.cx - C[o], dz = slot.cz - C[o + 1];
+          const rr = C[o + 2] + rad;
+          const d2 = dx * dx + dz * dz;
+          if (d2 < rr * rr) {
+            const d = Math.sqrt(d2) || 1e-4;
+            const nx = dx / d, nz = dz / d;
+            slot.cx = C[o] + nx * rr;
+            slot.cz = C[o + 1] + nz * rr;
+            const vn = slot.vx * nx + slot.vz * nz;
+            if (vn < 0) {
+              slot.vx -= 1.16 * vn * nx;
+              slot.vz -= 1.16 * vn * nz;
+              slot.vx *= 0.80;
+              slot.vz *= 0.80;
+            }
+          }
+        }
       }
 
       // Compute Euler rotation matrix (YXZ) without allocations
@@ -3169,6 +3409,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         px[ni] = wxPos;
         py[ni] = wyPos;
         pz[ni] = wzPos;
+        qx[ni] = wxPos;
+        qy[ni] = wyPos;
+        qz[ni] = wzPos;
         vx[ni] = slot.vx;
         vy[ni] = slot.vy;
         vz[ni] = slot.vz;
@@ -3183,6 +3426,14 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           slot.vx = 0; slot.vy = 0; slot.vz = 0;
           slot.wx = 0; slot.wy = 0; slot.wz = 0;
           slot.sleeping = true;
+          for (let k = 0; k < slot.nodeCount; k++) {
+            const ni = nIds[k];
+            S.nodeDetached[ni] = 2;
+            S.sx[ni] = px[ni];
+            S.sy[ni] = py[ni];
+            S.sz[ni] = pz[ni];
+            vx[ni] = 0; vy[ni] = 0; vz[ni] = 0;
+          }
         }
       } else {
         slot.sleepTimer = 0;
@@ -3194,13 +3445,18 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
   /** Interpolate physics state, update root transform, skin meshes and place wheels. */
   render(alpha: number, frameDt: number): void {
+    const safeAlpha = Number.isFinite(alpha) ? Math.max(0, Math.min(1, alpha)) : 1;
+    const safeDt = Number.isFinite(frameDt) && frameDt >= 0 ? Math.min(frameDt, 0.1) : 0;
     const S = this.solver;
     const n = S.nodeCount;
     const W = this.renderWorld, L = this.renderLocal;
     for (let i = 0; i < n; i++) {
-      W[i * 3] = S.sx[i] + (S.px[i] - S.sx[i]) * alpha;
-      W[i * 3 + 1] = S.sy[i] + (S.py[i] - S.sy[i]) * alpha;
-      W[i * 3 + 2] = S.sz[i] + (S.pz[i] - S.sz[i]) * alpha;
+      const wx = S.sx[i] + (S.px[i] - S.sx[i]) * safeAlpha;
+      const wy = S.sy[i] + (S.py[i] - S.sy[i]) * safeAlpha;
+      const wz = S.sz[i] + (S.pz[i] - S.sz[i]) * safeAlpha;
+      W[i * 3] = Number.isFinite(wx) ? wx : 0;
+      W[i * 3 + 1] = Number.isFinite(wy) ? wy : 0.5;
+      W[i * 3 + 2] = Number.isFinite(wz) ? wz : 0;
     }
     this.frameFromRender(W);
     const F = this.frame;
@@ -3221,7 +3477,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.root.matrixWorldNeedsUpdate = true;
 
     this.deformer.update(L);
-    this.glass.update(frameDt, S.world);
+    this.glass.update(safeDt, S.world);
 
     // Engine stays anchored in place (no pushback into cabin) while visibly bending, tilting & crumpling on impact
     const engD = this.engineDmg;
@@ -3253,11 +3509,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     fe.carVy = S.vy[ref0];
     fe.carVz = S.vz[ref0];
     // Trigger high-G metallic sparks & collision dust burst at active obstacle OR heavy ground/roof slam contact points
-    if (this.impactFxCooldown > 0) this.impactFxCooldown -= frameDt;
-    if (S.lastImpact > 5.8 && this.impactFxCooldown <= 0) {
+    if (this.impactFxCooldown > 0) this.impactFxCooldown -= safeDt;
+    if (this.scrapeFxCooldown > 0) this.scrapeFxCooldown -= safeDt;
+    if (S.lastImpact > 5.8 && this.impactFxCooldown <= 0 && this.replayBrakeOverride < 0) {
       let sx = ox, sy = oy, sz = oz;
       let hitCount = 0;
       for (let i = 0; i < S.nodeCount; i++) {
+        if (S.nodeDetached[i] !== 0) continue;
         if (!S.cObstacle[i] && !S.cHit[i]) continue;
         if (hitCount === 0) { sx = 0; sy = 0; sz = 0; }
         sx += W[i * 3];
@@ -3271,28 +3529,58 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
       this.fluids.emitImpactBurst(sx, sy, sz, Math.min(1.5, S.lastImpact / 16));
       this.impactFxCooldown = 0.14;
+    } else if (this.scrapeFxCooldown <= 0 && this.replayBrakeOverride < 0) {
+      // Tangential metal scrape sparks during high-speed guardrail grinds, roof slides & bottoming scrapes
+      const carSpdSq = fe.carVx * fe.carVx + fe.carVy * fe.carVy + fe.carVz * fe.carVz;
+      if (carSpdSq > 44) { // > ~24 km/h
+        let scx = 0, scy = 0, scz = 0, scCount = 0;
+        for (let i = 0; i < S.nodeCount; i++) {
+          if (S.nodeDetached[i] !== 0 || S.group[i] === 2) continue; // skip detached debris & wheel spindle hubs
+          if (!S.cObstacle[i] && !(S.cHit[i] && F[7] < 0.72)) continue; // barrier grind or tilted/inverted body-on-asphalt slide
+          scx += W[i * 3];
+          scy += W[i * 3 + 1];
+          scz += W[i * 3 + 2];
+          scCount++;
+        }
+        if (scCount > 0) {
+          const inv = 1 / scCount;
+          const spd = Math.sqrt(carSpdSq);
+          this.fluids.emitScrapeSparks(
+            scx * inv,
+            scy * inv,
+            scz * inv,
+            -fe.carVx * 0.45,
+            Math.abs(fe.carVy) * 0.2,
+            -fe.carVz * 0.45,
+            Math.min(1.25, (spd - 6.0) / 18.0),
+          );
+          this.scrapeFxCooldown = 0.045;
+        }
+      }
     }
 
-    // Zero-GC tire drift smoke / wet spray & skidmarks (completely suppressed when TCS + ESC are both ON unless handbrake is pulled)
-    this.tireSmokeTimer -= frameDt;
+    // Zero-GC tire drift smoke / wet spray & skidmarks when tires genuinely exceed physical slip threshold
+    this.tireSmokeTimer -= safeDt;
     const allowSmokeBurst = this.tireSmokeTimer <= 0;
     let emittedSmoke = false;
     const speedAbsNow = Math.abs(this.speed);
-    const allowSlipFX = !(this.tcsEnabled && this.escEnabled && this.input.handbrake === 0);
+    const allowSlipFX = this.replayBrakeOverride < 0;
+    const assistCalm = this.tcsEnabled && this.escEnabled && this.input.handbrake === 0;
+    const slipThresh = assistCalm ? 0.68 : 0.54;
     for (let w = 0; w < 4; w++) {
       const Wh = this.wheels[w];
       if (!allowSlipFX) {
         Wh.hasPrevSkid = false;
         continue;
       }
-      const isBurnoutSpin = !this.tcsEnabled && Wh.driven && Math.abs(Wh.slipRatio) > 0.42 && Math.abs(Wh.omega) > 8.0;
-      const isSliding = Wh.contact && !Wh.detached && ((Wh.combinedSlip > 0.56 && speedAbsNow > 2.4) || isBurnoutSpin);
+      const isBurnoutSpin = (!this.tcsEnabled || this.input.handbrake > 0) && Wh.driven && Math.abs(Wh.slipRatio) > 0.42 && Math.abs(Wh.omega) > 8.0;
+      const isSliding = Wh.contact && !Wh.detached && ((Wh.combinedSlip > slipThresh && speedAbsNow > 2.4) || isBurnoutSpin);
       if (!isSliding) {
         Wh.hasPrevSkid = false;
         continue;
       }
       const cx = Wh.contactX, cy = Wh.contactY, cz = Wh.contactZ;
-      const intensity = Math.min(1.0, Math.max((Wh.combinedSlip - 0.48) * 1.15, Math.abs(Wh.slipRatio) * 0.78));
+      const intensity = Math.min(1.0, Math.max((Wh.combinedSlip - (slipThresh - 0.08)) * 1.15, Math.abs(Wh.slipRatio) * 0.78));
       if (!Wh.hasPrevSkid) {
         Wh.prevSkidX = cx;
         Wh.prevSkidZ = cz;
@@ -3336,13 +3624,15 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     fe.oilSeverity = this.oilSeverity;
     fe.fuelSeverity = this.fuelSeverity;
     fe.engineDamage = engD;
-    this.fluids.update(frameDt, S.world, fe);
+    this.fluids.update(safeDt, S.world, fe);
 
     const chassisYaw = Math.atan2(F[9], F[11]);
     for (let w = 0; w < 4; w++) {
       const Wh = this.wheels[w];
-      Wh.spin += Wh.omega * frameDt;
-      if (Wh.spin > 1e4 || Wh.spin < -1e4) Wh.spin = 0;
+      if (this.replayBrakeOverride < 0) {
+        Wh.spin += Wh.omega * safeDt;
+        if (Wh.spin > 1e4 || Wh.spin < -1e4 || !Number.isFinite(Wh.spin)) Wh.spin = 0;
+      }
       Wh.spinner.rotation.x = Wh.spin;
 
       if (Wh.detached) {
@@ -3362,7 +3652,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const i = Wh.nodes[k], q = Wh.weights[k];
         ax += L[i * 3] * q; ay += L[i * 3 + 1] * q; az += L[i * 3 + 2] * q;
       }
-      const s = Wh.sPrev + (Wh.s - Wh.sPrev) * alpha;
+      const s = Wh.sPrev + (Wh.s - Wh.sPrev) * safeAlpha;
       const flatDrop = Wh.tyreFlat * Wh.radius * 0.14;
       Wh.knuckle.position.set(
         ax + Wh.hardLocal[0] - Wh.anchorRest[0],
@@ -3383,18 +3673,19 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
     if (this.spoilerGroup) {
       const speedKmh = Math.abs(this.speed) * 3.6;
-      const airbrake = speedKmh > 35 && (this.input.brake > 0.25 || this.input.handbrake > 0.25);
+      const effBrk = this.replayBrakeOverride >= 0 ? this.replayBrakeOverride : Math.max(this.input.brake, this.input.handbrake);
+      const airbrake = speedKmh > 35 && effBrk > 0.25;
       const rawDeploy = airbrake ? 1.0 : Math.max(0, Math.min(1, (speedKmh - 45) / 70));
       if (rawDeploy > 0.05) {
         this.spoilerHoldTimer = 1.6;
       } else if (this.spoilerHoldTimer > 0) {
-        this.spoilerHoldTimer = Math.max(0, this.spoilerHoldTimer - frameDt);
+        this.spoilerHoldTimer = Math.max(0, this.spoilerHoldTimer - safeDt);
       }
       const targetDeploy = rawDeploy > 0.05 ? rawDeploy : this.spoilerHoldTimer > 0 ? this.spoilerDeploy : 0;
       const targetPitch = airbrake ? 0.56 : targetDeploy * 0.15;
       const isRising = targetDeploy > this.spoilerDeploy;
-      const deployRate = Math.min(1, frameDt * (airbrake ? 8.0 : isRising ? 4.2 : 2.2));
-      const pitchRate = Math.min(1, frameDt * (airbrake ? 9.5 : 3.8));
+      const deployRate = Math.min(1, safeDt * (airbrake ? 8.0 : isRising ? 4.2 : 2.2));
+      const pitchRate = Math.min(1, safeDt * (airbrake ? 9.5 : 3.8));
       this.spoilerDeploy += (targetDeploy - this.spoilerDeploy) * deployRate;
       this.spoilerPitch += (targetPitch - this.spoilerPitch) * pitchRate;
       this.spoilerGroup.position.set(
@@ -3419,12 +3710,14 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
     }
 
-    const brakeLit = this.input.brake > 0.05 || this.input.handbrake > 0;
+    const effBrakeIn = this.replayBrakeOverride >= 0 ? this.replayBrakeOverride : this.input.brake;
+    const brakeLit = effBrakeIn > 0.05 || (this.replayBrakeOverride < 0 && this.input.handbrake > 0);
     const speedKmhNow = Math.abs(this.speed) * 3.6;
-    const absFlash = this.absActive && speedKmhNow > 25 && Math.sin(this.absPhase * 0.55) > 0;
-    // Modern LED taillight signature: 1.5 running-light glow in dark/headlights, 4.5 intense flare on brake
-    const tailEmissive = absFlash ? 11.0 : brakeLit ? 7.5 : hlOn ? 2.8 : 0.7;
-    const tailHex = absFlash ? 0xff3a1e : brakeLit ? 0xff1800 : hlOn ? 0xff1800 : 0x990a00;
+    const absFlash = this.replayBrakeOverride < 0 && this.absActive && speedKmhNow > 25 && Math.sin(this.absPhase * 0.55) > 0;
+    // Modern LED taillight signature: rich crimson running-light glow in dark/headlights/rain, intense flare on brake
+    const runningOn = hlOn || this.wetness > 0.15;
+    const tailEmissive = absFlash ? 11.0 : brakeLit ? 7.8 : runningOn ? 3.0 : 1.15;
+    const tailHex = absFlash ? 0xff3a1e : brakeLit ? 0xff1800 : runningOn ? 0xff1600 : 0xb80d00;
     this.src.materials.taillight.emissive.setHex(tailHex);
     this.src.materials.taillight.emissiveIntensity = tailEmissive;
     if (this.src.taillightMaterials) {
@@ -3434,8 +3727,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         tm.emissiveIntensity = tailEmissive;
       }
     }
-    // Crisp self-lit LED taillight lenses only (no license-plate PointLight spill or floating halo orb)
-    this.rearBounceLight.intensity = 0;
+    // Subtle crimson road-reflection pool low & aft behind rear bumper (never hits license plate or washes out paint)
+    const wetBoost = 1 + this.wetness * 0.65;
+    this.rearBounceLight.intensity = (absFlash ? 2.8 : brakeLit ? 2.0 : runningOn ? 0.45 : 0) * wetBoost;
     this.tailHaloL.visible = false;
     this.tailHaloR.visible = false;
   }
@@ -3616,7 +3910,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const o1 = off1 + w * 8;
       const s = buf[o0] * omt + buf[o1] * t;
       W.s = s; W.sPrev = s;
-      W.spin = buf[o0 + 1] * omt + buf[o1 + 1] * t;
+      const sp0 = buf[o0 + 1], sp1 = buf[o1 + 1];
+      W.spin = Math.abs(sp1 - sp0) > 500 ? (t < 0.5 ? sp0 : sp1) : (sp0 * omt + sp1 * t);
       W.steer = buf[o0 + 2] * omt + buf[o1 + 2] * t;
       W.detached = buf[o0 + 3] > 0.5 || buf[o1 + 3] > 0.5;
       W.detX = buf[o0 + 4] * omt + buf[o1 + 4] * t;
@@ -3626,10 +3921,37 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
   }
 
-  /** Applies interpolated speed/RPM to live telemetry during replay playback. */
-  setReplayMotion(speed: number, rpm: number): void {
-    this.speed = speed;
-    this.engineRpm = rpm;
+  /** Zero-GC capture of up to 8 detachable body panel states (0=attached, 1=unlatched, 2=detached). */
+  writeReplayParts(out: Uint8Array, offset: number): void {
+    const maxP = Math.min(8, this.parts.length);
+    for (let i = 0; i < maxP; i++) {
+      const st = this.parts[i].state;
+      out[offset + i] = st === 'detached' ? 2 : st === 'unlatched' ? 1 : 0;
+    }
+    for (let i = maxP; i < 8; i++) out[offset + i] = 0;
+  }
+
+  /** Restores detachable panel states & frustum-culling flags during/after Replay (zero GC). */
+  applyReplayParts(buf: Uint8Array, offset: number): void {
+    const maxP = Math.min(8, this.parts.length);
+    for (let i = 0; i < maxP; i++) {
+      const code = buf[offset + i];
+      const p = this.parts[i];
+      p.state = code === 2 ? 'detached' : code === 1 ? 'unlatched' : 'attached';
+      const culled = code !== 2;
+      for (let k = 0; k < this.src.parts.length; k++) {
+        if (this.src.parts[k].group === p.group) {
+          this.src.parts[k].mesh.frustumCulled = culled;
+        }
+      }
+    }
+  }
+
+  /** Applies interpolated speed/RPM/brake to live telemetry & brake lights during replay playback. */
+  setReplayMotion(speed: number, rpm: number, brake = -1): void {
+    this.speed = Number.isFinite(speed) ? speed : 0;
+    this.engineRpm = Number.isFinite(rpm) ? rpm : 850;
+    this.replayBrakeOverride = Number.isFinite(brake) ? brake : -1;
   }
 
   /** Adjusts body mesh transparency (0.15..1.0) for the X-Ray / Physics Inspector overlay. */
@@ -4225,6 +4547,23 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
                   const tmp = arr[k + 1]; arr[k + 1] = arr[k + 2]; arr[k + 2] = tmp;
                 }
                 idx.needsUpdate = true;
+              } else {
+                const uvAttr = cg.getAttribute('uv') as BufferAttribute | undefined;
+                for (let k = 0; k + 2 < pAttr.count; k += 3) {
+                  const px1 = pAttr.getX(k + 1), py1 = pAttr.getY(k + 1), pz1 = pAttr.getZ(k + 1);
+                  pAttr.setXYZ(k + 1, pAttr.getX(k + 2), pAttr.getY(k + 2), pAttr.getZ(k + 2));
+                  pAttr.setXYZ(k + 2, px1, py1, pz1);
+                  const nx1 = nAttr.getX(k + 1), ny1 = nAttr.getY(k + 1), nz1 = nAttr.getZ(k + 1);
+                  nAttr.setXYZ(k + 1, nAttr.getX(k + 2), nAttr.getY(k + 2), nAttr.getZ(k + 2));
+                  nAttr.setXYZ(k + 2, nx1, ny1, nz1);
+                  if (uvAttr) {
+                    const u1 = uvAttr.getX(k + 1), v1 = uvAttr.getY(k + 1);
+                    uvAttr.setXY(k + 1, uvAttr.getX(k + 2), uvAttr.getY(k + 2));
+                    uvAttr.setXY(k + 2, u1, v1);
+                  }
+                }
+                pAttr.needsUpdate = true;
+                if (uvAttr) uvAttr.needsUpdate = true;
               }
               for (let k = 0; k < nAttr.count; k++) {
                 nAttr.setXYZ(k, -nAttr.getX(k), -nAttr.getY(k), -nAttr.getZ(k));
@@ -4289,6 +4628,8 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   const headlightMaterials: MeshStandardMaterial[] = [];
   const seenMats = new Set<Material>();
   const replacedMats = new Map<Material, Material>();
+  const rearTaillightClones = new Map<Material, MeshStandardMaterial>();
+  const frontHeadlightClones = new Map<Material, MeshStandardMaterial>();
   const dodgeGlassMat = isDodgeDemon
     ? new MeshPhysicalMaterial({
         name: 'DodgeTintedGlass',
@@ -4333,6 +4674,66 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
         list[mi] = dodgeGlassMat!;
         continue;
       }
+
+      // Check rear taillight & front headlight emitter meshes BEFORE `seenMats.has(m)`:
+      // fixes BMW M4 `ARm4_trunklight_snake` / `ARm4_taillight_R_snake` (sharing `ARm4_headsignal_L_alt.001`),
+      // BMW `ARm4_lowbeam` (shared with rear trunk license-plate lamp), and Dodge `GLSS` / `lightglass`!
+      const matAndPath = `${sm.name || ''} ${e.path || ''}`;
+      const isRearZone = e.box.max.z < -profile.halfL * 0.30;
+      const isFrontZone = e.box.min.z > profile.halfL * 0.30;
+      const isTintedCover = /ARm4_glass_head_tinted|taillightglass|trunklight.*tinted|headlightglass/i.test(matAndPath);
+
+      const isRearTaillightMesh =
+        isRearZone &&
+        !isTintedCover &&
+        !/brakepedal|brakedisc|caliper|reflector_bumper/i.test(matAndPath) &&
+        (/taillight|tail_?light|rear_?light|red_?light|brake_?light|redglass|trunklight_?snake|taillight.*snake|ARm4_taillight|ARm4_chmsl/i.test(matAndPath) ||
+          (isDodgeDemon && /^GLSS$/i.test(sm.name) && e.box.max.z < -profile.halfL * 0.55));
+
+      if (isRearTaillightMesh && sm.isMeshStandardMaterial) {
+        let tlMat = rearTaillightClones.get(m);
+        if (!tlMat) {
+          tlMat = sm.clone();
+          tlMat.name = `${sm.name || 'Taillight'}_RearLED`;
+          tlMat.visible = true;
+          tlMat.color?.setHex(0xff1400);
+          tlMat.emissive?.setHex(0xff1400);
+          tlMat.emissiveIntensity = 1.5;
+          tlMat.toneMapped = false;
+          tlMat.roughness = Math.min(tlMat.roughness ?? 0.12, 0.10);
+          tlMat.needsUpdate = true;
+          rearTaillightClones.set(m, tlMat);
+          taillightMaterials.push(tlMat);
+        }
+        list[mi] = tlMat;
+        continue;
+      }
+
+      const isFrontHeadlightMesh =
+        isFrontZone &&
+        !isTintedCover &&
+        !/tail|rear|brake|rev|turn|signal|ARm4_glass_head/i.test(matAndPath) &&
+        (/headlight|hedlight|front_?light|runninglight|lowbeam|highbeam|drl|daytime|xenon|led_?front|ARm4_headlight|ARm4_drl|ARm4_beam|ARm4_lowbeam|ARm4_highbeam|ARm4_runninglight|^lightglass$/i.test(matAndPath) ||
+          (/Light_D|lamp|light/i.test(sm.name) && e.box.min.z > profile.halfL * 0.45));
+
+      if (isFrontHeadlightMesh && sm.isMeshStandardMaterial) {
+        let hlMat = frontHeadlightClones.get(m);
+        if (!hlMat) {
+          hlMat = sm.clone();
+          hlMat.name = `${sm.name || 'Headlight'}_FrontLED`;
+          hlMat.visible = true;
+          hlMat.emissive?.setHex(0xeef6ff);
+          hlMat.emissiveIntensity = 0.12;
+          hlMat.toneMapped = false;
+          hlMat.roughness = Math.min(hlMat.roughness ?? 0.08, 0.08);
+          hlMat.needsUpdate = true;
+          frontHeadlightClones.set(m, hlMat);
+          headlightMaterials.push(hlMat);
+        }
+        list[mi] = hlMat;
+        continue;
+      }
+
       if (seenMats.has(m)) continue;
       seenMats.add(m);
       m.visible = true;
@@ -4406,32 +4807,13 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
         sm.metalness = 0.92;
         sm.roughness = 0.42;
         sm.envMapIntensity = 1.25;
-      } else if (/ARm4_glass_head_tinted|taillightglass|trunklight.*tinted/i.test(`${sm.name} ${e.path}`)) {
-        // Make outer smoked taillight lens cover crystal-clear so the glowing OLED snake LEDs behind it pop cleanly
+      } else if (isTintedCover) {
+        // Make outer smoked taillight/headlight lens cover crystal-clear so glowing OLED/LED emitters behind it pop cleanly
         sm.transparent = true;
         sm.opacity = 0.14;
         sm.depthWrite = false;
         sm.roughness = 0.04;
-        sm.color?.setHex(0x28080a);
-      } else if (
-        /taillight|tail_?light|rear_?light|red_?light|brake_?light|redglass|ARm4_taillight|ARm4_chmsl/i.test(`${sm.name} ${e.path}`) &&
-        !/brakepedal|brakedisc|glass_head|taillightglass/i.test(`${sm.name} ${e.path}`)
-      ) {
-        sm.color?.setHex(0xff1100);
-        sm.emissive?.setHex(0xff1100);
-        // Preserve existing emissiveMap on the GLB material if present
-        sm.emissiveIntensity = 1.5;
-        sm.toneMapped = false;
-        taillightMaterials.push(sm);
-      } else if (
-        (/headlight|hedlight|front_?light|runninglight|drl|daytime|xenon|led_?front|ARm4_headlight|ARm4_drl|ARm4_beam/i.test(`${sm.name} ${e.path}`) ||
-          (/Light_D|lamp|light/i.test(sm.name) && e.box.min.z > profile.halfL * 0.45)) &&
-        !/tail|rear|brake|rev|turn|signal|glass|lens/i.test(sm.name)
-      ) {
-        sm.emissive?.setHex(0xeef6ff);
-        sm.emissiveIntensity = 0.15;
-        sm.toneMapped = false;
-        headlightMaterials.push(sm);
+        if (/tail|trunk/i.test(matAndPath)) sm.color?.setHex(0x28080a);
       }
       list[mi].needsUpdate = true;
     }

@@ -7,7 +7,7 @@ import {
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { getSharedGltfLoader } from './SharedGltfLoader';
 import { CrashArena, CrashTestPreset, SKY_COLOR, STUDIO_SHOWROOM_Y } from './CrashArena';
-import { clearOldAssetCaches, getCachedAssetBytes, putCachedAssetBytes } from './AssetCache';
+import { clearOldAssetCaches, getCachedAssetBytes, putCachedAssetBytes, withModelCacheVersion } from './AssetCache';
 import { RainWeatherSystem, WeatherMode } from './RainWeatherSystem';
 import { detectDeviceProfile } from '../utils/DeviceDetector';
 import { FixedTimestepLoop } from './FixedTimestepLoop';
@@ -220,6 +220,9 @@ export class EngineCore {
   private readonly applyReplayWheelsBound = (buf: Float32Array, off: number) => this.vehicle.applyReplayWheels(buf, off);
   private readonly applyReplayWheelsLerpBound = (buf: Float32Array, off0: number, off1: number, t: number) =>
     this.vehicle.applyReplayWheelsLerp(buf, off0, off1, t);
+  private readonly writeReplayPartsBound = (out: Uint8Array, off: number) => this.vehicle.writeReplayParts(out, off);
+  private readonly applyReplayPartsBound = (buf: Uint8Array, off: number) => this.vehicle.applyReplayParts(buf, off);
+  private cleanupPointers: (() => void) | null = null;
   private readonly wheelSprayPos = new Float32Array(12);
   private readonly wheelSprayGrounded = new Uint8Array(4);
   private rainIntensity = 0;
@@ -247,7 +250,7 @@ export class EngineCore {
       (this.constrained && Math.min(window.innerWidth || 800, window.innerHeight || 600) < 600);
 
     const saved = readPersistedSettings();
-    if (saved.cameraMode && ['chase', 'hood', 'orbit', 'bumper'].includes(saved.cameraMode)) {
+    if (saved.cameraMode && ['chase', 'interior', 'hood', 'orbit', 'bumper'].includes(saved.cameraMode)) {
       this.cameraMode = saved.cameraMode;
     }
     if (typeof saved.showLattice === 'boolean') this.showLattice = saved.showLattice;
@@ -415,14 +418,14 @@ export class EngineCore {
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(1024, 1024);
     this.dirLight.shadow.camera.near = 2;
-    this.dirLight.shadow.camera.far = 90;
-    const d = 15;
+    this.dirLight.shadow.camera.far = 85;
+    const d = 12.5;
     this.dirLight.shadow.camera.left = -d;
     this.dirLight.shadow.camera.right = d;
     this.dirLight.shadow.camera.top = d;
     this.dirLight.shadow.camera.bottom = -d;
-    this.dirLight.shadow.bias = -0.0008;
-    this.dirLight.shadow.normalBias = 0.05;
+    this.dirLight.shadow.bias = -0.00045;
+    this.dirLight.shadow.normalBias = 0.032;
     this.scene.add(this.dirLight);
     this.scene.add(this.dirLight.target);
 
@@ -534,6 +537,9 @@ export class EngineCore {
     this.rain.setWeatherMode(mode);
     this.rainIntensity = this.rain.targetIntensity;
     this.mobileReflBaked = false; // re-bake wet reflections to match new storm/sunny sky
+    if (this.loop.paused && !this.menuDemoMode) {
+      this.syncPausedWeatherVisuals();
+    }
     this.renderDirty = true;
   }
 
@@ -544,8 +550,23 @@ export class EngineCore {
       this.rainIntensity = next;
       this.rain.setIntensity(next);
       this.mobileReflBaked = false;
+      if (this.loop.paused && !this.menuDemoMode) {
+        this.syncPausedWeatherVisuals();
+      }
       this.renderDirty = true;
     }
+  }
+
+  private syncPausedWeatherVisuals(): void {
+    this.rain.syncImmediate(this.camera.position.x, this.camera.position.y, this.camera.position.z);
+    const wet = this.rain.wetness;
+    this.arena.setWetness(wet);
+    this.vehicle.wetness = wet;
+    this.skyUniforms.uRain.value = this.rain.intensity;
+    this.lightningFlash = 0;
+    this.skyUniforms.uLightning.value = 0;
+    this.applyLightingMood(this.rain.intensity);
+    this.vehicle.render(1, 0);
   }
 
   getRainIntensity(): number {
@@ -557,10 +578,12 @@ export class EngineCore {
     const F = this.vehicle.getFrame();
     const onWetPatch = this.arena.isWetPatchAt(F[0], F[2]);
     if (!this.rain.isActive() && !onWetPatch) {
-      if (this.skyUniforms.uRain.value > 0) {
+      if (this.skyUniforms.uRain.value > 0 || this.vehicle.wetness > 0) {
         this.skyUniforms.uRain.value = 0;
         this.skyUniforms.uLightning.value = 0;
         this.lightningFlash = 0;
+        this.vehicle.wetness = 0;
+        this.arena.setWetness(0);
         this.applyLightingMood(0);
       }
       return;
@@ -616,6 +639,7 @@ export class EngineCore {
     this.vehicle.step(dt);
     if (!this.menuDemoMode) {
       const S = this.vehicle.solver;
+      const brkNow = Math.max(this.vehicle.input.brake, this.vehicle.input.handbrake);
       this.replay.record(
         dt,
         S.px,
@@ -625,6 +649,8 @@ export class EngineCore {
         this.writeReplayWheelsBound,
         this.vehicle.telemetry.speedKmh / 3.6,
         this.vehicle.telemetry.rpm,
+        brkNow,
+        this.writeReplayPartsBound,
       );
     }
     this.renderDirty = true;
@@ -633,8 +659,8 @@ export class EngineCore {
   private render(alpha: number, frameDt: number): void {
     Scratch.pool.reset();
     // Smooth live Day -> Dusk -> Night sky transition (runs even behind Settings so user sees sky change!)
-    if ((!this.loop.paused || this.menuDemoMode) && Math.abs(this.nightFactor - this.nightTarget) > 0.002) {
-      const stepN = Math.min(0.05, Math.max(0.012, frameDt)) * 0.85;
+    if (Math.abs(this.nightFactor - this.nightTarget) > 0.002) {
+      const stepN = Math.min(0.05, Math.max(0.012, frameDt)) * (this.loop.paused ? 2.4 : 0.85);
       if (this.nightFactor < this.nightTarget) {
         this.nightFactor = Math.min(this.nightTarget, this.nightFactor + stepN);
       } else {
@@ -649,9 +675,16 @@ export class EngineCore {
     }
     if (this.replay.active) {
       const S = this.vehicle.solver;
-      const meta = this.replay.stepPlayback(frameDt, S.px, S.py, S.pz, this.applyReplayWheelsLerpBound);
+      const meta = this.replay.stepPlayback(
+        frameDt,
+        S.px,
+        S.py,
+        S.pz,
+        this.applyReplayWheelsLerpBound,
+        this.applyReplayPartsBound,
+      );
       S.snapshotStepStart();
-      this.vehicle.setReplayMotion(meta.speed, meta.rpm);
+      this.vehicle.setReplayMotion(meta.speed, meta.rpm, meta.brake);
       this.vehicle.render(1, 0);
       this.renderDirty = true;
     } else if (!this.loop.paused || this.renderDirty) {
@@ -692,7 +725,7 @@ export class EngineCore {
       return;
     }
 
-    // Smooth dynamic resolution scaling (caps pixelRatio <= 1.0 on mobile/tablet, <= 1.5 on desktop)
+    // Smooth dynamic resolution scaling (caps pixelRatio <= 0.85 mobile phone, <= 1.0 4GB tablet, <= 1.5 desktop)
     this.dynamicPRCooldown -= frameDt;
     if (this.dynamicPRCooldown <= 0 && !this.menuDemoMode && (this.currentSettings?.resolutionMode ?? 'medium') === 'medium') {
       const fms = this.loop.frameMs;
@@ -793,9 +826,9 @@ export class EngineCore {
       this.onHudFrame(liveTel, this.loop.fps, frameDt);
     }
 
-    // Throttled 4 Hz React stats sync (15 Hz during active replay so timeline scrubber glides smoothly)
+    // Throttled ~10 Hz React HUD state sync (damage diagram / telemetry / alerts; 15 Hz during active replay)
     this.statsTimer += frameDt;
-    const statsInterval = this.replay.active ? 0.066 : 0.25;
+    const statsInterval = this.replay.active ? 0.066 : 0.10;
     if (this.onStats && this.statsTimer >= statsInterval) {
       this.statsTimer = 0;
       this.onStats(this.collectStats());
@@ -931,10 +964,16 @@ export class EngineCore {
       this.camera.updateProjectionMatrix();
       if (fog) fog.density = 0;
     } else {
-      this.camera.far = 6500;
+      const targetFar = this.isMobilePhone
+        ? 1600
+        : this.constrained
+          ? Math.min(3500, this.currentSettings?.drawDistance ?? 3500)
+          : Math.max(2200, Math.min(5500, this.currentSettings?.drawDistance ?? 3600));
+      this.camera.far = targetFar;
       this.camera.updateProjectionMatrix();
-      if (fog) fog.density = 0.00006;
+      this.applyLightingMood(this.rain.intensity);
     }
+    this.renderDirty = true;
   }
 
   /** Zooms the interactive overhead map camera in (factor < 1) or out (factor > 1). */
@@ -971,17 +1010,17 @@ export class EngineCore {
 
   applySettings(s: SimulatorSettings): void {
     this.currentSettings = s;
-    // 1. General driving assists (ABS, TCS, ESC permanently ON) & steering sensitivity
+    // 1. General driving assists (default ON, honoring explicit SimulatorSettings overrides) & steering sensitivity
     this.vehicle.steeringSensitivity = s.steeringSensitivity;
-    this.vehicle.absEnabled = true;
-    this.vehicle.tcsEnabled = true;
-    this.vehicle.escEnabled = true;
+    this.vehicle.absEnabled = s.absEnabled !== false;
+    this.vehicle.tcsEnabled = s.tcsEnabled !== false;
+    this.vehicle.escEnabled = s.escEnabled !== false;
     this.vehicle.transmissionMode = s.transmissionMode;
 
     // 2. Sounds volumes & mute
     this.sound.setVolumes(s.masterVolume, s.engineVolume, s.effectsVolume, s.muted);
 
-    // 3. Graphics: Shadows (Mobile phones ALWAYS disable expensive shadow maps and use a single ultra-fast contact blob shadow)
+    // 3. Graphics: Shadows (Mobile phones ALWAYS use ultra-fast contact blob shadow; Desktop scales up to crisp 2048×2048)
     const isLowPerf = s.resolutionMode === 'low' || this.isMobilePhone;
     if (this.isMobilePhone || s.shadowQuality === 'off' || s.resolutionMode === 'low') {
       this.renderer.shadowMap.enabled = false;
@@ -992,12 +1031,15 @@ export class EngineCore {
       this.renderer.shadowMap.enabled = true;
       this.renderer.shadowMap.autoUpdate = false;
       this.dirLight.castShadow = true;
-      const sz = this.constrained ? 512 : 1024;
+      const sz = this.constrained
+        ? (s.shadowQuality === 'high' ? 1024 : 512)
+        : (s.shadowQuality === 'high' ? 2048 : 1024);
       if (this.dirLight.shadow.mapSize.x !== sz) {
         this.dirLight.shadow.mapSize.set(sz, sz);
         this.dirLight.shadow.map?.dispose();
         this.dirLight.shadow.map = null;
       }
+      this.lastShadowX = Number.NaN;
       this.renderer.shadowMap.needsUpdate = true;
     }
 
@@ -1015,22 +1057,35 @@ export class EngineCore {
       this.scene.environment = (this.envRT ?? this.studioEnvRT).texture;
     }
 
-    // 6. Graphics: Pixel Quality (strict caps: <= 0.85 mobile phones, <= 1.0 tablets/constrained, <= 1.5 desktop)
+    // 6. Graphics: Pixel Quality (strict caps: <= 0.85 mobile phones, <= 1.0 4GB tablets/constrained, <= 2.0 desktop Ultra)
     this.dynamicPRScale = 1.0;
     const dpr = window.devicePixelRatio || 1;
-    const maxAllowedPR = this.isMobilePhone ? 0.85 : this.constrained ? 1.0 : 1.5;
-    const targetPR =
-      s.resolutionMode === 'low' || this.isMobilePhone
-        ? Math.min(dpr, 0.85)
-        : Math.min(dpr, maxAllowedPR);
+    let targetPR: number;
+    if (this.isMobilePhone) {
+      targetPR = Math.min(dpr, 0.85);
+    } else if (this.constrained) {
+      targetPR = s.resolutionMode === 'low' ? Math.min(dpr, 0.80) : Math.min(dpr, 1.0);
+    } else if (s.resolutionMode === 'low') {
+      targetPR = Math.min(dpr, 0.90);
+    } else if (s.resolutionMode === 'ultra') {
+      targetPR = Math.min(dpr, 2.0);
+    } else {
+      targetPR = Math.min(dpr, 1.5);
+    }
     this.renderer.setPixelRatio(targetPR);
     this.renderDirty = true;
     this.onResize();
 
-    // 7. Graphics: Draw Distance (1600m max on mobile phones for maximum FPS, 3600m on desktop)
-    this.camera.far = this.isMobilePhone ? 1600 : 3600;
-    this.camera.updateProjectionMatrix();
-    this.skyDome.visible = s.skyboxClouds;
+    // 7. Graphics: Draw Distance (1600m max on mobile phones, 3500m cap on 4GB tablets, configurable up to 5000m on desktop)
+    if (!this.overheadMapMode) {
+      this.camera.far = this.isMobilePhone
+        ? 1600
+        : this.constrained
+          ? Math.min(3500, s.drawDistance || 3500)
+          : Math.max(2200, Math.min(5500, s.drawDistance || 3600));
+      this.camera.updateProjectionMatrix();
+    }
+    this.skyDome.visible = s.skyboxClouds || (s.timeOfDay === 'night');
     this.setWeatherMode(s.weatherMode ?? 'off');
     this.setNightMode((s.timeOfDay ?? 'day') === 'night');
   }
@@ -1048,7 +1103,21 @@ export class EngineCore {
   enterReplay(): boolean {
     if (this.replay.active) return true;
     const S = this.vehicle.solver;
-    const ok = this.replay.enter(S.px, S.py, S.pz, S.vx, S.vy, S.vz, this.writeReplayWheelsBound);
+    const liveBrk = Math.max(this.vehicle.input.brake, this.vehicle.input.handbrake);
+    const ok = this.replay.enter(
+      S.px,
+      S.py,
+      S.pz,
+      S.vx,
+      S.vy,
+      S.vz,
+      this.writeReplayWheelsBound,
+      S.qx,
+      S.qy,
+      S.qz,
+      liveBrk,
+      this.writeReplayPartsBound,
+    );
     if (ok) {
       this.renderDirty = true;
       if (this.onStats) this.onStats(this.collectStats());
@@ -1059,8 +1128,22 @@ export class EngineCore {
   exitReplay(): void {
     if (!this.replay.active) return;
     const S = this.vehicle.solver;
-    this.replay.exit(S.px, S.py, S.pz, S.vx, S.vy, S.vz, this.applyReplayWheelsBound);
+    this.replay.exit(
+      S.px,
+      S.py,
+      S.pz,
+      S.vx,
+      S.vy,
+      S.vz,
+      this.applyReplayWheelsBound,
+      S.qx,
+      S.qy,
+      S.qz,
+      this.applyReplayPartsBound,
+    );
+    this.vehicle.replayBrakeOverride = -1;
     S.snapshotStepStart();
+    this.vehicle.render(1, 0);
     this.renderDirty = true;
     if (this.onStats) this.onStats(this.collectStats());
   }
@@ -1334,24 +1417,28 @@ export class EngineCore {
 
     if (!this.renderer.shadowMap.enabled) return;
 
-    // Track vehicle X, Y, Z every frame while moving so the shadow follows seamlessly with zero lag
+    // Track vehicle X, Y, Z with shadow-texel snapping so shadows follow seamlessly with zero lag or edge shimmer
+    const texel = 25.0 / Math.max(512, this.dirLight.shadow.mapSize.x);
+    const snapX = Math.round(ox / texel) * texel;
+    const snapY = Math.round(oy / texel) * texel;
+    const snapZ = Math.round(oz / texel) * texel;
     const moved =
       Number.isNaN(this.lastShadowX) ||
-      Math.abs(ox - this.lastShadowX) > 0.005 ||
-      Math.abs(oy - this.lastShadowY) > 0.005 ||
-      Math.abs(oz - this.lastShadowZ) > 0.005 ||
+      Math.abs(snapX - this.lastShadowX) > 1e-4 ||
+      Math.abs(snapY - this.lastShadowY) > 1e-4 ||
+      Math.abs(snapZ - this.lastShadowZ) > 1e-4 ||
       Math.abs(yaw - this.lastShadowYaw) > 0.004 ||
       this.vehicle.solver.lastImpact > 0.2;
 
     if (moved) {
-      this.dirLight.position.set(ox + 18, oy + 28, oz + 16);
-      this.dirLight.target.position.set(ox, oy, oz);
+      this.dirLight.position.set(snapX + 18, snapY + 28, snapZ + 16);
+      this.dirLight.target.position.set(snapX, snapY, snapZ);
       this.dirLight.updateMatrixWorld();
       this.dirLight.target.updateMatrixWorld();
       this.renderer.shadowMap.needsUpdate = true;
-      this.lastShadowX = ox;
-      this.lastShadowY = oy;
-      this.lastShadowZ = oz;
+      this.lastShadowX = snapX;
+      this.lastShadowY = snapY;
+      this.lastShadowZ = snapZ;
       this.lastShadowYaw = yaw;
     }
   }
@@ -1429,10 +1516,12 @@ export class EngineCore {
   /** Fast < 2 ms reset using pre-cached baseline typed arrays. */
   reset(x = 0, z = 0, yaw = 0, speedKmh = 0, lateral = false): void {
     const t0 = performance.now();
+    this.replay.clear();
+    this.vehicle.replayBrakeOverride = -1;
     this.arena.resetDynamic();
     this.rain.reset();
-    this.vehicle.spawn(x, z, yaw, speedKmh / 3.6, lateral);
     this.vehicle.headlightsOn = this.headlightsOn;
+    this.vehicle.spawn(x, z, yaw, speedKmh / 3.6, lateral);
     if (speedKmh > 0 && !lateral) this.vehicle.autopilotSpeed = speedKmh / 3.6;
     const F = this.vehicle.getFrame();
     this.camPos.set(F[0] - F[9] * 6.2, F[1] + 2.1, F[2] - F[11] * 6.2);
@@ -1440,13 +1529,21 @@ export class EngineCore {
     this.camVel.set(0, 0, 0);
     this.lastShadowX = Number.NaN;
     this.mobileReflBaked = false;
+    if (this.showLattice) this.updateLatticeOverlay();
     this.renderDirty = true;
     this.lastResetMs = performance.now() - t0;
+    if (this.onHudFrame) this.onHudFrame(this.vehicle.telemetry, this.loop.fps, 0);
+    if (this.onStats) this.onStats(this.collectStats());
   }
 
   /** Repairs the vehicle in-place, automatically shifting to the nearest obstacle-free spot if touching a wall/pole/press. */
   repairInPlace(): void {
     const t0 = performance.now();
+    if (this.replay.active) {
+      this.exitReplay();
+    }
+    this.replay.clear();
+    this.vehicle.replayBrakeOverride = -1;
     const F = this.vehicle.getFrame();
     const baseX = F[0];
     const baseZ = F[2];
@@ -1519,11 +1616,14 @@ export class EngineCore {
       }
     }
 
-    this.vehicle.spawn(safeX, safeZ, yaw, 0, false);
     this.vehicle.headlightsOn = this.headlightsOn;
+    this.vehicle.spawn(safeX, safeZ, yaw, 0, false);
     this.lastShadowX = Number.NaN;
+    if (this.showLattice) this.updateLatticeOverlay();
     this.renderDirty = true;
     this.lastResetMs = performance.now() - t0;
+    if (this.onHudFrame) this.onHudFrame(this.vehicle.telemetry, this.loop.fps, 0);
+    if (this.onStats) this.onStats(this.collectStats());
   }
 
   launchPreset(preset: CrashTestPreset): void {
@@ -1713,7 +1813,7 @@ export class EngineCore {
                 onProgress?.('Loaded 3D Mesh from local cache…', 42);
                 return cached;
               }
-              const res = await fetch(resolvedUrl, { cache: 'default', signal: abortCtrl.signal, priority: 'high' } as RequestInit);
+              const res = await fetch(withModelCacheVersion(resolvedUrl), { cache: 'default', signal: abortCtrl.signal, priority: 'high' } as RequestInit);
               if (!res.ok) throw new Error(`HTTP ${res.status} while fetching "${resolvedUrl}"`);
               const fetched = new Uint8Array(await res.arrayBuffer());
               if (fetched.byteLength >= 12 && fetched[0] !== 0x3c) {
@@ -2034,7 +2134,7 @@ export class EngineCore {
           try {
             const existing = await getCachedAssetBytes(url);
             if (existing && existing.byteLength >= 12) return;
-            const res = await fetch(url, { priority: 'low' } as RequestInit);
+            const res = await fetch(withModelCacheVersion(url), { priority: 'low' } as RequestInit);
             if (!res.ok) return;
             const bytes = new Uint8Array(await res.arrayBuffer());
             if (bytes.byteLength >= 12 && bytes[0] !== 0x3c) {
@@ -2125,11 +2225,13 @@ export class EngineCore {
     this.vehicle.solver.substeps = this.loop.maxSubstepsPerFrame;
     this.vehicle.deformer.lowQualityNormals = isLowPerf;
     this.vehicle.root.visible = true;
+    this.vehicle.headlightsOn = this.headlightsOn;
     if (this.currentSettings) {
       this.vehicle.steeringSensitivity = this.currentSettings.steeringSensitivity;
-      this.vehicle.absEnabled = true;
-      this.vehicle.tcsEnabled = true;
-      this.vehicle.escEnabled = true;
+      this.vehicle.absEnabled = this.currentSettings.absEnabled !== false;
+      this.vehicle.tcsEnabled = this.currentSettings.tcsEnabled !== false;
+      this.vehicle.escEnabled = this.currentSettings.escEnabled !== false;
+      this.vehicle.transmissionMode = this.currentSettings.transmissionMode;
     }
     this.sound.setProfileFromCarName(this.vehicle.name);
     if (this.bodyOpacity < 0.99) this.vehicle.setBodyOpacity(this.bodyOpacity);
@@ -2145,27 +2247,47 @@ export class EngineCore {
 
   // ================================================================ pointer / resize
 
+  private measurePinchDist(): number {
+    let x0 = 0, y0 = 0, idx = 0;
+    for (const pt of this.activePointers.values()) {
+      if (idx === 0) {
+        x0 = pt.x; y0 = pt.y;
+      } else {
+        return Math.hypot(x0 - pt.x, y0 - pt.y);
+      }
+      idx++;
+    }
+    return 0;
+  }
+
   private bindPointerEvents(el: HTMLElement): void {
-    el.addEventListener('pointerdown', (e) => {
+    const onDown = (e: PointerEvent) => {
       this.sound.unlock();
-      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const existing = this.activePointers.get(e.pointerId);
+      if (existing) {
+        existing.x = e.clientX;
+        existing.y = e.clientY;
+      } else {
+        this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
       if (this.activePointers.size === 2) {
-        const pts = Array.from(this.activePointers.values());
-        this.lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        this.lastPinchDist = this.measurePinchDist();
       }
       this.isPointerDown = true;
       this.lastPtrX = e.clientX;
       this.lastPtrY = e.clientY;
       try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
-    });
-    el.addEventListener('pointermove', (e) => {
-      if (!this.activePointers.has(e.pointerId)) return;
-      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    };
+    const onMove = (e: PointerEvent) => {
+      const entry = this.activePointers.get(e.pointerId);
+      if (!entry) return;
+      // Mutate in-place: strictly zero heap allocations per pointermove!
+      entry.x = e.clientX;
+      entry.y = e.clientY;
 
       // 2-finger pinch-to-zoom on touchscreens
       if (this.activePointers.size === 2) {
-        const pts = Array.from(this.activePointers.values());
-        const distNow = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        const distNow = this.measurePinchDist();
         if (this.lastPinchDist > 10 && distNow > 10) {
           const ratio = this.lastPinchDist / distNow;
           if (this.overheadMapMode) {
@@ -2174,6 +2296,7 @@ export class EngineCore {
             this.orbitDist = Math.max(3.2, Math.min(16, this.orbitDist * ratio));
             this.userDragTimer = 3.0;
           }
+          this.renderDirty = true;
         }
         this.lastPinchDist = distNow;
         return;
@@ -2188,28 +2311,43 @@ export class EngineCore {
         const panScale = this.mapZoomY * 0.0014;
         this.mapPanX = Math.max(-1000, Math.min(1000, this.mapPanX + dx * panScale));
         this.mapPanZ = Math.max(-1000, Math.min(1000, this.mapPanZ + dy * panScale));
+        this.renderDirty = true;
         return;
       }
       this.orbitYaw -= dx * 0.007;
       this.orbitPitch = Math.max(0.05, Math.min(1.35, this.orbitPitch + dy * 0.006));
       this.userDragTimer = 3.0;
-    });
-    const up = (e: PointerEvent) => {
+      this.renderDirty = true;
+    };
+    const onUp = (e: PointerEvent) => {
       this.activePointers.delete(e.pointerId);
       if (this.activePointers.size < 2) this.lastPinchDist = 0;
       if (this.activePointers.size === 0) this.isPointerDown = false;
     };
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointercancel', up);
-    el.addEventListener('wheel', (e) => {
+    const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       if (this.overheadMapMode) {
         this.mapZoomY = Math.max(140, Math.min(3400, this.mapZoomY + e.deltaY * 1.1));
+        this.renderDirty = true;
         return;
       }
       this.orbitDist = Math.max(3.2, Math.min(16, this.orbitDist + e.deltaY * 0.004));
       this.userDragTimer = 3.0;
-    }, { passive: false });
+      this.renderDirty = true;
+    };
+    el.addEventListener('pointerdown', onDown);
+    el.addEventListener('pointermove', onMove);
+    el.addEventListener('pointerup', onUp);
+    el.addEventListener('pointercancel', onUp);
+    el.addEventListener('wheel', onWheel, { passive: false });
+    this.cleanupPointers = () => {
+      el.removeEventListener('pointerdown', onDown);
+      el.removeEventListener('pointermove', onMove);
+      el.removeEventListener('pointerup', onUp);
+      el.removeEventListener('pointercancel', onUp);
+      el.removeEventListener('wheel', onWheel);
+      this.activePointers.clear();
+    };
   }
 
   private onResize(): void {
@@ -2223,6 +2361,14 @@ export class EngineCore {
 
   dispose(): void {
     this.loop.stop();
+    if (this.activeFetchAbort) {
+      this.activeFetchAbort.abort();
+      this.activeFetchAbort = null;
+    }
+    if (this.cleanupPointers) {
+      this.cleanupPointers();
+      this.cleanupPointers = null;
+    }
     this.sound.dispose();
     this.resizeObserver.disconnect();
     if (this.skinningWorker) {
@@ -2234,9 +2380,21 @@ export class EngineCore {
     this.rain.dispose();
     this.vehicle.dispose();
     this.arena.dispose();
+    if (this.blobShadow) {
+      this.blobShadow.removeFromParent();
+      this.blobShadow.geometry.dispose();
+      const bm = this.blobShadow.material as MeshBasicMaterial;
+      bm.map?.dispose();
+      bm.dispose();
+      this.blobShadow = null;
+    }
     if (this.latticeLines) {
       this.latticeLines.geometry.dispose();
       (this.latticeLines.material as LineBasicMaterial).dispose();
+    }
+    if (this.dirLight.shadow.map) {
+      this.dirLight.shadow.map.dispose();
+      this.dirLight.shadow.map = null;
     }
     this.skyDome.geometry.dispose();
     (this.skyDome.material as ShaderMaterial).dispose();

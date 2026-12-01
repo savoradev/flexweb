@@ -235,7 +235,60 @@ export class RainWeatherSystem {
 
   /** Set continuous rain intensity (0..1). */
   setIntensity(value: number): void {
-    this.targetIntensity = Math.max(0, Math.min(1, value));
+    this.targetIntensity = Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
+  }
+
+  /**
+   * Immediately snaps intensity, surface wetness, sky tint, and vehicle PBR uniforms
+   * to `targetIntensity` (used when toggling weather while paused in Settings).
+   */
+  syncImmediate(camX = 0, camY = 2.0, camZ = 0): void {
+    this.intensity = this.targetIntensity;
+    this.wetness = this.targetIntensity > 0 ? Math.min(1, this.targetIntensity * 1.15) : 0;
+    this.uniforms.uRainIntensity.value = this.intensity;
+    this.uniforms.uRainWetness.value = this.wetness;
+    this.outSkyColor.copy(this.drySkyColor).lerp(this.wetSkyColor, this.intensity * 0.72);
+    this.applyVehicleWetness();
+
+    if (this.intensity > 0.01) {
+      const activeCount = Math.max(1, Math.floor(this.maxDrops * this.intensity));
+      this.dropMesh.count = activeCount;
+      this.dropMat.opacity = 0.22 + this.intensity * 0.34;
+      this.tmpDir.set(1.4, -17.5, 0.8).normalize();
+      this.tmpQuat.setFromUnitVectors(this.tmpUp, this.tmpDir);
+      const boxXZ = 26;
+      const halfXZ = 13;
+      const boxY = 16;
+      const minY = Math.max(0.2, camY - 3.5);
+      for (let i = 0; i < activeCount; i++) {
+        let x = this.rx[i];
+        let y = this.ry[i];
+        let z = this.rz[i];
+        const dx = x - camX;
+        const dz = z - camZ;
+        if (dx > halfXZ) x -= boxXZ * Math.ceil((dx - halfXZ) / boxXZ);
+        else if (dx < -halfXZ) x += boxXZ * Math.ceil((-halfXZ - dx) / boxXZ);
+        if (dz > halfXZ) z -= boxXZ * Math.ceil((dz - halfXZ) / boxXZ);
+        else if (dz < -halfXZ) z += boxXZ * Math.ceil((-halfXZ - dz) / boxXZ);
+        if (y < minY || y > minY + boxY) {
+          y = minY + boxY - ((minY - y) % boxY + boxY) % boxY;
+        }
+        this.rx[i] = x;
+        this.ry[i] = y;
+        this.rz[i] = z;
+        this.tmpPos.set(x, y, z);
+        this.tmpScale.set(1, this.rLen[i] * (0.85 + this.intensity * 0.45), 1);
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+        this.dropMesh.setMatrixAt(i, this.tmpMat);
+      }
+      this.dropMesh.instanceMatrix.needsUpdate = true;
+      this.dropMesh.visible = true;
+    } else {
+      this.dropMesh.visible = false;
+      if (this.wetness <= 0.001 && this.activeSprayCount === 0) {
+        this.sprayPoints.visible = false;
+      }
+    }
   }
 
   /** Returns true if any weather effect or wet drying transition is active. */
@@ -300,10 +353,8 @@ export class RainWeatherSystem {
       }
     });
 
-    // Apply current wetness immediately if vehicle was swapped during active rain
-    if (this.wetness > 0.001) {
-      this.applyVehicleWetness();
-    }
+    // Apply current wetness state immediately when vehicle is attached or swapped
+    this.applyVehicleWetness();
   }
 
   private injectRainShader(mat: MeshStandardMaterial): void {

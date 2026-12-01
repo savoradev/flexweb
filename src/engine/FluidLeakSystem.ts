@@ -347,6 +347,8 @@ export class FluidLeakSystem {
   private smokeTimer = 0;
   private vaporTimer = 0;
   private activeSmokeCount = 0;
+  private smokeColorDirty = false;
+  private prng = 0x2468ace1;
 
   // Pre-allocated scratch math (zero GC per frame)
   private readonly mat4 = new Matrix4();
@@ -357,6 +359,15 @@ export class FluidLeakSystem {
   private readonly zAxis = new Vector3(0, 0, 1);
   private readonly dirVec = new Vector3();
   private readonly ground: GroundSample = { h: 0, nx: 0, ny: 1, nz: 0, mu: 1 };
+
+  private rand(): number {
+    let x = this.prng | 0;
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    this.prng = x;
+    return (x >>> 0) * 2.3283064365386963e-10;
+  }
 
   constructor() {
     this.group.name = 'FluidLeakSystem';
@@ -687,6 +698,7 @@ export class FluidLeakSystem {
 
     if (!this.sActive[idx]) this.activeSmokeCount++;
     this.sActive[idx] = 1;
+    this.smokeColorDirty = true;
     this.smokePoints.visible = true;
   }
 
@@ -909,7 +921,10 @@ export class FluidLeakSystem {
       }
       this.activeSmokeCount = alive;
       (this.smokeGeo.getAttribute('position') as BufferAttribute).needsUpdate = true;
-      (this.smokeGeo.getAttribute('aColor') as BufferAttribute).needsUpdate = true;
+      if (this.smokeColorDirty) {
+        (this.smokeGeo.getAttribute('aColor') as BufferAttribute).needsUpdate = true;
+        this.smokeColorDirty = false;
+      }
       (this.smokeGeo.getAttribute('aSize') as BufferAttribute).needsUpdate = true;
       (this.smokeGeo.getAttribute('aAlpha') as BufferAttribute).needsUpdate = true;
       (this.smokeGeo.getAttribute('aRot') as BufferAttribute).needsUpdate = true;
@@ -1030,6 +1045,40 @@ export class FluidLeakSystem {
   }
 
   /**
+   * Emits tangential metal scrape sparks when roof/chassis/bumper grinds against asphalt or barriers at speed (zero GC).
+   */
+  emitScrapeSparks(
+    wx: number,
+    wy: number,
+    wz: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    intensity: number,
+  ): void {
+    const k = Math.max(0.2, Math.min(1.3, intensity));
+    const count = Math.min(8, Math.max(2, Math.round(2 + k * 5)));
+    for (let s = 0; s < count; s++) {
+      const idx = this.sparkCursor;
+      this.sparkCursor = (this.sparkCursor + 1) % MAX_SPARKS;
+      const spreadX = (this.rand() - 0.5) * 4.2 * k;
+      const spreadZ = (this.rand() - 0.5) * 4.2 * k;
+      this.spX[idx] = wx + (this.rand() - 0.5) * 0.18;
+      this.spY[idx] = wy + 0.03 + this.rand() * 0.10;
+      this.spZ[idx] = wz + (this.rand() - 0.5) * 0.18;
+      // Trail backwards relative to world motion with hot lateral/upward spray
+      this.spVx[idx] = vx * (0.28 + this.rand() * 0.22) + spreadX;
+      this.spVy[idx] = Math.max(0.8, vy * 0.25) + (1.1 + this.rand() * 3.4) * k;
+      this.spVz[idx] = vz * (0.28 + this.rand() * 0.22) + spreadZ;
+      this.spLife[idx] = 0;
+      this.spMaxLife[idx] = 0.18 + this.rand() * 0.24;
+      this.spActive[idx] = 1;
+    }
+    this.activeSparkCount = Math.min(MAX_SPARKS, this.activeSparkCount + count);
+    this.sparkMesh.visible = true;
+  }
+
+  /**
    * Emits a high-G metallic impact burst of glowing sparks + collision dust/smoke puffs (zero GC).
    */
   emitImpactBurst(wx: number, wy: number, wz: number, intensity: number): void {
@@ -1038,16 +1087,16 @@ export class FluidLeakSystem {
     for (let s = 0; s < sparkCount; s++) {
       const idx = this.sparkCursor;
       this.sparkCursor = (this.sparkCursor + 1) % MAX_SPARKS;
-      const ang = Math.random() * Math.PI * 2;
-      const spd = (3.5 + Math.random() * 9.5) * k;
-      this.spX[idx] = wx + (Math.random() - 0.5) * 0.25;
-      this.spY[idx] = wy + 0.08 + Math.random() * 0.22;
-      this.spZ[idx] = wz + (Math.random() - 0.5) * 0.25;
+      const ang = this.rand() * Math.PI * 2;
+      const spd = (3.5 + this.rand() * 9.5) * k;
+      this.spX[idx] = wx + (this.rand() - 0.5) * 0.25;
+      this.spY[idx] = wy + 0.08 + this.rand() * 0.22;
+      this.spZ[idx] = wz + (this.rand() - 0.5) * 0.25;
       this.spVx[idx] = Math.cos(ang) * spd;
-      this.spVy[idx] = 1.8 + Math.random() * 5.8 * k;
+      this.spVy[idx] = 1.8 + this.rand() * 5.8 * k;
       this.spVz[idx] = Math.sin(ang) * spd;
       this.spLife[idx] = 0;
-      this.spMaxLife[idx] = 0.26 + Math.random() * 0.34;
+      this.spMaxLife[idx] = 0.26 + this.rand() * 0.34;
       this.spActive[idx] = 1;
     }
     this.activeSparkCount = Math.min(MAX_SPARKS, this.activeSparkCount + sparkCount);
@@ -1056,14 +1105,14 @@ export class FluidLeakSystem {
     const smokePuffs = Math.min(6, Math.round(2 + k * 3));
     for (let p = 0; p < smokePuffs; p++) {
       this.emitWispyParticle(
-        wx + (Math.random() - 0.5) * 0.55,
-        wy + 0.15 + Math.random() * 0.35,
-        wz + (Math.random() - 0.5) * 0.55,
+        wx + (this.rand() - 0.5) * 0.55,
+        wy + 0.15 + this.rand() * 0.35,
+        wz + (this.rand() - 0.5) * 0.55,
         COLOR_IMPACT_DUST,
         0.24 * Math.min(1, k),
-        0.55 + Math.random() * 0.4,
-        0.72 + Math.random() * 0.45,
-        1.15 + Math.random() * 0.55,
+        0.55 + this.rand() * 0.4,
+        0.72 + this.rand() * 0.45,
+        1.15 + this.rand() * 0.55,
       );
     }
   }
@@ -1096,6 +1145,7 @@ export class FluidLeakSystem {
     this.puddleDirty = false;
     this.hasActivePuddles = false;
     this.activeSmokeCount = 0;
+    this.smokeColorDirty = false;
 
     this.quat.identity();
     this.pos.set(0, -500, 0);

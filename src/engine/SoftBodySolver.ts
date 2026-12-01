@@ -153,7 +153,7 @@ export class SoftBodySolver {
   substeps = 12;
   iterations = 1;
   gravity = -9.81;
-  restitution = 0.05;
+  restitution = 0.06;
   minRatio = 0.46;
   minRatioBumper = 0.80;
   minRatioEngine = 0.88;
@@ -172,6 +172,8 @@ export class SoftBodySolver {
   readonly mass: Float32Array; readonly invMass: Float32Array;
   readonly radius: Float32Array; readonly friction: Float32Array;
   readonly group: Uint8Array;
+  /** 0 = attached/hinged soft-body node, 1 = active detached debris, 2 = sleeping detached debris */
+  readonly nodeDetached: Uint8Array;
 
   // ---- Contacts (per node, per substep) ----
   readonly cnx: Float32Array; readonly cny: Float32Array; readonly cnz: Float32Array;
@@ -259,6 +261,7 @@ export class SoftBodySolver {
     this.fx = P.f32(n); this.fy = P.f32(n); this.fz = P.f32(n);
     this.mass = P.f32(n); this.invMass = P.f32(n);
     this.radius = P.f32(n); this.friction = P.f32(n); this.group = P.u8(n);
+    this.nodeDetached = P.u8(n);
     this.cnx = P.f32(n); this.cny = P.f32(n); this.cnz = P.f32(n);
     this.cvn = P.f32(n); this.cHit = P.u8(n); this.cObstacle = P.u8(n);
 
@@ -320,7 +323,13 @@ export class SoftBodySolver {
       this.restLength[j] = L;
       this.restLength0[j] = L;
       this.invRest0[j] = L > 1e-7 ? 1 / L : 0;
-      const minR = b.zone === Zone.EngineSubframe ? this.minRatioEngine : b.zone === Zone.Bumper ? this.minRatioBumper : this.minRatio;
+      const minR = b.zone === Zone.EngineSubframe
+        ? this.minRatioEngine
+        : b.zone === Zone.Bumper
+          ? this.minRatioBumper
+          : (b.flags & BEAM_HOOD_LONG)
+            ? 0.36
+            : this.minRatio;
       this.minLen[j] = minR * L;
       this.maxLen[j] = this.maxRatio * L;
 
@@ -402,7 +411,7 @@ export class SoftBodySolver {
     this.snapshotStepStart();
   }
 
-  /** Re-initialise all beams & telemetry to factory condition (used by fast < 2 ms Reset). */
+  /** Re-initialise all beams, detached flags & telemetry to factory condition (used by fast < 2 ms Reset). */
   resetBeams(): void {
     this.restLength.set(this.restLength0);
     this.yieldStrain.set(this.yieldStrain0);
@@ -411,9 +420,13 @@ export class SoftBodySolver {
     this.beamState.fill(BEAM_STATE_ELASTIC);
     this.lambda.fill(0);
     this.zoneDamage.fill(0);
+    this.nodeDetached.fill(0);
+    this.cHit.fill(0);
+    this.cObstacle.fill(0);
     this.plasticWork = 0;
     this.peakImpact = 0;
     this.lastImpact = 0;
+    this.brokenThisStep = 0;
   }
 
   snapshotStepStart(): void {
@@ -422,6 +435,7 @@ export class SoftBodySolver {
 
   /** Advance one fixed step (dt = 1/60 s) with adaptive high-speed substepping so 230+ km/h crashes never tunnel or explode. */
   step(dt: number): void {
+    if (!Number.isFinite(dt) || dt <= 0) return;
     this.snapshotStepStart();
     this.broadphase();
     this.brokenThisStep = 0;
@@ -430,8 +444,9 @@ export class SoftBodySolver {
     const nCheck = Math.min(this.nodeCount, 8);
     let maxV2 = 0;
     for (let i = 0; i < nCheck; i++) {
-      const v2 = this.vx[i] * this.vx[i] + this.vy[i] * this.vy[i] + this.vz[i] * this.vz[i];
-      if (v2 > maxV2) maxV2 = v2;
+      const vx = this.vx[i], vy = this.vy[i], vz = this.vz[i];
+      const v2 = vx * vx + vy * vy + vz * vz;
+      if (Number.isFinite(v2) && v2 > maxV2) maxV2 = v2;
     }
     const steps = maxV2 > 3025 ? Math.max(this.substeps, 18) : maxV2 > 1600 ? Math.max(this.substeps, 14) : this.substeps;
     const h = dt / steps;
@@ -440,7 +455,7 @@ export class SoftBodySolver {
 
   private substep(h: number, runColtris: boolean): void {
     const n = this.nodeCount;
-    const { px, py, pz, qx, qy, qz, vx, vy, vz, fx, fy, fz, invMass } = this;
+    const { px, py, pz, qx, qy, qz, sx, sy, sz, vx, vy, vz, fx, fy, fz, invMass, nodeDetached } = this;
     if (this.forceProvider) this.forceProvider.applySubstepForces(h);
 
     const g = this.gravity * h;
@@ -448,22 +463,47 @@ export class SoftBodySolver {
     const maxV = this.maxSubstepSpeed;
     const maxV2 = maxV * maxV;
 
-    // Symplectic Euler prediction with velocity ceiling
+    // Symplectic Euler prediction with strict Number.isFinite guard & velocity ceiling
     for (let i = 0; i < n; i++) {
+      let cpx = px[i], cpy = py[i], cpz = pz[i];
+      if (!Number.isFinite(cpx) || !Number.isFinite(cpy) || !Number.isFinite(cpz)) {
+        cpx = Number.isFinite(sx[i]) ? sx[i] : 0;
+        cpy = Number.isFinite(sy[i]) ? sy[i] : 0.5;
+        cpz = Number.isFinite(sz[i]) ? sz[i] : 0;
+        px[i] = cpx; py[i] = cpy; pz[i] = cpz;
+        vx[i] = 0; vy[i] = 0; vz[i] = 0;
+        this.nanResets++;
+      }
+      qx[i] = cpx; qy[i] = cpy; qz[i] = cpz;
+
+      if (nodeDetached[i] !== 0) {
+        fx[i] = 0; fy[i] = 0; fz[i] = 0;
+        continue;
+      }
+
       const w = invMass[i];
-      qx[i] = px[i]; qy[i] = py[i]; qz[i] = pz[i];
       if (w > 0) {
         const wh = w * h;
-        let nvx = (vx[i] + fx[i] * wh) * damp;
-        let nvy = vy[i] + g + fy[i] * wh;
-        let nvz = (vz[i] + fz[i] * wh) * damp;
-        const v2 = nvx * nvx + nvy * nvy + nvz * nvz;
-        if (v2 > maxV2) {
-          const s = maxV / Math.sqrt(v2);
-          nvx *= s; nvy *= s; nvz *= s;
+        const fxi = Number.isFinite(fx[i]) ? fx[i] : 0;
+        const fyi = Number.isFinite(fy[i]) ? fy[i] : 0;
+        const fzi = Number.isFinite(fz[i]) ? fz[i] : 0;
+        let nvx = (vx[i] + fxi * wh) * damp;
+        let nvy = vy[i] + g + fyi * wh;
+        let nvz = (vz[i] + fzi * wh) * damp;
+        if (!Number.isFinite(nvx) || !Number.isFinite(nvy) || !Number.isFinite(nvz)) {
+          nvx = 0; nvy = 0; nvz = 0;
+          this.nanResets++;
+        } else {
+          const v2 = nvx * nvx + nvy * nvy + nvz * nvz;
+          if (v2 > maxV2) {
+            const s = maxV / Math.sqrt(v2);
+            nvx *= s; nvy *= s; nvz *= s;
+          }
         }
         vx[i] = nvx; vy[i] = nvy; vz[i] = nvz;
-        px[i] += nvx * h; py[i] += nvy * h; pz[i] += nvz * h;
+        px[i] = cpx + nvx * h;
+        py[i] = cpy + nvy * h;
+        pz[i] = cpz + nvz * h;
       }
       fx[i] = 0; fy[i] = 0; fz[i] = 0;
     }
@@ -477,16 +517,22 @@ export class SoftBodySolver {
     this.solveCollisions(h, runColtris);
     if (runColtris && (++this.selfColToggle & 1) === 0) this.solveSelfCollisions();
 
-    // Stabilized Verlet velocity recovery + per-substep speed clamp + NaN guard
+    // Stabilized Verlet velocity recovery + per-substep speed clamp + strict Number.isFinite guard
     const inv = 1 / h;
     const maxDisp = maxV * h;
     const maxDisp2 = maxDisp * maxDisp;
     for (let i = 0; i < n; i++) {
+      if (nodeDetached[i] !== 0) continue;
       let dx = px[i] - qx[i];
       let dy = py[i] - qy[i];
       let dz = pz[i] - qz[i];
-      if (dx !== dx || dy !== dy || dz !== dz || px[i] !== px[i]) {
-        px[i] = qx[i]; py[i] = qy[i]; pz[i] = qz[i];
+      if (
+        !Number.isFinite(px[i]) || !Number.isFinite(py[i]) || !Number.isFinite(pz[i]) ||
+        !Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)
+      ) {
+        px[i] = Number.isFinite(qx[i]) ? qx[i] : (Number.isFinite(sx[i]) ? sx[i] : 0);
+        py[i] = Number.isFinite(qy[i]) ? qy[i] : (Number.isFinite(sy[i]) ? sy[i] : 0.5);
+        pz[i] = Number.isFinite(qz[i]) ? qz[i] : (Number.isFinite(sz[i]) ? sz[i] : 0);
         vx[i] = 0; vy[i] = 0; vz[i] = 0;
         this.nanResets++;
         continue;
@@ -511,13 +557,13 @@ export class SoftBodySolver {
     }
     this.applyRestitution();
 
-    // Strict floor clamp for every vehicle node so no body panel, roof, hood, trunk, bumper, door, or detached part can ever sink below ground
+    // Strict floor clamp for every attached vehicle node so no body panel, roof, hood, trunk, bumper, or door can ever sink below ground
     const world = this.world;
     if (world) {
       const gs = this.ground;
       const rad = this.radius;
       for (let i = 0; i < n; i++) {
-        if (invMass[i] === 0) continue;
+        if (invMass[i] === 0 || nodeDetached[i] !== 0) continue;
         world.groundAt(px[i], pz[i], gs);
         const minY = gs.h + rad[i];
         if (py[i] < minY) {
@@ -530,7 +576,7 @@ export class SoftBodySolver {
 
   private solveBeams(h: number): void {
     const {
-      px, py, pz, qx, qy, qz, invMass, beamA, beamB,
+      px, py, pz, qx, qy, qz, invMass, nodeDetached, beamA, beamB,
       restLength, restLength0, invRest0, minLen, maxLen,
       beamSpring, beamDeform, beamStrength,
       compliance, compDamp, flags, beamState, lambda, yieldStrain,
@@ -545,6 +591,7 @@ export class SoftBodySolver {
       const fl = flags[j];
       if (fl & BEAM_BROKEN) continue;
       const a = beamA[j], b = beamB[j];
+      if (nodeDetached[a] !== 0 || nodeDetached[b] !== 0) continue;
       const wa = cObstacle[a] ? invMass[a] * 0.15 : invMass[a];
       const wb = cObstacle[b] ? invMass[b] * 0.15 : invMass[b];
       const w = wa + wb;
@@ -587,8 +634,15 @@ export class SoftBodySolver {
         const sign = lamEl > 0 ? 1 : -1;
         const excess = (Math.abs(lamEl) - deformCap) * denomEl;
         const oldL = L;
-        // Accordion buckling in crumple zones absorbs extra compression with high plastic retention (minimal rubber-band bounce)
-        const buckleRelax = (z === Zone.Crumple && sign > 0) ? 0.88 : 0.78;
+        // Accordion buckling in crumple zones & longitudinal hood columns absorbs axial compression plastically (minimal rubbery bounce)
+        const isHoodAxialBuckle = (fl & BEAM_HOOD_LONG) !== 0 && sign > 0;
+        const buckleRelax = isHoodAxialBuckle
+          ? 0.90
+          : (z === Zone.Crumple && sign > 0)
+            ? 0.88
+            : (z === Zone.Fender && sign > 0)
+              ? 0.84
+              : 0.78;
         L -= sign * (excess + (deformCap * buckleRelax) * denomEl);
         if (L < minL) L = minL;
         else if (L > maxL) L = maxL;
@@ -643,7 +697,7 @@ export class SoftBodySolver {
     }
   }
 
-  /** O(1) Spatial Hash Grid broadphase (with linear fallback for custom test worlds). */
+  /** O(1) Spatial Hash Grid broadphase (excludes distant detached parts so chassis AABB stays tight). */
   private broadphase(): void {
     const world = this.world;
     this.activeBoxCount = 0;
@@ -652,12 +706,16 @@ export class SoftBodySolver {
     if (!world) return;
 
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    const det = this.nodeDetached;
     for (let i = 0; i < this.nodeCount; i++) {
+      if (det[i] !== 0) continue;
       const x = this.px[i], z = this.pz[i];
+      if (!Number.isFinite(x) || !Number.isFinite(z)) continue;
       if (x < minX) minX = x; if (x > maxX) maxX = x;
       if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
     }
-    const pad = 2.6;
+    if (!Number.isFinite(minX)) return;
+    const pad = 3.2;
     minX -= pad; maxX += pad; minZ -= pad; maxZ += pad;
 
     const B = world.boxes;
@@ -726,8 +784,9 @@ export class SoftBodySolver {
     }
   }
 
-  /** Records a contact and applies position-based Coulomb friction. */
+  /** Records a contact and applies position-based Coulomb friction (penetration > 0 strictly enforced). */
   private contact(i: number, nx: number, ny: number, nz: number, pen: number, mu: number, obstacle: number): void {
+    if (!(pen > 0)) return;
     const { px, py, pz, qx, qy, qz, vx, vy, vz } = this;
     const preVn = vx[i] * nx + vy[i] * ny + vz[i] * nz;
     const dvx = px[i] - qx[i], dvy = py[i] - qy[i], dvz = pz[i] - qz[i];
@@ -754,7 +813,7 @@ export class SoftBodySolver {
   private solveCollisions(h: number, runColtris: boolean): void {
     const world = this.world;
     if (!world) return;
-    const { px, py, pz, radius, invMass } = this;
+    const { px, py, pz, qx, qy, qz, radius, invMass, nodeDetached } = this;
     const gs = this.ground;
     const B = world.boxes, Cy = world.cyls;
     const rollers = this.nearRollers ? world.rollers : undefined;
@@ -764,35 +823,95 @@ export class SoftBodySolver {
     let pressCrushedNodes = 0;
 
     for (let i = 0; i < this.nodeCount; i++) {
-      if (invMass[i] === 0) continue;
+      if (invMass[i] === 0 || nodeDetached[i] !== 0) continue;
       const r = radius[i];
 
       // 1. Analytical + spatial-hashed ground (ramps, sine waves, cobbles, stairs, ditches, banked bowl)
-      //    Full penetration resolution for EVERY car node (chassis, roof, hood, trunk, bumpers, doors, fenders, engine, detached parts)
       world.groundAt(px[i], pz[i], gs);
       const dg = (py[i] - gs.h) * gs.ny - r;
       if (dg < 0) {
-        const pen = Math.min(-dg, 1.2);
+        const pen = Math.min(-dg, 1.4);
         this.contact(i, gs.nx, gs.ny, gs.nz, pen, gs.mu, 0);
         if (-dg > 0.25 && this.vy[i] > 2.0) this.vy[i] = 2.0;
       }
 
-      // 2. Oriented boxes (NCAP barriers, walls, hydraulic presses, pendulum hammers, guardrails, containers)
+      // 2. Swept + Oriented Boxes (NCAP barriers, walls, hydraulic presses, pendulum hammers, guardrails, containers)
       for (let a = 0; a < this.activeBoxCount; a++) {
         const boxIdx = this.activeBoxes[a];
         const o = boxIdx * BOX_STRIDE;
+        const bcx = B[o], bcy = B[o + 1], bcz = B[o + 2];
         const c = B[o + 6], s = B[o + 7];
-        const rx = px[i] - B[o], ry = py[i] - B[o + 1], rz = pz[i] - B[o + 2];
+        const rx = px[i] - bcx, ry = py[i] - bcy, rz = pz[i] - bcz;
         const lx = rx * c - rz * s;
         const lz = rx * s + rz * c;
         const hx = B[o + 3] + r, hy = B[o + 4] + r, hz = B[o + 5] + r;
-        if (lx > hx || lx < -hx || ry > hy || ry < -hy || lz > hz || lz < -hz) continue;
+
+        const qrx = qx[i] - bcx, qry = qy[i] - bcy, qrz = qz[i] - bcz;
+        const qlx = qrx * c - qrz * s;
+        const qlz = qrx * s + qrz * c;
+
+        let inside = lx <= hx && lx >= -hx && ry <= hy && ry >= -hy && lz <= hz && lz >= -hz;
+
+        // Swept 3D slab check: catches fast nodes tunneling completely through thin walls/guardrails in 1 substep
+        let sweptHitAxis = -1;
+        let sweptHitSign = 0;
+        if (!inside && ((qlx < -hx && lx > hx) || (qlx > hx && lx < -hx) || (qlz < -hz && lz > hz) || (qlz > hz && lz < -hz))) {
+          const dlx = lx - qlx, dry = ry - qry, dlz = lz - qlz;
+          let tMin = 0, tMax = 1;
+          let hitAx = 0, hitSg = 1;
+          let slabOk = true;
+
+          if (Math.abs(dlx) < 1e-8) {
+            if (qlx < -hx || qlx > hx) slabOk = false;
+          } else {
+            const invD = 1 / dlx;
+            let t1 = (-hx - qlx) * invD, t2 = (hx - qlx) * invD;
+            let s1 = -1;
+            if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; s1 = 1; }
+            if (t1 > tMin) { tMin = t1; hitAx = 0; hitSg = s1; }
+            if (t2 < tMax) tMax = t2;
+            if (tMin > tMax) slabOk = false;
+          }
+          if (slabOk) {
+            if (Math.abs(dlz) < 1e-8) {
+              if (qlz < -hz || qlz > hz) slabOk = false;
+            } else {
+              const invD = 1 / dlz;
+              let t1 = (-hz - qlz) * invD, t2 = (hz - qlz) * invD;
+              let s1 = -1;
+              if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; s1 = 1; }
+              if (t1 > tMin) { tMin = t1; hitAx = 2; hitSg = s1; }
+              if (t2 < tMax) tMax = t2;
+              if (tMin > tMax) slabOk = false;
+            }
+          }
+          if (slabOk) {
+            if (Math.abs(dry) < 1e-8) {
+              if (qry < -hy || qry > hy) slabOk = false;
+            } else {
+              const invD = 1 / dry;
+              let t1 = (-hy - qry) * invD, t2 = (hy - qry) * invD;
+              let s1 = -1;
+              if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; s1 = 1; }
+              if (t1 > tMin) { tMin = t1; hitAx = 1; hitSg = s1; }
+              if (t2 < tMax) tMax = t2;
+              if (tMin > tMax) slabOk = false;
+            }
+          }
+          if (slabOk && tMin <= 1 && tMax >= 0) {
+            inside = true;
+            sweptHitAxis = hitAx;
+            sweptHitSign = hitSg;
+          }
+        }
+
+        if (!inside) continue;
 
         const isPress = this.activeBoxIsPress[a] === 1;
 
         if (isPress) {
           // Clean plastic roof/cabin crush down to 0.68 m with heavy damping so nodes never pinch into the floor or jitter afterward
-          const pressBottom = B[o + 1] - B[o + 4];
+          const pressBottom = bcy - B[o + 4];
           const minPressY = gs.h + 0.68;
           const targetY = Math.max(minPressY, pressBottom - r * 0.35);
           if (py[i] > targetY) {
@@ -802,53 +921,75 @@ export class SoftBodySolver {
             this.cObstacle[i] = 1;
             pressCrushedNodes++;
           }
-          // Heavily damp lateral/vertical ringing while pinched under the hydraulic press
           this.vx[i] *= 0.72;
           this.vy[i] *= 0.65;
           this.vz[i] *= 0.72;
           continue;
         }
 
-        // Check if elevated moving obstacle (pendulum hammer) has a bottom face above ground
-        const hasBottom = B[o + 1] - B[o + 4] > gs.h + 0.25;
-        let pen = hx - lx, ax = 0, sg = 1;
-        let p2 = hx + lx; if (p2 < pen) { pen = p2; ax = 0; sg = -1; }
-        p2 = hz - lz; if (p2 < pen) { pen = p2; ax = 2; sg = 1; }
-        p2 = hz + lz; if (p2 < pen) { pen = p2; ax = 2; sg = -1; }
-        p2 = hy - ry; if (p2 < pen) { pen = p2; ax = 1; sg = 1; }
-        if (hasBottom) {
-          p2 = hy + ry;
-          if (p2 < pen) { pen = p2; ax = 1; sg = -1; }
+        const hasBottom = bcy - B[o + 4] > gs.h + 0.25;
+        let pen = 0, ax = 0, sg = 1;
+
+        if (sweptHitAxis >= 0) {
+          ax = sweptHitAxis;
+          sg = sweptHitSign;
+          pen = ax === 0 ? (sg > 0 ? hx - lx : hx + lx) : ax === 2 ? (sg > 0 ? hz - lz : hz + lz) : (sg > 0 ? hy - ry : hy + ry);
+        } else {
+          // Prefer the entry face crossed from substep-start `q` so deep high-speed hits never flip out the back face!
+          let foundEntry = false;
+          let entryPen = Infinity;
+          if (qlx >= hx - 0.02 && hx - lx < entryPen) { entryPen = hx - lx; ax = 0; sg = 1; foundEntry = true; }
+          if (qlx <= -hx + 0.02 && hx + lx < entryPen) { entryPen = hx + lx; ax = 0; sg = -1; foundEntry = true; }
+          if (qlz >= hz - 0.02 && hz - lz < entryPen) { entryPen = hz - lz; ax = 2; sg = 1; foundEntry = true; }
+          if (qlz <= -hz + 0.02 && hz + lz < entryPen) { entryPen = hz + lz; ax = 2; sg = -1; foundEntry = true; }
+          if (qry >= hy - 0.02 && hy - ry < entryPen) { entryPen = hy - ry; ax = 1; sg = 1; foundEntry = true; }
+          if (hasBottom && qry <= -hy + 0.02 && hy + ry < entryPen) { entryPen = hy + ry; ax = 1; sg = -1; foundEntry = true; }
+
+          if (foundEntry && entryPen > 0 && entryPen < 1.25) {
+            pen = entryPen;
+          } else {
+            pen = hx - lx; ax = 0; sg = 1;
+            let p2 = hx + lx; if (p2 < pen) { pen = p2; ax = 0; sg = -1; }
+            p2 = hz - lz; if (p2 < pen) { pen = p2; ax = 2; sg = 1; }
+            p2 = hz + lz; if (p2 < pen) { pen = p2; ax = 2; sg = -1; }
+            p2 = hy - ry; if (p2 < pen) { pen = p2; ax = 1; sg = 1; }
+            if (hasBottom) {
+              p2 = hy + ry;
+              if (p2 < pen) { pen = p2; ax = 1; sg = -1; }
+            }
+          }
         }
-        pen = Math.min(pen, 0.24);
+        pen = Math.min(Math.max(0, pen), 1.25);
 
         let nx = 0, ny = 0, nz = 0;
         if (ax === 0) { nx = sg * c; nz = -sg * s; }
         else if (ax === 2) { nx = sg * s; nz = sg * c; }
         else ny = sg;
 
-        // Transfer strong kinematic launch velocity from swinging pendulum hammers + zero snagging
+        // Transfer kinematic velocity from swinging pendulum hammers & moving barriers + zero snagging
         let boxFriction = B[o + 8];
         if (world.getBoxVelocity && world.getBoxVelocity(boxIdx, this.kinVel)) {
           const kvx = this.kinVel[0], kvy = this.kinVel[1], kvz = this.kinVel[2];
           const relN = (kvx - this.vx[i]) * nx + (kvy - this.vy[i]) * ny + (kvz - this.vz[i]) * nz;
           if (relN > 0) {
-            const push = Math.min(relN * 1.65, 28.0) * h;
-            px[i] += nx * push; py[i] += ny * push; pz[i] += nz * push;
-            const kick = Math.min(relN * 1.15, 22.0);
-            const dvx = nx * kick + kvx * 0.55;
-            const dvy = Math.max(0, ny * kick * 0.35 + 0.85);
-            const dvz = nz * kick + kvz * 0.55;
-            this.vx[i] += dvx;
-            this.vy[i] += dvy;
-            this.vz[i] += dvz;
-            hammerShoveX += kvx;
-            hammerShoveY += Math.max(0, kvy * 0.35 + 1.2);
-            hammerShoveZ += kvz;
-            hammerHits++;
+            const isPendulum = Math.abs(kvy) > 0.05 || Math.abs(kvx) > 6.0;
+            if (isPendulum) {
+              const push = Math.min(relN * 1.65, 28.0) * h;
+              px[i] += nx * push; py[i] += ny * push; pz[i] += nz * push;
+              const kick = Math.min(relN * 1.15, 22.0);
+              this.vx[i] += nx * kick + kvx * 0.55;
+              this.vy[i] += Math.max(0, ny * kick * 0.35 + 0.85);
+              this.vz[i] += nz * kick + kvz * 0.55;
+              hammerShoveX += kvx;
+              hammerShoveY += Math.max(0, kvy * 0.35 + 1.2);
+              hammerShoveZ += kvz;
+              hammerHits++;
+              boxFriction = 0.05;
+            } else {
+              this.vx[i] += nx * relN * 0.5;
+              this.vz[i] += nz * relN * 0.5;
+            }
           }
-          // Low tangential friction prevents body panels from snagging/hooking onto swinging hammers
-          boxFriction = 0.05;
         }
         this.contact(i, nx, ny, nz, pen, boxFriction, 1);
       }
@@ -880,19 +1021,43 @@ export class SoftBodySolver {
         }
       }
 
-      // 4. Vertical cylinders (high-strength steel poles, bollards, lamp posts, tyres)
+      // 4. Swept Vertical Cylinders (high-strength steel poles, bollards, lamp posts, tyres)
       for (let a = 0; a < this.activeCylCount; a++) {
         const o = this.activeCyls[a] * CYL_STRIDE;
         const y0 = Cy[o + 3], y1 = Cy[o + 4];
-        if (py[i] < y0 - r || py[i] > y1 + r) continue;
-        const dx = px[i] - Cy[o], dz = pz[i] - Cy[o + 1];
+        if (py[i] < y0 - r && qy[i] < y0 - r) continue;
+        if (py[i] > y1 + r && qy[i] > y1 + r) continue;
+        const cx = Cy[o], cz = Cy[o + 1];
         const R = Cy[o + 2] + r;
-        const d2 = dx * dx + dz * dz;
-        if (d2 >= R * R) continue;
-        const d = Math.sqrt(d2) || 1e-6;
-        const penR = Math.min(0.22, R - d);
+
+        // Closest point on 2D substep segment q -> p to pole center (cx, cz)
+        const sxSeg = px[i] - qx[i], szSeg = pz[i] - qz[i];
+        const segLen2 = sxSeg * sxSeg + szSeg * szSeg;
+        let nearX = px[i], nearZ = pz[i];
+        if (segLen2 > 1e-6) {
+          const tSeg = Math.max(0, Math.min(1, ((cx - qx[i]) * sxSeg + (cz - qz[i]) * szSeg) / segLen2));
+          nearX = qx[i] + sxSeg * tSeg;
+          nearZ = qz[i] + szSeg * tSeg;
+        }
+        const nDx = nearX - cx, nDz = nearZ - cz;
+        if (nDx * nDx + nDz * nDz >= R * R) continue;
+        if (py[i] < y0 - r || py[i] > y1 + r) continue;
+
+        // Orient ejection normal from approach side `q` if `p` crossed near/past pole center
+        const dx = px[i] - cx, dz = pz[i] - cz;
+        const qDx = qx[i] - cx, qDz = qz[i] - cz;
+        if (dx * qDx + dz * qDz < 0 || dx * dx + dz * dz < 1e-6) {
+          const qd = Math.sqrt(qDx * qDx + qDz * qDz) || 1;
+          const nx = qDx / qd, nz = qDz / qd;
+          const proj = dx * nx + dz * nz;
+          const penR = Math.min(1.1, R - proj);
+          this.contact(i, nx, 0, nz, penR, Cy[o + 5], 1);
+          continue;
+        }
+        const d = Math.sqrt(dx * dx + dz * dz) || 1e-6;
+        const penR = Math.min(1.1, R - d);
         const penTop = y1 + r - py[i];
-        if (penTop < penR) this.contact(i, 0, 1, 0, penTop, Cy[o + 5], 1);
+        if (penTop > 0 && penTop < penR && qy[i] >= y1) this.contact(i, 0, 1, 0, penTop, Cy[o + 5], 1);
         else this.contact(i, dx / d, 0, dz / d, penR, Cy[o + 5], 1);
       }
 
@@ -900,7 +1065,7 @@ export class SoftBodySolver {
       if (this.cObstacle[i]) {
         const dgPost = (py[i] - gs.h) * gs.ny - r;
         if (dgPost < 0) {
-          const penPost = -dgPost > 0.35 ? 0.055 : -dgPost;
+          const penPost = -dgPost > 0.35 ? 0.08 : -dgPost;
           this.contact(i, gs.nx, gs.ny, gs.nz, penPost, gs.mu, 0);
           if (this.vy[i] < 0) this.vy[i] *= 0.2;
         }
@@ -915,7 +1080,7 @@ export class SoftBodySolver {
       const sy = Math.min(2.2, hammerShoveY * invHits * shoveGain * 0.45);
       const sz = hammerShoveZ * invHits * shoveGain;
       for (let i = 0; i < this.nodeCount; i++) {
-        if (invMass[i] === 0) continue;
+        if (invMass[i] === 0 || nodeDetached[i] !== 0) continue;
         this.vx[i] += sx;
         this.vy[i] += sy;
         this.vz[i] += sz;
@@ -925,7 +1090,7 @@ export class SoftBodySolver {
     // Post-press stability damping: bleed off residual elastic spring energy across the crushed chassis so it never jitters
     if (pressCrushedNodes > 0) {
       for (let i = 0; i < this.nodeCount; i++) {
-        if (invMass[i] === 0) continue;
+        if (invMass[i] === 0 || nodeDetached[i] !== 0) continue;
         this.vx[i] *= 0.90;
         this.vy[i] *= 0.85;
         this.vz[i] *= 0.90;
@@ -939,6 +1104,7 @@ export class SoftBodySolver {
         const j = this.collideBeams[k];
         if (flags[j] & BEAM_BROKEN) continue;
         const a = beamA[j], b = beamB[j];
+        if (nodeDetached[a] !== 0 || nodeDetached[b] !== 0) continue;
         for (let q = 0; q < this.activeCylCount; q++) {
           const o = this.activeCyls[q] * CYL_STRIDE;
           const cx = Cy[o], cz = Cy[o + 1], R = Cy[o + 2] + 0.06;
@@ -976,11 +1142,12 @@ export class SoftBodySolver {
    * projection. Prevents poles and barrier edges from poking between lattice nodes.
    */
   private solveColtris(Cy: Float32Array | Float64Array): void {
-    const { px, py, pz, qx, qz, invMass, coltriA, coltriB, coltriC, coltriCount } = this;
+    const { px, py, pz, qx, qz, invMass, nodeDetached, coltriA, coltriB, coltriC, coltriCount } = this;
     const skinPad = 0.055;
 
     for (let t = 0; t < coltriCount; t++) {
       const a = coltriA[t], b = coltriB[t], c = coltriC[t];
+      if (nodeDetached[a] !== 0 || nodeDetached[b] !== 0 || nodeDetached[c] !== 0) continue;
       const wa = invMass[a], wb = invMass[b], wc = invMass[c];
       if (wa + wb + wc === 0) continue;
 
@@ -1118,7 +1285,7 @@ export class SoftBodySolver {
 
   /**
    * Zero-GC inter-part & crumple self-collision pass.
-   * Prevents hood, fenders, doors, bumpers, trunk, roof, engine bay, and detached panels
+   * Prevents hood, fenders, doors, bumpers, trunk, roof, and engine bay
    * from passing through each other during impacts, rollovers, or crusher compression.
    */
   private solveSelfCollisions(): void {
@@ -1126,12 +1293,13 @@ export class SoftBodySolver {
     if (count === 0) return;
     const {
       selfPairA, selfPairB, selfPairMinDist, selfPairMinDist2,
-      px, py, pz, invMass,
+      px, py, pz, invMass, nodeDetached,
     } = this;
 
     for (let p = 0; p < count; p++) {
       const a = selfPairA[p];
       const b = selfPairB[p];
+      if (nodeDetached[a] !== 0 || nodeDetached[b] !== 0) continue;
       const dx = px[b] - px[a];
       const dy = py[b] - py[a];
       const dz = pz[b] - pz[a];

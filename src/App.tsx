@@ -228,7 +228,10 @@ export function App(): React.ReactElement {
   const updateSettings = (next: SimulatorSettings) => {
     setSettings(next);
     saveSimulatorSettings(next);
-    engineRef.current?.applySettings(next);
+    if (engineRef.current) {
+      engineRef.current.applySettings(next);
+      setHeadlightsOn(engineRef.current.getHeadlights());
+    }
   };
 
   const analogTouchRef = useRef({ steer: 0, throttle: 0, brake: 0 });
@@ -308,6 +311,7 @@ export function App(): React.ReactElement {
         });
         if (seq === loadSeqRef.current) {
           eng.applySettings(settingsRef.current);
+          setHeadlightsOn(eng.getHeadlights());
           setStats(eng.collectStats());
           const shot = eng.captureStudioPortrait(0.88);
           if (shot) saveStudioThumb(opt.id, shot);
@@ -380,6 +384,7 @@ export function App(): React.ReactElement {
           if (cancelled || startLoadSeq !== loadSeqRef.current) return;
           if (screenRef.current !== 'menu' && screenRef.current !== 'maps') return;
           eng.applySettings(settingsRef.current);
+          setHeadlightsOn(eng.getHeadlights());
           setStats(eng.collectStats());
         }
 
@@ -498,7 +503,7 @@ export function App(): React.ReactElement {
     const el = viewportRef.current;
     if (!el) return;
     const bootSeq = ++loadSeqRef.current;
-    const engine = new EngineCore(el, (s) => setStats({ ...s }));
+    const engine = new EngineCore(el, (s) => setStats(s));
     engine.onHudFrame = (tel, fps, dt) => {
       const mph = settingsRef.current.speedUnit === 'mph';
       clusterRef.current?.update(tel, fps, mph, dt);
@@ -506,6 +511,7 @@ export function App(): React.ReactElement {
     engineRef.current = engine;
     (window as unknown as { __flexweb?: EngineCore }).__flexweb = engine;
     engine.applySettings(settings);
+    setHeadlightsOn(engine.getHeadlights());
     engine.setMenuDemoMode(true);
     setStats(engine.collectStats());
 

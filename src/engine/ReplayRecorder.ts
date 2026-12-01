@@ -20,25 +20,42 @@ export interface ReplayUIState {
 }
 
 const WHEEL_STRIDE = 8; // [s, spin, steer, detached, detX, detY, detZ, detYaw]
+const PART_STRIDE = 8;  // up to 8 detachable body parts (0=attached, 1=unlatched, 2=detached)
 const CAPTURE_HZ = 30;
 const CAPTURE_DT = 1 / CAPTURE_HZ;
+
+export interface ReplayPlaybackMeta {
+  speed: number;
+  rpm: number;
+  brake: number;
+}
 
 export class ReplayRecorder {
   readonly capacity: number;
   private nodeCount = 0;
   private nodePos = new Float32Array(0);
   private wheelData = new Float32Array(0);
+  private partData = new Uint8Array(0);
   private metaSpeed = new Float32Array(0);
   private metaRpm = new Float32Array(0);
+  private metaBrake = new Float32Array(0);
 
-  // Live state snapshot saved on enterReplay() so exitReplay() resumes seamlessly
+  // Live state snapshot saved on enter() so exit() resumes seamlessly with zero swept-collision jump
   private livePx = new Float32Array(0);
   private livePy = new Float32Array(0);
   private livePz = new Float32Array(0);
+  private liveQx = new Float32Array(0);
+  private liveQy = new Float32Array(0);
+  private liveQz = new Float32Array(0);
   private liveVx = new Float32Array(0);
   private liveVy = new Float32Array(0);
   private liveVz = new Float32Array(0);
   private liveWheels = new Float32Array(4 * WHEEL_STRIDE);
+  private liveParts = new Uint8Array(PART_STRIDE);
+  private liveBrake = 0;
+
+  // Pre-allocated scratch return struct (strictly zero per-frame allocations during replay)
+  private readonly playbackMeta: ReplayPlaybackMeta = { speed: 0, rpm: 0, brake: 0 };
 
   private writeHead = 0;
   private count = 0;
@@ -60,11 +77,16 @@ export class ReplayRecorder {
     this.nodeCount = nodeCount;
     this.nodePos = new Float32Array(this.capacity * nodeCount * 3);
     this.wheelData = new Float32Array(this.capacity * 4 * WHEEL_STRIDE);
+    this.partData = new Uint8Array(this.capacity * PART_STRIDE);
     this.metaSpeed = new Float32Array(this.capacity);
     this.metaRpm = new Float32Array(this.capacity);
+    this.metaBrake = new Float32Array(this.capacity);
     this.livePx = new Float32Array(nodeCount);
     this.livePy = new Float32Array(nodeCount);
     this.livePz = new Float32Array(nodeCount);
+    this.liveQx = new Float32Array(nodeCount);
+    this.liveQy = new Float32Array(nodeCount);
+    this.liveQz = new Float32Array(nodeCount);
     this.liveVx = new Float32Array(nodeCount);
     this.liveVy = new Float32Array(nodeCount);
     this.liveVz = new Float32Array(nodeCount);
@@ -90,6 +112,8 @@ export class ReplayRecorder {
     writeWheels: (out: Float32Array, offset: number) => void,
     speed: number,
     rpm: number,
+    brake = 0,
+    writeParts?: (out: Uint8Array, offset: number) => void,
   ): void {
     if (this.active) return;
     this.ensureCapacity(nodeCount);
@@ -103,19 +127,21 @@ export class ReplayRecorder {
     const buf = this.nodePos;
     for (let i = 0; i < nodeCount; i++) {
       const o = base + i * 3;
-      buf[o] = px[i];
-      buf[o + 1] = py[i];
-      buf[o + 2] = pz[i];
+      buf[o] = Number.isFinite(px[i]) ? px[i] : 0;
+      buf[o + 1] = Number.isFinite(py[i]) ? py[i] : 0;
+      buf[o + 2] = Number.isFinite(pz[i]) ? pz[i] : 0;
     }
     writeWheels(this.wheelData, slot * 4 * WHEEL_STRIDE);
-    this.metaSpeed[slot] = speed;
-    this.metaRpm[slot] = rpm;
+    if (writeParts) writeParts(this.partData, slot * PART_STRIDE);
+    this.metaSpeed[slot] = Number.isFinite(speed) ? speed : 0;
+    this.metaRpm[slot] = Number.isFinite(rpm) ? rpm : 850;
+    this.metaBrake[slot] = Number.isFinite(brake) ? brake : 0;
 
     this.writeHead = (slot + 1) % this.capacity;
     if (this.count < this.capacity) this.count++;
   }
 
-  /** Enters replay playback mode, saving live physics state for seamless resume. */
+  /** Enters replay playback mode, saving live physics state (including qx/qy/qz & part states) for seamless resume. */
   enter(
     px: Float32Array,
     py: Float32Array,
@@ -124,25 +150,41 @@ export class ReplayRecorder {
     vy: Float32Array,
     vz: Float32Array,
     writeWheels: (out: Float32Array, offset: number) => void,
+    qx?: Float32Array,
+    qy?: Float32Array,
+    qz?: Float32Array,
+    liveBrake = 0,
+    writeParts?: (out: Uint8Array, offset: number) => void,
   ): boolean {
     if (this.count < 2) return false;
     this.livePx.set(px.subarray(0, this.nodeCount));
     this.livePy.set(py.subarray(0, this.nodeCount));
     this.livePz.set(pz.subarray(0, this.nodeCount));
+    if (qx && qy && qz) {
+      this.liveQx.set(qx.subarray(0, this.nodeCount));
+      this.liveQy.set(qy.subarray(0, this.nodeCount));
+      this.liveQz.set(qz.subarray(0, this.nodeCount));
+    } else {
+      this.liveQx.set(this.livePx);
+      this.liveQy.set(this.livePy);
+      this.liveQz.set(this.livePz);
+    }
     this.liveVx.set(vx.subarray(0, this.nodeCount));
     this.liveVy.set(vy.subarray(0, this.nodeCount));
     this.liveVz.set(vz.subarray(0, this.nodeCount));
     writeWheels(this.liveWheels, 0);
+    this.liveBrake = liveBrake;
+    if (writeParts) writeParts(this.liveParts, 0);
 
     this.active = true;
     this.playing = true;
-    // Start 4 seconds back (or at beginning if buffer shorter) for instant crash replay!
+    // Start 5 seconds back (or at beginning if buffer shorter) for instant crash replay
     const backFrames = Math.min(this.count - 1, CAPTURE_HZ * 5);
     this.playFrame = Math.max(0, this.count - 1 - backFrames);
     return true;
   }
 
-  /** Restores live physics state and exits replay mode. */
+  /** Restores live physics state and exits replay mode without any velocity or collision discontinuity. */
   exit(
     px: Float32Array,
     py: Float32Array,
@@ -151,22 +193,33 @@ export class ReplayRecorder {
     vy: Float32Array,
     vz: Float32Array,
     applyWheels: (buf: Float32Array, offset: number) => void,
-  ): void {
-    if (!this.active) return;
+    qx?: Float32Array,
+    qy?: Float32Array,
+    qz?: Float32Array,
+    applyParts?: (buf: Uint8Array, offset: number) => void,
+  ): number {
+    if (!this.active) return 0;
     px.set(this.livePx);
     py.set(this.livePy);
     pz.set(this.livePz);
+    if (qx && qy && qz) {
+      qx.set(this.liveQx);
+      qy.set(this.liveQy);
+      qz.set(this.liveQz);
+    }
     vx.set(this.liveVx);
     vy.set(this.liveVy);
     vz.set(this.liveVz);
     applyWheels(this.liveWheels, 0);
+    if (applyParts) applyParts(this.liveParts, 0);
     this.active = false;
     this.playing = false;
+    return this.liveBrake;
   }
 
   seek(norm01: number): void {
     if (this.count < 2) return;
-    const clamped = Math.max(0, Math.min(1, norm01));
+    const clamped = Number.isFinite(norm01) ? Math.max(0, Math.min(1, norm01)) : 0;
     this.playFrame = clamped * (this.count - 1);
   }
 
@@ -177,9 +230,10 @@ export class ReplayRecorder {
     py: Float32Array,
     pz: Float32Array,
     applyWheelsLerp: (buf: Float32Array, off0: number, off1: number, t: number) => void,
-  ): { speed: number; rpm: number } {
+    applyParts?: (buf: Uint8Array, offset: number) => void,
+  ): ReplayPlaybackMeta {
     const maxIdx = Math.max(1, this.count - 1);
-    if (this.playing) {
+    if (this.playing && Number.isFinite(frameDt)) {
       this.playFrame += frameDt * CAPTURE_HZ * this.speed;
       if (this.playFrame >= maxIdx) {
         this.playFrame = 0; // smooth loop
@@ -187,9 +241,9 @@ export class ReplayRecorder {
         this.playFrame = maxIdx;
       }
     }
-    const f0 = Math.floor(this.playFrame);
+    const f0 = Math.max(0, Math.min(maxIdx, Math.floor(this.playFrame)));
     const f1 = Math.min(maxIdx, f0 + 1);
-    const t = this.playFrame - f0;
+    const t = Math.max(0, Math.min(1, this.playFrame - f0));
 
     const oldest = this.count < this.capacity ? 0 : this.writeHead;
     const slot0 = (oldest + f0) % this.capacity;
@@ -209,10 +263,13 @@ export class ReplayRecorder {
     }
 
     applyWheelsLerp(this.wheelData, slot0 * 4 * WHEEL_STRIDE, slot1 * 4 * WHEEL_STRIDE, t);
-    return {
-      speed: this.metaSpeed[slot0] * omt + this.metaSpeed[slot1] * t,
-      rpm: this.metaRpm[slot0] * omt + this.metaRpm[slot1] * t,
-    };
+    if (applyParts) applyParts(this.partData, (t < 0.5 ? slot0 : slot1) * PART_STRIDE);
+
+    const m = this.playbackMeta;
+    m.speed = this.metaSpeed[slot0] * omt + this.metaSpeed[slot1] * t;
+    m.rpm = this.metaRpm[slot0] * omt + this.metaRpm[slot1] * t;
+    m.brake = this.metaBrake[slot0] * omt + this.metaBrake[slot1] * t;
+    return m;
   }
 
   getUIState(): ReplayUIState {

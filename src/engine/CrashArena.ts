@@ -197,6 +197,7 @@ export class CrashArena implements CollisionWorld {
   private readonly dynamicBoxIndices = new Set<number>();
   private readonly pressBoxSet = new Set<number>();
   private readonly pendulumByBox = new Map<number, PendulumHammer>();
+  private readonly dynBarrierByBox = new Map<number, DynamicBarrier>();
   private readonly hangarWallIndices = new Set<number>();
   private readonly containerBoxIndices: { idx: number; color: number }[] = [];
   private readonly lampPostIndices = new Set<number>();
@@ -638,6 +639,10 @@ export class CrashArena implements CollisionWorld {
     for (let i = 0; i < this.cylList.length; i++) this.cyls.set(this.cylList[i], i * CYL_STRIDE);
     this.cylCount = this.cylList.length;
 
+    for (let i = 0; i < this.dynBarriers.length; i++) {
+      this.dynBarrierByBox.set(this.dynBarriers[i].boxIndex, this.dynBarriers[i]);
+    }
+
     // Build O(1) CSR Spatial Hash Grids for boxes, cylinders, and bumps
     const staticBounds: SpatialBoundsItem[] = [];
     const staticIds: number[] = [];
@@ -704,6 +709,13 @@ export class CrashArena implements CollisionWorld {
       outVel[2] = 0;
       return true;
     }
+    const bar = this.dynBarrierByBox.get(boxIdx);
+    if (bar && Math.abs(bar.vx) + Math.abs(bar.vz) > 0.04) {
+      outVel[0] = bar.vx;
+      outVel[1] = 0;
+      outVel[2] = bar.vz;
+      return true;
+    }
     return false;
   }
 
@@ -733,11 +745,38 @@ export class CrashArena implements CollisionWorld {
   // ================================================================ Dynamic obstacles & Radar
 
   resetDynamic(): void {
+    // Reset hydraulic press to top-dead-center (2.92 m) so respawning at Station #8 never traps the vehicle
+    this.simTime = (Math.PI * 0.5) / 0.9;
+    for (let p = 0; p < this.pressBoxIds.length; p++) {
+      const bIdx = this.pressBoxIds[p];
+      const wave = 0.5 + 0.5 * Math.sin(this.simTime * 0.9 + p * 1.3);
+      this.boxes[bIdx * BOX_STRIDE + 1] = 1.27 + wave * 1.65;
+    }
+    for (let i = 0; i < this.pendulums.length; i++) {
+      const P = this.pendulums[i];
+      const arg = this.simTime * P.freq + P.phase;
+      const theta = Math.sin(arg) * P.ampRad;
+      const dThetaDt = Math.cos(arg) * P.freq * P.ampRad;
+      P.theta = theta;
+      const s = Math.sin(theta), c = Math.cos(theta);
+      const hx = P.pivotX + P.armLen * s;
+      const hy = P.pivotY - P.armLen * c;
+      P.vx = P.armLen * c * dThetaDt;
+      P.vy = P.armLen * s * dThetaDt;
+      const o = P.boxIndex * BOX_STRIDE;
+      this.boxes[o] = hx;
+      this.boxes[o + 1] = hy;
+      this.boxes[o + 9] = hx - this.boxes[o + 3];
+      this.boxes[o + 10] = hx + this.boxes[o + 3];
+    }
+    this.syncMachineryVisuals();
+
     for (let i = 0; i < this.dynBarriers.length; i++) {
       const b = this.dynBarriers[i];
       b.x = b.x0; b.z = b.z0; b.yaw = b.yaw0;
       b.vx = 0; b.vz = 0; b.omega = 0;
       b.tilt = 0; b.vTilt = 0;
+      b.sleepState = false;
       this.syncBarrierBox(b);
     }
     for (let i = 0; i < this.dynCones.length; i++) {
@@ -745,23 +784,31 @@ export class CrashArena implements CollisionWorld {
       c.x = c.x0; c.y = 0; c.z = c.z0;
       c.vx = 0; c.vy = 0; c.vz = 0;
       c.tiltX = 0; c.tiltZ = 0; c.vTiltX = 0; c.vTiltZ = 0;
+      c.sleepState = false;
     }
     for (let i = 0; i < this.dynBarrels.length; i++) {
       const b = this.dynBarrels[i];
       b.x = b.x0; b.y = 0; b.z = b.z0;
       b.vx = 0; b.vy = 0; b.vz = 0;
       b.tiltX = 0; b.tiltZ = 0; b.vTiltX = 0; b.vTiltZ = 0;
+      b.sleepState = false;
     }
     for (let i = 0; i < this.dynBlocks.length; i++) {
       const b = this.dynBlocks[i];
       b.x = b.x0; b.y = 0; b.z = b.z0;
       b.vx = 0; b.vy = 0; b.vz = 0;
       b.tiltX = 0; b.tiltZ = 0; b.vTiltX = 0; b.vTiltZ = 0;
+      b.sleepState = false;
     }
     this.syncDynamicVisuals(true, true, true, true);
   }
 
   private syncBarrierBox(b: DynamicBarrier): void {
+    if (!Number.isFinite(b.x) || !Number.isFinite(b.z) || !Number.isFinite(b.yaw) || !Number.isFinite(b.tilt)) {
+      b.x = b.x0; b.z = b.z0; b.yaw = b.yaw0;
+      b.vx = 0; b.vz = 0; b.omega = 0;
+      b.tilt = 0; b.vTilt = 0;
+    }
     const o = b.boxIndex * BOX_STRIDE;
     const c = Math.cos(b.yaw), s = Math.sin(b.yaw);
     const ex = Math.abs(c) * b.hx + Math.abs(s) * b.hz;
@@ -802,12 +849,13 @@ export class CrashArena implements CollisionWorld {
 
   /** Steps dynamic machinery & props with distant-zone sleeping. Strictly zero heap allocations. */
   updateDynamic(dt: number, solver: SoftBodySolver): void {
+    if (!Number.isFinite(dt) || dt <= 0) return;
     this.simTime += dt;
     const px = solver.px, py = solver.py, pz = solver.pz;
     const vx = solver.vx, vz = solver.vz;
     const nCount = solver.nodeCount;
-    const carX = nCount > 0 ? px[0] : 0;
-    const carZ = nCount > 0 ? pz[0] : 0;
+    const carX = nCount > 0 && Number.isFinite(px[0]) ? px[0] : 0;
+    const carZ = nCount > 0 && Number.isFinite(pz[0]) ? pz[0] : 0;
 
     // 1. Zone 2 Heavy Machinery (Double Press + 4 Pendulum Hammers + 3 Crusher Rollers)
     //    Active when vehicle is within 240 m of Zone 2 (or on initial frame).
