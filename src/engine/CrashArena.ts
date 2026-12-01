@@ -123,7 +123,7 @@ const CANYON_X0 = -45;
 const CANYON_X1 = 45;
 const CANYON_Z0 = -606;
 const CANYON_Z1 = -542;
-const CANYON_FLOOR_Y = -6.5;
+const CANYON_FLOOR_Y = 0;
 
 export class CrashArena implements CollisionWorld {
   readonly boxes: Float32Array;
@@ -159,13 +159,13 @@ export class CrashArena implements CollisionWorld {
     { num: 2, id: 'offset', label: '2. 40% Offset Deformable Barrier', markerX: -18, markerZ: 260, spawnX: -16.71, spawnZ: 140, teleportX: -16.71, teleportZ: 185, yaw: 0, defaultSpeedKmh: 95, category: 'crash' },
     { num: 3, id: 'small-overlap', label: '3. 25% Small Overlap Barrier', markerX: -32, markerZ: 260, spawnX: -30.83, spawnZ: 140, teleportX: -30.83, teleportZ: 185, yaw: 0, defaultSpeedKmh: 95, category: 'crash' },
     { num: 4, id: 'pole', label: '4. High-Strength Steel Pole', markerX: 16, markerZ: 260, spawnX: 16, spawnZ: 150, teleportX: 16, teleportZ: 195, yaw: 0, defaultSpeedKmh: 85, category: 'crash' },
-    { num: 5, id: 'side', label: '5. Side Pole & Urban Bollards', markerX: 46, markerZ: 260, spawnX: 46, spawnZ: 261.75, teleportX: 30, teleportZ: 205, yaw: Math.PI / 2, defaultSpeedKmh: 46, lateral: true, category: 'crash' },
-    { num: 6, id: 'angled', label: '6. 30° Angled Steel Wall', markerX: 64, markerZ: 260, spawnX: 64, spawnZ: 155, teleportX: 64, teleportZ: 195, yaw: 0, defaultSpeedKmh: 90, category: 'crash' },
+    { num: 5, id: 'bollard', label: '5. Concrete Urban Bollards', markerX: 30, markerZ: 260, spawnX: 30, spawnZ: 155, teleportX: 30, teleportZ: 200, yaw: 0, defaultSpeedKmh: 75, category: 'crash' },
+    { num: 6, id: 'side', label: '6. Side-Impact Pole Sled', markerX: 46, markerZ: 260, spawnX: 46, spawnZ: 261.75, teleportX: 46, teleportZ: 220, yaw: Math.PI / 2, defaultSpeedKmh: 46, lateral: true, category: 'crash' },
+    { num: 7, id: 'angled', label: '7. 30° Angled Steel Wall', markerX: 64, markerZ: 260, spawnX: 64, spawnZ: 155, teleportX: 64, teleportZ: 195, yaw: 0, defaultSpeedKmh: 90, category: 'crash' },
 
-    // Zone 2: Hydraulic Press, Pendulum Hammers & Crusher Rollers (Northeast)
-    { num: 7, id: 'double-press', label: '7. Heavy Double Hydraulic Press', markerX: 195, markerZ: 158, spawnX: 195, spawnZ: 112, teleportX: 195, teleportZ: 150, yaw: 0, defaultSpeedKmh: 55, category: 'crash' },
-    { num: 8, id: 'pendulums', label: '8. Synchronized Pendulum Hammers', markerX: 245, markerZ: 154, spawnX: 245, spawnZ: 92, teleportX: 245, teleportZ: 105, yaw: 0, defaultSpeedKmh: 65, category: 'crash' },
-    { num: 9, id: 'rollers', label: '9. Progressive Crusher Rollers', markerX: 295, markerZ: 150, spawnX: 295, spawnZ: 112, teleportX: 295, teleportZ: 126, yaw: 0, defaultSpeedKmh: 42, category: 'crash' },
+    // Zone 2: Hydraulic Press & Pendulum Hammers (Northeast)
+    { num: 8, id: 'double-press', label: '8. Heavy Double Hydraulic Press', markerX: 195, markerZ: 158, spawnX: 195, spawnZ: 112, teleportX: 195, teleportZ: 150, yaw: 0, defaultSpeedKmh: 55, category: 'crash' },
+    { num: 9, id: 'pendulums', label: '9. Synchronized Pendulum Hammers', markerX: 245, markerZ: 154, spawnX: 245, spawnZ: 92, teleportX: 245, teleportZ: 105, yaw: 0, defaultSpeedKmh: 65, category: 'crash' },
 
     // Zone 3: Endurance & Suspension Circuit (West)
     { num: 10, id: 'sine-whoops', label: '10. Sinusoidal Waves & Chatter Bars', markerX: -180, markerZ: -60, spawnX: -180, spawnZ: -235, teleportX: -180, teleportZ: -225, yaw: 0, defaultSpeedKmh: 55, category: 'suspension' },
@@ -339,8 +339,8 @@ export class CrashArena implements CollisionWorld {
         pivotZ: pz,
         armLen: 6.25,
         phase: i * Math.PI * 0.75, // alternating synchronized gauntlet
-        freq: 1.45,
-        ampRad: 0.62,
+        freq: 1.72,
+        ampRad: 0.72,
         vx: 0,
         vy: 0,
         theta: 0,
@@ -425,12 +425,9 @@ export class CrashArena implements CollisionWorld {
     // 2. Bullseye Target Jump Ramp (x = +68, launching onto concentric Bullseye at z = -430)
     this.ramps.push({ x: 68, z: -330, yaw: Math.PI, len: 13.5, w: 6.0, h: 4.6 });
 
-    // 3. Giant Mega-Ramp + Sunken Canyon Jump (x = 0, z = -495 -> -655)
+    // 3. Giant Mega-Ramp + Canyon Jump Basin (x = 0, z = -495 -> -655)
     this.ramps.push({ x: 0, z: -512, yaw: Math.PI, len: 30.0, w: 12.0, h: 9.4 });   // Mega launch ramp (lip at z = -542)
     this.ramps.push({ x: 0, z: -648, yaw: 0, len: 42.0, w: 15.0, h: 8.8 });         // Wide sloped landing ramp (lip at z = -606)
-    // Canyon vertical rock walls at z = -542 and z = -606 so falling short hits canyon wall cleanly
-    this.addBox(0, -3.25, CANYON_Z1 + 0.6, 45, 3.25, 0.6, 0, 0.8);
-    this.addBox(0, -3.25, CANYON_Z0 - 0.6, 45, 3.25, 0.6, 0, 0.8);
 
     // Cushion tyre wall south of landing zone
     for (let i = 0; i < 14; i++) this.addCyl(-13 + i * 2.0, -700, 0.42, 0, 1.1, 0.9);
@@ -789,7 +786,7 @@ export class CrashArena implements CollisionWorld {
       for (let p = 0; p < this.pressBoxIds.length; p++) {
         const bIdx = this.pressBoxIds[p];
         const wave = 0.5 + 0.5 * Math.sin(this.simTime * 0.9 + p * 1.3);
-        const pressCy = 1.07 + wave * 1.75; // bottom descends down to 0.52 m to crush roof & cabin flat!
+        const pressCy = 1.27 + wave * 1.65; // bottom descends cleanly to 0.72 m to crush roof & cabin without floorpan glitching
         this.boxes[bIdx * BOX_STRIDE + 1] = pressCy;
       }
 
@@ -1448,7 +1445,7 @@ export class CrashArena implements CollisionWorld {
     for (let x = -320; x < 340; x += 16) pushStrip(yellowStripGeos, x, -220, 7.0, 0.18);
     // Spur avenue from East Boulevard up to Zone 2 Machinery (x = 245, z = -205 -> +190)
     for (const dx of [-5.2, 5.2]) pushStrip(whiteStripGeos, 245 + dx, -10, 0.20, 390);
-    for (const lx of [195, 295]) {
+    for (const lx of [195]) {
       for (const dx of [-2.8, 2.8]) pushStrip(yellowStripGeos, lx + dx, 145, 0.18, 75);
     }
 
@@ -1543,7 +1540,6 @@ export class CrashArena implements CollisionWorld {
     addAtlasRoadSign(-24, 263, 6, Math.PI);
     addAtlasRoadSign(195, 170, 7, Math.PI);
     addAtlasRoadSign(245, 182, 8, Math.PI);
-    addAtlasRoadSign(295, 168, 9, Math.PI);
     addAtlasRoadSign(-180, -226, 10, Math.PI);
     addAtlasRoadSign(-255, 282, 11, Math.PI);
     addAtlasRoadSign(-24, -324, 12, 0);
@@ -1616,18 +1612,11 @@ export class CrashArena implements CollisionWorld {
       }
     }
 
-    // ---- Sunken Canyon Cutout Visual Pit & Ramps & Giant Staircase ----
-    // Mask asphalt over the canyon opening with dark canyon rock pit walls & floor
-    pushBoxGeo(steelGeos, 0, CANYON_FLOOR_Y - 0.1, (CANYON_Z0 + CANYON_Z1) * 0.5, CANYON_X1 - CANYON_X0, 0.25, CANYON_Z1 - CANYON_Z0);
-    // Visual cutout cover just above y = 0? Wait: asphalt is at y = 0!
-    // To make the sunken canyon visually recessed without splitting the 2000m asphalt quad, we raise the Mega-Ramp approach deck & landing deck, OR place a crisp dark water/chasm visual at y = 0.02 with rocky gorge embankments!
+    // ---- Canyon Jump Impact Basin (clean visible y = 0 asphalt with yellow hazard lip markers, zero glowing metallic plane!) ----
     pushStrip(yellowStripGeos, 0, CANYON_Z1 + 0.5, 13.0, 0.6);
     pushStrip(yellowStripGeos, 0, CANYON_Z0 - 0.5, 15.5, 0.6);
-    const chasmPlane = new PlaneGeometry(CANYON_X1 - CANYON_X0, CANYON_Z1 - CANYON_Z0);
-    chasmPlane.rotateX(-Math.PI / 2);
-    chasmPlane.translate(0, 0.014, (CANYON_Z0 + CANYON_Z1) * 0.5);
-    steelGeos.push(prepForMerge(chasmPlane));
-    chasmPlane.dispose();
+    pushStrip(yellowStripGeos, -7.8, (CANYON_Z0 + CANYON_Z1) * 0.5, 0.35, CANYON_Z1 - CANYON_Z0);
+    pushStrip(yellowStripGeos, 7.8, (CANYON_Z0 + CANYON_Z1) * 0.5, 0.35, CANYON_Z1 - CANYON_Z0);
 
     // Merge all Ramps into concreteGeos
     for (const r of this.ramps) {
@@ -1762,7 +1751,7 @@ export class CrashArena implements CollisionWorld {
       [0, -180, 0], [0, -80, 0], [0, 20, 0], [0, 120, 0], [0, 200, 0],
       [0, -300, Math.PI], [0, -390, Math.PI], [0, -475, Math.PI],
       [-180, -225, 0], [-230, -225, 0], [-280, -212, 0], [-330, -225, 0],
-      [195, 125, 0], [245, 105, 0], [295, 125, 0],
+      [195, 125, 0], [245, 105, 0],
       [200, -220, Math.PI / 2], [290, -220, Math.PI / 2],
     ];
     const arrowInst = new InstancedMesh(arrowGeometry(), whiteMarkMat, arrowCoords.length);

@@ -713,42 +713,47 @@ export class MeshDeformer {
 
     // Targeted local computeVertexNormals strictly on triangles touching deformed vertices (throttled to every 2nd frame on Low Settings)
     const allowNormalsThisFrame = !this.lowQualityNormals || ((this.normalFrameCounter++ & 1) === 0);
-    const recomputeLocalNormals = allowNormalsThisFrame && maxD2 > 0.00032 && B.triU.length > 0;
+    const recomputeLocalNormals = allowNormalsThisFrame && maxD2 > 0.00032 && maxFrameDeltaSq > 2e-5 && B.triU.length > 0;
     const uNrm = B.uniqueNrm;
     if (recomputeLocalNormals) {
+      let minCreaseU = uCount, maxCreaseU = -1;
       for (let u = 0; u < uCount; u++) {
         if (crease[u] > 0) {
+          if (u < minCreaseU) minCreaseU = u;
+          if (u > maxCreaseU) maxCreaseU = u;
           const u3 = u * 3;
           uNrm[u3] = 0; uNrm[u3 + 1] = 0; uNrm[u3 + 2] = 0;
         }
       }
-      const triU = B.triU;
-      const tLen = triU.length;
-      for (let t = 0; t < tLen; t += 3) {
-        const a = triU[t], b = triU[t + 1], c = triU[t + 2];
-        if (crease[a] === 0 && crease[b] === 0 && crease[c] === 0) continue;
-        const a3 = a * 3, b3 = b * 3, c3 = c * 3;
-        const ax = uniqueRest[a3] + disp[a3], ay = uniqueRest[a3 + 1] + disp[a3 + 1], az = uniqueRest[a3 + 2] + disp[a3 + 2];
-        const e1x = (uniqueRest[b3] + disp[b3]) - ax;
-        const e1y = (uniqueRest[b3 + 1] + disp[b3 + 1]) - ay;
-        const e1z = (uniqueRest[b3 + 2] + disp[b3 + 2]) - az;
-        const e2x = (uniqueRest[c3] + disp[c3]) - ax;
-        const e2y = (uniqueRest[c3 + 1] + disp[c3 + 1]) - ay;
-        const e2z = (uniqueRest[c3 + 2] + disp[c3 + 2]) - az;
-        const fnx = e1y * e2z - e1z * e2y;
-        const fny = e1z * e2x - e1x * e2z;
-        const fnz = e1x * e2y - e1y * e2x;
-        if (crease[a] > 0) { uNrm[a3] += fnx; uNrm[a3 + 1] += fny; uNrm[a3 + 2] += fnz; }
-        if (crease[b] > 0) { uNrm[b3] += fnx; uNrm[b3 + 1] += fny; uNrm[b3 + 2] += fnz; }
-        if (crease[c] > 0) { uNrm[c3] += fnx; uNrm[c3 + 1] += fny; uNrm[c3 + 2] += fnz; }
-      }
-      for (let u = 0; u < uCount; u++) {
-        if (crease[u] > 0) {
-          const u3 = u * 3;
-          const l = Math.sqrt(uNrm[u3] * uNrm[u3] + uNrm[u3 + 1] * uNrm[u3 + 1] + uNrm[u3 + 2] * uNrm[u3 + 2]);
-          if (l > 1e-8) {
-            const il = 1 / l;
-            uNrm[u3] *= il; uNrm[u3 + 1] *= il; uNrm[u3 + 2] *= il;
+      if (maxCreaseU >= minCreaseU) {
+        const triU = B.triU;
+        const tLen = triU.length;
+        for (let t = 0; t < tLen; t += 3) {
+          const a = triU[t], b = triU[t + 1], c = triU[t + 2];
+          if (crease[a] === 0 && crease[b] === 0 && crease[c] === 0) continue;
+          const a3 = a * 3, b3 = b * 3, c3 = c * 3;
+          const ax = uniqueRest[a3] + disp[a3], ay = uniqueRest[a3 + 1] + disp[a3 + 1], az = uniqueRest[a3 + 2] + disp[a3 + 2];
+          const e1x = (uniqueRest[b3] + disp[b3]) - ax;
+          const e1y = (uniqueRest[b3 + 1] + disp[b3 + 1]) - ay;
+          const e1z = (uniqueRest[b3 + 2] + disp[b3 + 2]) - az;
+          const e2x = (uniqueRest[c3] + disp[c3]) - ax;
+          const e2y = (uniqueRest[c3 + 1] + disp[c3 + 1]) - ay;
+          const e2z = (uniqueRest[c3 + 2] + disp[c3 + 2]) - az;
+          const fnx = e1y * e2z - e1z * e2y;
+          const fny = e1z * e2x - e1x * e2z;
+          const fnz = e1x * e2y - e1y * e2x;
+          if (crease[a] > 0) { uNrm[a3] += fnx; uNrm[a3 + 1] += fny; uNrm[a3 + 2] += fnz; }
+          if (crease[b] > 0) { uNrm[b3] += fnx; uNrm[b3 + 1] += fny; uNrm[b3 + 2] += fnz; }
+          if (crease[c] > 0) { uNrm[c3] += fnx; uNrm[c3 + 1] += fny; uNrm[c3 + 2] += fnz; }
+        }
+        for (let u = minCreaseU; u <= maxCreaseU; u++) {
+          if (crease[u] > 0) {
+            const u3 = u * 3;
+            const l = Math.sqrt(uNrm[u3] * uNrm[u3] + uNrm[u3 + 1] * uNrm[u3 + 1] + uNrm[u3 + 2] * uNrm[u3 + 2]);
+            if (l > 1e-8) {
+              const il = 1 / l;
+              uNrm[u3] *= il; uNrm[u3 + 1] *= il; uNrm[u3 + 2] *= il;
+            }
           }
         }
       }
@@ -762,11 +767,15 @@ export class MeshDeformer {
     const nOff = B.normalOffsets;
     const vCount = B.vertCount;
     let touchedVerts = 0;
+    let minV = vCount;
+    let maxV = -1;
 
     for (let v = 0; v < vCount; v++) {
       const u = map[v];
       if (!uniqueDirty[u]) continue;
       touchedVerts++;
+      if (v < minV) minV = v;
+      if (v > maxV) maxV = v;
       const u3 = u * 3, v3 = v * 3;
       out[v3] = uniqueRest[u3] + disp[u3];
       out[v3 + 1] = uniqueRest[u3 + 1] + disp[u3 + 1];
@@ -797,8 +806,14 @@ export class MeshDeformer {
       nrmOut[v3 + 2] = nz;
     }
 
-    if (touchedVerts > 0) {
+    if (touchedVerts > 0 && maxV >= minV) {
+      const startOff = minV * 3;
+      const countFloats = (maxV - minV + 1) * 3;
+      posAttr.clearUpdateRanges();
+      posAttr.addUpdateRange(startOff, countFloats);
       posAttr.needsUpdate = true;
+      nrmAttr.clearUpdateRanges();
+      nrmAttr.addUpdateRange(startOff, countFloats);
       nrmAttr.needsUpdate = true;
     }
     return touchedVerts;

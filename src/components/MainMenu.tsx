@@ -145,7 +145,7 @@ export function MainMenu({
                   <h3>Crash Test Arena</h3>
                   <p>
                     2 km × 2 km Proving Ground: 500 m NCAP radar runway, double hydraulic press, pendulum hammers,
-                    crusher rollers, suspension &amp; 25° banked circuit, mega-ramp canyon, and industrial roundabout.
+                    suspension &amp; 25° banked circuit, mega-ramp canyon, and industrial roundabout.
                   </p>
                   <div className="bng-map-meta">
                     <span>Vehicle: <strong>{activeCarName}</strong></span>

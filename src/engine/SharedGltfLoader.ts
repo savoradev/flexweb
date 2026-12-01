@@ -9,8 +9,12 @@ let sharedLoader: GLTFLoader | null = null;
 function getSharedDracoLoader(): DRACOLoader {
   if (!sharedDraco) {
     sharedDraco = new DRACOLoader();
-    // Fast local WASM/JS Draco decoder served from public/draco/ (zero external CDN latency)
-    sharedDraco.setDecoderPath('/draco/');
+    // Must be an absolute origin URL because DRACOLoader fetches WASM from inside a blob: Web Worker
+    const dracoBase =
+      typeof window !== 'undefined' && window.location && window.location.origin && window.location.origin !== 'null'
+        ? `${window.location.origin}/draco/`
+        : '/draco/';
+    sharedDraco.setDecoderPath(dracoBase);
   }
   return sharedDraco;
 }

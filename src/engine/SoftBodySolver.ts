@@ -67,7 +67,7 @@ export interface ZoneParams {
  *  4. Outer Sheet-Metal (Fenders, Doors, Hood) + Hinges & Latches.
  */
 export const DEFAULT_ZONES: ZoneParams[] = [
-  /* 0: Cabin          */ { spring: 4.9e6, damp: 9800, plasticThreshold: 0.015, hardening: 0.42, breakStrain: 0 },
+  /* 0: Cabin          */ { spring: 4.5e6, damp: 9600, plasticThreshold: 0.009, hardening: 0.20, breakStrain: 0 },
   /* 1: Longeron       */ { spring: 3.5e6, damp: 8600, plasticThreshold: 0.015, hardening: 0.24, breakStrain: 0 },
   /* 2: Crumple        */ { spring: 1.75e6, damp: 7800, plasticThreshold: 0.0075, hardening: 0.09, breakStrain: 0 },
   /* 3: Fender         */ { spring: 4.8e5, damp: 2800, plasticThreshold: 0.0048, hardening: 0.07, breakStrain: 0 },
@@ -235,6 +235,7 @@ export class SoftBodySolver {
   private readonly selfPairMinDist: Float32Array;
   private readonly selfPairMinDist2: Float32Array;
   private selfPairCount = 0;
+  private selfColToggle = 0;
 
   constructor(
     nodes: SolverBuildNode[],
@@ -466,7 +467,7 @@ export class SoftBodySolver {
       this.solveBeams(h);
     }
     this.solveCollisions(h, runColtris);
-    if (runColtris) this.solveSelfCollisions();
+    if (runColtris && (++this.selfColToggle & 1) === 0) this.solveSelfCollisions();
 
     // Stabilized Verlet velocity recovery + per-substep speed clamp + NaN guard
     const inv = 1 / h;
@@ -745,6 +746,9 @@ export class SoftBodySolver {
     const rollers = this.nearRollers ? world.rollers : undefined;
     const rollerCount = rollers ? (world.rollerCount ?? 0) : 0;
 
+    let hammerShoveX = 0, hammerShoveY = 0, hammerShoveZ = 0, hammerHits = 0;
+    let pressCrushedNodes = 0;
+
     for (let i = 0; i < this.nodeCount; i++) {
       if (invMass[i] === 0) continue;
       const r = radius[i];
@@ -772,15 +776,22 @@ export class SoftBodySolver {
 
         const isPress = this.activeBoxIsPress[a] === 1;
 
-        if (isPress && ry < hy * 0.65) {
-          const minPressY = gs.h + 0.42;
-          if (py[i] > minPressY) {
-            const pBottom = Math.min(0.045, hy + ry, py[i] - minPressY);
-            this.contact(i, 0, -1, 0, pBottom, 0.94, 1);
+        if (isPress) {
+          // Clean plastic roof/cabin crush down to 0.68 m with heavy damping so nodes never pinch into the floor or jitter afterward
+          const pressBottom = B[o + 1] - B[o + 4];
+          const minPressY = gs.h + 0.68;
+          const targetY = Math.max(minPressY, pressBottom - r * 0.35);
+          if (py[i] > targetY) {
+            const excess = Math.min(0.06, py[i] - targetY);
+            py[i] -= excess * 0.55;
+            if (this.vy[i] > -0.15) this.vy[i] = -0.15;
+            this.cObstacle[i] = 1;
+            pressCrushedNodes++;
           }
-          this.vx[i] *= 0.86;
-          this.vz[i] *= 0.86;
-          if (this.vy[i] > 0) this.vy[i] = 0;
+          // Heavily damp lateral/vertical ringing while pinched under the hydraulic press
+          this.vx[i] *= 0.72;
+          this.vy[i] *= 0.65;
+          this.vz[i] *= 0.72;
           continue;
         }
 
@@ -802,21 +813,28 @@ export class SoftBodySolver {
         else if (ax === 2) { nx = sg * s; nz = sg * c; }
         else ny = sg;
 
-        // Transfer kinematic velocity from swinging pendulum hammers with strong sideways push & low snag friction
+        // Transfer strong kinematic launch velocity from swinging pendulum hammers + zero snagging
         let boxFriction = B[o + 8];
         if (world.getBoxVelocity && world.getBoxVelocity(boxIdx, this.kinVel)) {
           const kvx = this.kinVel[0], kvy = this.kinVel[1], kvz = this.kinVel[2];
           const relN = (kvx - this.vx[i]) * nx + (kvy - this.vy[i]) * ny + (kvz - this.vz[i]) * nz;
           if (relN > 0) {
-            const push = Math.min(relN * 1.4, 24.0) * h;
+            const push = Math.min(relN * 1.65, 28.0) * h;
             px[i] += nx * push; py[i] += ny * push; pz[i] += nz * push;
-            const kick = Math.min(relN * 0.62, 12.0);
-            this.vx[i] += nx * kick + kvx * 0.25;
-            this.vy[i] += Math.max(0, ny * kick * 0.4 + 0.35);
-            this.vz[i] += nz * kick + kvz * 0.25;
+            const kick = Math.min(relN * 1.15, 22.0);
+            const dvx = nx * kick + kvx * 0.55;
+            const dvy = Math.max(0, ny * kick * 0.35 + 0.85);
+            const dvz = nz * kick + kvz * 0.55;
+            this.vx[i] += dvx;
+            this.vy[i] += dvy;
+            this.vz[i] += dvz;
+            hammerShoveX += kvx;
+            hammerShoveY += Math.max(0, kvy * 0.35 + 1.2);
+            hammerShoveZ += kvz;
+            hammerHits++;
           }
           // Low tangential friction prevents body panels from snagging/hooking onto swinging hammers
-          boxFriction = 0.08;
+          boxFriction = 0.05;
         }
         this.contact(i, nx, ny, nz, pen, boxFriction, 1);
       }
@@ -872,6 +890,31 @@ export class SoftBodySolver {
           this.contact(i, gs.nx, gs.ny, gs.nz, penPost, gs.mu, 0);
           if (this.vy[i] < 0) this.vy[i] *= 0.2;
         }
+      }
+    }
+
+    // Whole-chassis lateral launch transfer when struck by a swinging pendulum hammer (zero GC)
+    if (hammerHits > 0) {
+      const invHits = 1 / hammerHits;
+      const shoveGain = Math.min(0.42, hammerHits * 0.028);
+      const sx = hammerShoveX * invHits * shoveGain;
+      const sy = Math.min(2.2, hammerShoveY * invHits * shoveGain * 0.45);
+      const sz = hammerShoveZ * invHits * shoveGain;
+      for (let i = 0; i < this.nodeCount; i++) {
+        if (invMass[i] === 0) continue;
+        this.vx[i] += sx;
+        this.vy[i] += sy;
+        this.vz[i] += sz;
+      }
+    }
+
+    // Post-press stability damping: bleed off residual elastic spring energy across the crushed chassis so it never jitters
+    if (pressCrushedNodes > 0) {
+      for (let i = 0; i < this.nodeCount; i++) {
+        if (invMass[i] === 0) continue;
+        this.vx[i] *= 0.90;
+        this.vy[i] *= 0.85;
+        this.vz[i] *= 0.90;
       }
     }
 

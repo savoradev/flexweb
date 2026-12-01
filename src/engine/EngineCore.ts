@@ -945,6 +945,7 @@ export class EngineCore {
     this.vehicle.steeringSensitivity = s.steeringSensitivity;
     this.vehicle.absEnabled = s.absEnabled;
     this.vehicle.tcsEnabled = s.tcsEnabled;
+    this.vehicle.escEnabled = s.escEnabled;
     this.vehicle.transmissionMode = s.transmissionMode;
 
     // 2. Sounds volumes & mute
@@ -1262,16 +1263,17 @@ export class EngineCore {
 
     if (!this.renderer.shadowMap.enabled) return;
 
-    // Track vehicle X, Y, Z so shadow never clips on ramps/jumps, and only re-render shadowMap when car moves or deforms
+    // Track vehicle X, Y, Z so shadow never clips on ramps/jumps; avoid wasting shadow passes on 4mm idle micro-vibrations
     const moved =
       Number.isNaN(this.lastShadowX) ||
-      Math.abs(ox - this.lastShadowX) > 0.004 ||
-      Math.abs(oy - this.lastShadowY) > 0.004 ||
-      Math.abs(oz - this.lastShadowZ) > 0.004 ||
-      Math.abs(yaw - this.lastShadowYaw) > 0.003 ||
-      this.vehicle.solver.lastImpact > 0.2;
+      Math.abs(ox - this.lastShadowX) > 0.035 ||
+      Math.abs(oy - this.lastShadowY) > 0.035 ||
+      Math.abs(oz - this.lastShadowZ) > 0.035 ||
+      Math.abs(yaw - this.lastShadowYaw) > 0.015 ||
+      this.vehicle.solver.lastImpact > 0.25;
 
-    if (moved || (this.shadowFrameCounter++ % 12) === 0) {
+    const frameAllow = !this.constrained || ((this.shadowFrameCounter++ & 1) === 0);
+    if (moved && (frameAllow || Number.isNaN(this.lastShadowX))) {
       this.dirLight.position.set(ox + 18, oy + 28, oz + 16);
       this.dirLight.target.position.set(ox, oy, oz);
       this.dirLight.target.updateMatrixWorld();
@@ -1371,14 +1373,82 @@ export class EngineCore {
     this.lastResetMs = performance.now() - t0;
   }
 
-  /** Repairs the vehicle completely in-place at its current world position & heading (no teleport to spawn). */
+  /** Repairs the vehicle in-place, automatically shifting to the nearest obstacle-free spot if touching a wall/pole/press. */
   repairInPlace(): void {
     const t0 = performance.now();
     const F = this.vehicle.getFrame();
-    const x = F[0];
-    const z = F[2];
+    const baseX = F[0];
+    const baseZ = F[2];
     const yaw = Math.atan2(F[9], F[11]);
-    this.vehicle.spawn(x, z, yaw, 0, false);
+    const fwdX = Math.sin(yaw);
+    const fwdZ = Math.cos(yaw);
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+
+    const isClear = (cx: number, cz: number): boolean => {
+      const clearR = 2.75;
+      const B = this.arena.boxes;
+      const boxCount = this.arena.boxCount;
+      for (let i = 0; i < boxCount; i++) {
+        const o = i * 13;
+        const bx = B[o], by = B[o + 1], bz = B[o + 2];
+        const hx = B[o + 3], hy = B[o + 4], hz = B[o + 5];
+        // Ignore high overhead beams/bridges that are well above the car roof
+        if (by - hy > 2.8) continue;
+        // Ignore flat floor slabs / ramps below 0.28 m
+        if (by + hy < 0.28) continue;
+        const dx = cx - bx, dz = cz - bz;
+        // Quick radial reject
+        const maxR = hx + hz + clearR;
+        if (dx * dx + dz * dz > maxR * maxR) continue;
+        const c = B[o + 6], s = B[o + 7];
+        const lx = dx * c - dz * s;
+        const lz = dx * s + dz * c;
+        if (Math.abs(lx) < hx + clearR && Math.abs(lz) < hz + clearR) return false;
+      }
+      const Cy = this.arena.cyls;
+      const cylCount = this.arena.cylCount;
+      for (let i = 0; i < cylCount; i++) {
+        const o = i * 6;
+        const dx = cx - Cy[o], dz = cz - Cy[o + 1];
+        const minR = Cy[o + 2] + clearR;
+        if (dx * dx + dz * dz < minR * minR) return false;
+      }
+      return true;
+    };
+
+    let safeX = baseX;
+    let safeZ = baseZ;
+    if (!isClear(safeX, safeZ)) {
+      let found = false;
+      // First try backing straight away from the obstacle (most common crash case)
+      const backDists = [3.5, 5.5, 8.0, 11.0];
+      for (let i = 0; i < backDists.length; i++) {
+        const tx = baseX - fwdX * backDists[i];
+        const tz = baseZ - fwdZ * backDists[i];
+        if (isClear(tx, tz)) {
+          safeX = tx; safeZ = tz; found = true; break;
+        }
+      }
+      // Next try a clean radial ring around the car (left, right, forward, diagonals)
+      if (!found) {
+        const rings = [4.0, 6.5, 9.5, 13.0];
+        for (let ri = 0; ri < rings.length && !found; ri++) {
+          const dist = rings[ri];
+          for (let a = 0; a < 8; a++) {
+            const ang = (a * Math.PI) / 4;
+            const ca = Math.cos(ang), sa = Math.sin(ang);
+            const tx = baseX + (rightX * ca + fwdX * sa) * dist;
+            const tz = baseZ + (rightZ * ca + fwdZ * sa) * dist;
+            if (isClear(tx, tz)) {
+              safeX = tx; safeZ = tz; found = true; break;
+            }
+          }
+        }
+      }
+    }
+
+    this.vehicle.spawn(safeX, safeZ, yaw, 0, false);
     this.vehicle.headlightsOn = this.headlightsOn;
     this.lastShadowX = Number.NaN;
     this.renderDirty = true;
@@ -1504,6 +1574,7 @@ export class EngineCore {
         this.vehicle.steeringSensitivity = this.currentSettings.steeringSensitivity;
         this.vehicle.absEnabled = this.currentSettings.absEnabled;
         this.vehicle.tcsEnabled = this.currentSettings.tcsEnabled;
+        this.vehicle.escEnabled = this.currentSettings.escEnabled;
         this.vehicle.transmissionMode = this.currentSettings.transmissionMode;
       }
       this.sound.setProfileFromCarName(this.vehicle.name);
@@ -1713,17 +1784,15 @@ export class EngineCore {
     const maxTexDim = isMobileOrTablet ? 1024 : 2048;
 
     // Decode & resize oversized textures asynchronously in parallel with IndexedDB cache lookup
-    onProgress?.('Decoding & optimizing textures…', 52);
+    onProgress?.('Downloading assets…', 52);
     await yieldFrame();
-    console.time('[FlexWeb Load] GPU texture decode/resize');
     const [cached] = await Promise.all([
       cachePromise,
       downscaleLargeTexturesAsync(sceneRoot, maxTexDim, isMobileOrTablet),
     ]);
-    console.timeEnd('[FlexWeb Load] GPU texture decode/resize');
     if (gen !== this.loadGeneration) return;
 
-    onProgress?.('Fitting soft-body chassis & wheels…', 68);
+    onProgress?.('Downloading assets…', 68);
     await yieldFrame();
     console.time('[FlexWeb Load] mesh merge');
     const savedPaint = this.paintByCar[carId];
@@ -1822,6 +1891,7 @@ export class EngineCore {
       this.vehicle.steeringSensitivity = this.currentSettings.steeringSensitivity;
       this.vehicle.absEnabled = this.currentSettings.absEnabled;
       this.vehicle.tcsEnabled = this.currentSettings.tcsEnabled;
+      this.vehicle.escEnabled = this.currentSettings.escEnabled;
       this.vehicle.transmissionMode = this.currentSettings.transmissionMode;
     }
     this.sound.setProfileFromCarName(this.vehicle.name);
@@ -1982,6 +2052,7 @@ export class EngineCore {
       this.vehicle.steeringSensitivity = this.currentSettings.steeringSensitivity;
       this.vehicle.absEnabled = this.currentSettings.absEnabled;
       this.vehicle.tcsEnabled = this.currentSettings.tcsEnabled;
+      this.vehicle.escEnabled = this.currentSettings.escEnabled;
     }
     this.sound.setProfileFromCarName(this.vehicle.name);
     if (this.bodyOpacity < 0.99) this.vehicle.setBodyOpacity(this.bodyOpacity);

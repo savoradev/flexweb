@@ -119,7 +119,7 @@ export class BoundedVehicleTemplateCache<T extends { dispose(): void }> {
   readonly maxEntries: number;
 
   constructor(maxEntries?: number) {
-    this.maxEntries = maxEntries ?? (isConstrainedDevice() ? 2 : 3);
+    this.maxEntries = maxEntries ?? (isConstrainedDevice() ? 1 : 2);
   }
 
   get(key: string): T | undefined {

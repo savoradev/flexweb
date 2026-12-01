@@ -14,6 +14,7 @@ const MAX_DROPS = 96;
 const MAX_PUDDLES = 250;
 const MAX_SMOKE = 96;
 const MAX_SPARKS = 64;
+const MAX_SKIDMARKS = 360;
 
 // Realistic muted physical automotive fluid colors (no artificial neon glow)
 const COLOR_COOLANT = new Color(0x285c4f); // muted translucent dark teal-sage antifreeze
@@ -25,6 +26,8 @@ const COLOR_VAPOR = new Color(0xc8d2dc);   // subtle fuel vapor shimmer
 const COLOR_IMPACT_DUST = new Color(0x9ea3ab); // natural collision dust burst
 const COLOR_SPARK_HOT = new Color(0xfff1a8);
 const COLOR_SPARK_ORANGE = new Color(0xff8418);
+const COLOR_TIRE_SMOKE = new Color(0xd8dde4);  // warm pale rubber drift smoke
+const COLOR_WET_SPRAY = new Color(0xbfd0de);   // translucent wet tire mist/spray
 
 interface PuddleTexturePack {
   map: CanvasTexture;
@@ -34,6 +37,49 @@ interface PuddleTexturePack {
 
 let cachedPuddlePack: PuddleTexturePack | null = null;
 let cachedSmokeTex: CanvasTexture | null = null;
+let cachedSkidTex: CanvasTexture | null = null;
+
+/** Generates a lightweight 64×128 treaded rubber skidmark texture with soft feathered edges (cached singleton). */
+function getSkidmarkTexture(): CanvasTexture | null {
+  if (cachedSkidTex) return cachedSkidTex;
+  if (typeof document === 'undefined') return null;
+  const w = 64, h = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+  for (let y = 0; y < h; y++) {
+    const v = y / (h - 1);
+    // Soft longitudinal fade at segment ends so consecutive quads blend seamlessly without hard seams
+    const endFade = Math.min(1, v * 5.0) * Math.min(1, (1 - v) * 5.0);
+    for (let x = 0; x < w; x++) {
+      const u = x / (w - 1);
+      // Soft shoulder edges + 4 subtle longitudinal tire tread grooves
+      const sideFade = Math.min(1, u * 6.5) * Math.min(1, (1 - u) * 6.5);
+      const shoulderBoost = (u > 0.08 && u < 0.24) || (u > 0.76 && u < 0.92) ? 1.18 : 0.92;
+      const groove =
+        (Math.abs(u - 0.28) < 0.035 || Math.abs(u - 0.50) < 0.032 || Math.abs(u - 0.72) < 0.035)
+          ? 0.32
+          : 1.0;
+      // Fine rubber grain variation along travel length
+      const grain = 0.86 + 0.14 * Math.sin(y * 0.7 + x * 1.9) * Math.cos(y * 0.31 - x * 0.8);
+      const alpha = Math.max(0, Math.min(1, sideFade * endFade * shoulderBoost * groove * grain));
+      const idx = (y * w + x) * 4;
+      d[idx] = 18;
+      d[idx + 1] = 20;
+      d[idx + 2] = 24;
+      d[idx + 3] = Math.round(alpha * 220);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  cachedSkidTex = new CanvasTexture(canvas);
+  cachedSkidTex.needsUpdate = true;
+  return cachedSkidTex;
+}
 
 /**
  * Generates high-resolution (256×256) procedural liquid puddle textures:
@@ -228,9 +274,12 @@ export class FluidLeakSystem {
   private readonly dropMesh: InstancedMesh;
   private readonly puddleMesh: InstancedMesh;
   private readonly sparkMesh: InstancedMesh;
+  private readonly skidMesh: InstancedMesh;
   private readonly smokePoints: Points;
   private readonly smokeGeo: BufferGeometry;
   private readonly smokeMat: ShaderMaterial;
+  private skidCursor = 0;
+  private skidDirty = false;
 
   private readonly dripTimer = new Float32Array(3);
   private readonly streamActive = new Uint8Array(MAX_STREAMS);
@@ -470,7 +519,26 @@ export class FluidLeakSystem {
     if (this.sparkMesh.instanceColor) this.sparkMesh.instanceColor.needsUpdate = true;
     this.sparkMesh.visible = false;
 
-    this.group.add(this.streamMesh, this.dropMesh, this.puddleMesh, this.smokePoints, this.sparkMesh);
+    // 6. Pre-allocated treaded tire skidmark decal ring buffer (1 draw call, zero per-frame allocations)
+    const skGeo = new PlaneGeometry(1.0, 1.0);
+    skGeo.rotateX(-Math.PI / 2);
+    const skidTex = getSkidmarkTexture();
+    const skMat = new MeshBasicMaterial({
+      color: skidTex ? 0xffffff : 0x15171b,
+      map: skidTex ?? undefined,
+      transparent: true,
+      opacity: skidTex ? 0.68 : 0.42,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    this.skidMesh = new InstancedMesh(skGeo, skMat, MAX_SKIDMARKS);
+    this.skidMesh.frustumCulled = false;
+    this.skidMesh.instanceMatrix.setUsage(35048);
+    this.skidMesh.visible = false;
+
+    this.group.add(this.streamMesh, this.dropMesh, this.puddleMesh, this.smokePoints, this.sparkMesh, this.skidMesh);
     this.reset();
   }
 
@@ -904,6 +972,61 @@ export class FluidLeakSystem {
       this.sparkMesh.instanceMatrix.needsUpdate = true;
       this.sparkMesh.visible = aliveSparks > 0;
     }
+
+    if (this.skidDirty) {
+      this.skidMesh.instanceMatrix.needsUpdate = true;
+      this.skidDirty = false;
+    }
+  }
+
+  /**
+   * Emits lightweight zero-GC tire drift smoke / wet spray + subtle skidmark decals
+   * only when a grounded wheel exceeds the slip threshold.
+   */
+  emitTireSlipFX(
+    wx: number,
+    wy: number,
+    wz: number,
+    dirX: number,
+    dirZ: number,
+    segLen: number,
+    intensity: number,
+    wetness: number,
+    emitSmoke: boolean,
+    allowSkidmark = true,
+  ): void {
+    const k = Math.max(0.15, Math.min(1.0, intensity));
+
+    // 1. Treaded rubber skidmark quad stamped into ring buffer (suppressed when assists are active or in deep rain)
+    if (allowSkidmark && wetness < 0.72 && segLen > 0.08) {
+      const idx = this.skidCursor;
+      this.skidCursor = (this.skidCursor + 1) % MAX_SKIDMARKS;
+      const yaw = Math.atan2(dirX, dirZ);
+      this.pos.set(wx, wy + 0.015, wz);
+      this.quat.setFromAxisAngle(this.upAxis, yaw);
+      const width = (0.24 + k * 0.07) * (1 - wetness * 0.35);
+      const len = Math.min(1.75, segLen * 1.32);
+      this.scl.set(width, 1, len);
+      this.mat4.compose(this.pos, this.quat, this.scl);
+      this.skidMesh.setMatrixAt(idx, this.mat4);
+      this.skidMesh.visible = true;
+      this.skidDirty = true;
+    }
+
+    // 2. Tire smoke (dry) or water spray mist (wet) using pre-allocated wispy particle pool
+    if (emitSmoke) {
+      const isWet = wetness > 0.35;
+      this.emitWispyParticle(
+        wx,
+        wy + 0.09,
+        wz,
+        isWet ? COLOR_WET_SPRAY : COLOR_TIRE_SMOKE,
+        (isWet ? 0.19 : 0.28) * k,
+        (isWet ? 0.36 : 0.44) + k * 0.28,
+        (isWet ? 0.42 : 0.62) + k * 0.35,
+        (isWet ? 0.62 : 0.95) + k * 0.45,
+      );
+    }
   }
 
   /**
@@ -965,6 +1088,8 @@ export class FluidLeakSystem {
     this.puddleCursor = 0;
     this.sparkCursor = 0;
     this.activeSparkCount = 0;
+    this.skidCursor = 0;
+    this.skidDirty = false;
     this.smokeCursor = 0;
     this.smokeTimer = 0;
     this.vaporTimer = 0;
@@ -980,14 +1105,17 @@ export class FluidLeakSystem {
     for (let i = 0; i < MAX_DROPS; i++) this.dropMesh.setMatrixAt(i, this.mat4);
     for (let i = 0; i < MAX_PUDDLES; i++) this.puddleMesh.setMatrixAt(i, this.mat4);
     for (let i = 0; i < MAX_SPARKS; i++) this.sparkMesh.setMatrixAt(i, this.mat4);
+    for (let i = 0; i < MAX_SKIDMARKS; i++) this.skidMesh.setMatrixAt(i, this.mat4);
     this.streamMesh.instanceMatrix.needsUpdate = true;
     this.dropMesh.instanceMatrix.needsUpdate = true;
     this.puddleMesh.instanceMatrix.needsUpdate = true;
     this.sparkMesh.instanceMatrix.needsUpdate = true;
+    this.skidMesh.instanceMatrix.needsUpdate = true;
     this.streamMesh.visible = false;
     this.dropMesh.visible = false;
     this.puddleMesh.visible = false;
     this.sparkMesh.visible = false;
+    this.skidMesh.visible = false;
 
     (this.smokeGeo.getAttribute('aAlpha') as BufferAttribute).needsUpdate = true;
     (this.smokeGeo.getAttribute('aSize') as BufferAttribute).needsUpdate = true;
@@ -1003,6 +1131,8 @@ export class FluidLeakSystem {
     (this.puddleMesh.material as MeshPhysicalMaterial).dispose();
     this.sparkMesh.geometry.dispose();
     (this.sparkMesh.material as MeshBasicMaterial).dispose();
+    this.skidMesh.geometry.dispose();
+    (this.skidMesh.material as MeshBasicMaterial).dispose();
     this.smokeGeo.dispose();
     this.smokeMat.dispose();
   }

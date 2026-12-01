@@ -12,6 +12,7 @@ export interface SimulatorSettings {
   steeringSensitivity: number; // 0.5 .. 1.5
   absEnabled: boolean;
   tcsEnabled: boolean;
+  escEnabled: boolean;
   transmissionMode: TransmissionModeSetting;
   touchSteering: TouchSteeringMode;
   analogPedals: boolean;
@@ -37,6 +38,7 @@ export const DEFAULT_SETTINGS: SimulatorSettings = {
   steeringSensitivity: 1.0,
   absEnabled: true,
   tcsEnabled: true,
+  escEnabled: true,
   transmissionMode: 'auto',
   touchSteering: 'arrows',
   analogPedals: true,

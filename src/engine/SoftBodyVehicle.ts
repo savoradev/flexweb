@@ -169,6 +169,9 @@ interface WheelState {
   radius: number;
   s: number; sPrev: number; contact: boolean; load: number;
   spin: number; omega: number; steer: number; slip: number;
+  slipRatio: number; combinedSlip: number; camberDyn: number;
+  contactX: number; contactY: number; contactZ: number;
+  prevSkidX: number; prevSkidZ: number; hasPrevSkid: boolean;
   bentCamber: number; bentToe: number; detached: boolean;
   tyreFlat: number; tyreLeaking: number;
   detX: number; detY: number; detZ: number;
@@ -201,22 +204,24 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   autopilotYaw = 0;
   autopilotOriginX = 0;
   autopilotOriginZ = 0;
-  /** Dynamic road wetness (0 = dry, 1 = heavy rain) subtly reducing peak tire friction. */
+  /** Dynamic road wetness (0 = dry, 1 = heavy rain) reducing peak tire friction from ~1.06 down to ~0.72. */
   wetness = 0;
 
-  // Tuned independent spring-damper suspension & RWD drivetrain parameters
+  // Tuned independent multi-link spring-damper suspension & RWD drivetrain parameters
   springK = 48000;
-  damperBump = 5400;
-  damperRebound = 7600;
+  damperBump = 5200;
+  damperRebound = 8200;
   restLen = 0.29;
   suspTop = 0.20;
-  sMin = 0.045;
+  sMin = 0.048;
   sMax = 0.38;
   antiRoll = 22000;
+  frontAntiRoll = 26000;
+  rearAntiRoll = 19500;
   enginePower = 310000;
   maxDriveForce = 8800;
   maxBrakeForce = 11500;
-  tireMu = 1.12;
+  tireMu = 1.06;
 
   private readonly src: VehicleVisualSource;
   private readonly wheels: WheelState[] = [];
@@ -316,9 +321,32 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   steeringSensitivity = 1.0;
   absEnabled = true;
   tcsEnabled = true;
+  escEnabled = true;
+  tcsActive = false;
+  escActive = false;
   transmissionMode: TransmissionMode = 'auto';
   /** Current gear in semi/manual mode: -1 = R, 0 = N, 1..7 = forward gears. */
   manualGear = 1;
+
+  // Zero-GC dynamic weight transfer, yaw-rate & per-wheel substep scratch buffers
+  private prevBvx = 0;
+  private prevBvy = 0;
+  private prevBvz = 0;
+  private longAccelFilt = 0;
+  private latAccelFilt = 0;
+  private yawRate = 0;
+  private tireSmokeTimer = 0;
+  private readonly wFs = new Float32Array(4);
+  private readonly wComp = new Float32Array(4);
+  private readonly wArbLoad = new Float32Array(4);
+  private readonly wAvx = new Float32Array(4);
+  private readonly wAvy = new Float32Array(4);
+  private readonly wAvz = new Float32Array(4);
+  private readonly wGnx = new Float32Array(4);
+  private readonly wGny = new Float32Array(4);
+  private readonly wGnz = new Float32Array(4);
+  private readonly wGmu = new Float32Array(4);
+  private readonly wEffR = new Float32Array(4);
 
   /** Shift up one gear: Semi = R -> N -> D; Manual = R -> N -> 1..7. */
   shiftUp(): void {
@@ -1071,6 +1099,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         radius: wp.wRadius,
         s: this.suspTop, sPrev: this.suspTop, contact: false, load: 0,
         spin: 0, omega: 0, steer: 0, slip: 0,
+        slipRatio: 0, combinedSlip: 0, camberDyn: 0,
+        contactX: 0, contactY: 0, contactZ: 0,
+        prevSkidX: 0, prevSkidZ: 0, hasPrevSkid: false,
         bentCamber: 0, bentToe: 0, detached: false,
         tyreFlat: 0, tyreLeaking: 0,
         detX: 0, detY: 0, detZ: 0, detVx: 0, detVy: 0, detVz: 0, detYaw: 0,
@@ -1309,11 +1340,21 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const initOmega = lateral ? 0 : speed / Math.max(0.25, this.profile.wheelRadius);
     for (const w of this.wheels) {
       w.s = this.suspTop; w.sPrev = this.suspTop; w.spin = 0; w.omega = initOmega; w.steer = 0; w.contact = false;
+      w.slip = 0; w.slipRatio = 0; w.combinedSlip = 0; w.camberDyn = 0; w.hasPrevSkid = false;
       w.bentCamber = 0; w.bentToe = 0; w.detached = false;
       w.tyreFlat = 0; w.tyreLeaking = 0;
       w.knuckle.rotation.set(0, 0, 0);
       w.knuckle.scale.set(1, 1, 1);
     }
+    this.prevBvx = vx;
+    this.prevBvy = 0;
+    this.prevBvz = vz;
+    this.longAccelFilt = 0;
+    this.latAccelFilt = 0;
+    this.yawRate = 0;
+    this.tcsActive = false;
+    this.escActive = false;
+    this.tireSmokeTimer = 0;
     for (const p of this.parts) p.state = 'attached';
     resetDetachedPartPool(this.detachedPool);
     this.doorAngle.fill(0);
@@ -1329,6 +1370,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.gFiltered = 0;
     this.peakG = 0;
     this.maxBroken = 0;
+    this.telemetry.brokenBeams = 0;
     this.autopilotSpeed = 0;
     this.autopilotYaw = yaw;
     this.autopilotOriginX = x;
@@ -1384,13 +1426,34 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const F = this.frame;
     const Xx = F[3], Xy = F[4], Xz = F[5], Yx = F[6], Yy = F[7], Yz = F[8], Zx = F[9], Zy = F[10], Zz = F[11];
 
-    // body velocity
+    // body velocity & dynamic chassis G-force / yaw-rate sensing (zero GC)
     let bvx = 0, bvy = 0, bvz = 0;
     for (let k = 0; k < 4; k++) { const r = this.refNodes[k]; bvx += vx[r]; bvy += vy[r]; bvz += vz[r]; }
     bvx *= 0.25; bvy *= 0.25; bvz *= 0.25;
     const vForward = bvx * Zx + bvy * Zy + bvz * Zz;
+    const vBodyLat = bvx * Xx + bvy * Xy + bvz * Xz;
     const vAbs = Math.sqrt(bvx * bvx + bvy * bvy + bvz * bvz);
     this.speed = this.lateralSledActive ? vAbs : vForward;
+
+    // Chassis longitudinal & lateral acceleration (clamped to ±2.4g so crash spikes don't distort weight transfer)
+    const invH = h > 1e-5 ? 1 / h : 0;
+    const dvx = (bvx - this.prevBvx) * invH;
+    const dvy = (bvy - this.prevBvy) * invH;
+    const dvz = (bvz - this.prevBvz) * invH;
+    this.prevBvx = bvx; this.prevBvy = bvy; this.prevBvz = bvz;
+    const rawLongA = Math.max(-24, Math.min(24, dvx * Zx + dvy * Zy + dvz * Zz));
+    const rawLatA = Math.max(-24, Math.min(24, dvx * Xx + dvy * Xy + dvz * Xz));
+    const accelAlpha = Math.min(1, h * 18);
+    this.longAccelFilt += (rawLongA - this.longAccelFilt) * accelAlpha;
+    this.latAccelFilt += (rawLatA - this.latAccelFilt) * accelAlpha;
+
+    // Instantaneous chassis yaw rate (rad/s, + = turning left / CCW) from front vs rear floor refNodes
+    const r0 = this.refNodes[0], r1 = this.refNodes[1], r2 = this.refNodes[2], r3 = this.refNodes[3];
+    const vFrontLat = 0.5 * ((vx[r0] + vx[r1]) * Xx + (vy[r0] + vy[r1]) * Xy + (vz[r0] + vz[r1]) * Xz);
+    const vRearLat = 0.5 * ((vx[r2] + vx[r3]) * Xx + (vy[r2] + vy[r3]) * Xy + (vz[r2] + vz[r3]) * Xz);
+    const refWb = Math.max(0.8, 0.5 * (this.restLocal[r0 * 3 + 2] + this.restLocal[r1 * 3 + 2]) - 0.5 * (this.restLocal[r2 * 3 + 2] + this.restLocal[r3 * 3 + 2]));
+    const rawYawRate = (vFrontLat - vRearLat) / refWb;
+    this.yawRate += (rawYawRate - this.yawRate) * Math.min(1, h * 26);
 
     // ---- driver / autopilot
     const inp = this.input;
@@ -1446,11 +1509,33 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
     const autoHold = !this.lateralSledActive && Math.abs(drive) < 0.02 && Math.abs(vForward) < 0.85 && this.autopilotSpeed === 0;
 
+    // ---- Precision Speed-Sensitive Steering + Self-Aligning Torque (Pneumatic Trail / Auto Counter-Steer)
     const vSteer = Math.abs(vForward);
-    // Responsive low-speed steering lock (44.7 deg) tapering smoothly at highway speed + rack damage support
     const rackEfficiency = Math.max(0.28, 1 - this.steeringDmg * 0.72);
-    const maxSteer = (0.78 / (1 + Math.pow(vSteer / 16.5, 1.35))) * rackEfficiency;
-    const rawTarget = autopilotSteerTarget !== null ? autopilotSteerTarget : (-inp.steer * maxSteer + this.steeringBias);
+    // Preserve full 46 deg (0.80 rad) drift lock up to ~65 km/h, tapering cleanly above 120 km/h for highway poise
+    const highSpeedTaper = vSteer <= 18.0
+      ? 1.0 - (vSteer / 18.0) * 0.08
+      : 0.92 / (1 + Math.pow((vSteer - 18.0) / 17.5, 1.45));
+    const maxSteer = Math.max(0.21, 0.80 * highSpeedTaper) * rackEfficiency;
+
+    // Body slip angle beta (+ when velocity is to the left of nose, - when sliding left with rear out right)
+    const bodyBeta = vForward > 3.2 ? Math.atan2(vBodyLat, Math.max(vForward, 2.5)) : 0;
+    let satAssist = 0;
+    if (autopilotSteerTarget === null && !this.steeringLocked && !this.lateralSledActive && vForward > 3.5 && Math.abs(bodyBeta) > 0.055) {
+      // Pneumatic trail self-aligning torque naturally guides front wheels toward the slide velocity vector
+      const satSpeedGain = Math.min(1.0, (vForward - 3.5) / 11.0);
+      const driverMag = Math.abs(inp.steer);
+      // Strongest when coasting/releasing or counter-steering; yields cleanly if driver steers hard into the slide
+      const driverSteerSign = -Math.sign(inp.steer);
+      const isCountering = driverMag < 0.08 || driverSteerSign === Math.sign(bodyBeta);
+      const satWeight = isCountering ? (driverMag < 0.08 ? 0.58 : 0.28) : 0.06;
+      satAssist = Math.max(-maxSteer * 0.85, Math.min(maxSteer * 0.85, bodyBeta * satSpeedGain * satWeight));
+    }
+
+    const driverTarget = autopilotSteerTarget !== null
+      ? autopilotSteerTarget
+      : (-inp.steer * maxSteer + satAssist + this.steeringBias);
+    const rawTarget = Math.max(-maxSteer, Math.min(maxSteer, driverTarget));
     if (this.steeringLocked) {
       // Steering rack jammed solid — player input can barely flex the bent column (±0.035 rad)
       const jammedTarget = this.steeringLockAngle - inp.steer * 0.035;
@@ -1459,19 +1544,20 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const isCentering = Math.abs(inp.steer) < 0.05 || Math.sign(rawTarget - this.steeringBias) !== Math.sign(this.steerAngle - this.steeringBias);
       const sens = Math.max(0.45, Math.min(1.6, this.steeringSensitivity)) * rackEfficiency;
       const steerRate = (isCentering
-        ? (6.4 + Math.min(4.0, vSteer * 0.24)) * rackEfficiency
-        : (5.2 + (1 - Math.min(1, vSteer / 20)) * 3.4) * sens) * h;
+        ? (6.8 + Math.min(4.4, vSteer * 0.25)) * rackEfficiency
+        : (5.4 + (1 - Math.min(1, vSteer / 22)) * 3.6) * sens) * h;
       this.steerAngle += Math.max(-steerRate, Math.min(steerRate, rawTarget - this.steerAngle));
     }
 
     // True Ackermann geometry: inner front wheel turns tighter than outer wheel around the turn center
+    const wheelbase = Math.max(2.0, this.profile.frontAxleZ - this.profile.rearAxleZ);
+    const trackHalf = this.profile.trackHalf;
+    const trackWidth = Math.max(1.2, trackHalf * 2);
     let steerFL = 0, steerFR = 0;
     if (Math.abs(this.steerAngle) > 1e-4) {
-      const wb = Math.max(2.0, this.profile.frontAxleZ - this.profile.rearAxleZ);
-      const halfT = this.profile.trackHalf;
-      const turnR = wb / Math.tan(Math.abs(this.steerAngle));
-      const inner = Math.atan(wb / Math.max(0.70, turnR - halfT));
-      const outer = Math.atan(wb / (turnR + halfT));
+      const turnR = wheelbase / Math.tan(Math.abs(this.steerAngle));
+      const inner = Math.atan(wheelbase / Math.max(0.68, turnR - trackHalf));
+      const outer = Math.atan(wheelbase / (turnR + trackHalf));
       if (this.steerAngle > 0) {
         steerFL = inner;
         steerFR = outer;
@@ -1482,7 +1568,6 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
 
     // ---- 7-speed transmission, realistic redline rev-limiter fuel cut & engine damage power loss
-    // Reverse uses exact 1st-gear ratio & full 1st-gear torque
     const gRatio = this.gear === -1 ? GEAR_RATIOS[0] : GEAR_RATIOS[Math.max(0, Math.min(6, this.autoGear - 1))];
     const isSupercar = this.profile.width > 1.98 && this.profile.height < 1.25;
     const isMuscle = this.totalMass > 1750;
@@ -1502,7 +1587,6 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const rpmNorm = Math.max(0, Math.min(1, (this.engineRpm - 850) / Math.max(1000, effectiveRedline - 850)));
     const torqueCurve = 0.68 + 0.36 * Math.sin(rpmNorm * Math.PI * 0.92);
     const clutchFactor = this.shiftTimer > 0 ? 0.08 : this.shiftKickTimer > 0 ? 1.18 : 1.0;
-    // Engine damage genuinely degrades acceleration, causes misfiring above 35%, and stalls completely at >= 82%
     let enginePowerFactor = 1.0;
     if (this.engineStalled) {
       enginePowerFactor = 0;
@@ -1519,7 +1603,6 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       ((this.enginePower * enginePowerFactor) / Math.max(4.5, Math.abs(vForward))) * torqueCurve * Math.min(1.25, 0.62 + gRatio * 0.22),
     );
     let driveForce = drive * rawDrive * clutchFactor * revLimitFactor;
-    // Over-rev engine braking if wheel speed exceeds current gear's redline (e.g. aggressive downshift)
     if (coupledRpmNow > effectiveRedline + 60 && !this.lateralSledActive) {
       driveForce -= Math.sign(vForward || this.gear) * Math.min(3600, (coupledRpmNow - effectiveRedline) * 4.5);
     }
@@ -1527,13 +1610,27 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       driveForce -= gRatio * (180 + vForward * 14);
     }
     const massShare = this.totalMass / 4;
+    const nomWheelLoad = massShare * 9.81;
     const gs = this.ground;
 
-    // ---- independent spring-damper suspension + balanced Pacejka tyres + detached wheel physics
-    let sFL = 0, sFR = 0, sRL = 0, sRR = 0;
-    let totalLongForce = 0;
-    let totalLatForce = 0;
+    // ---- PASS 1: Independent Multi-Link Spring-Damper Suspension, Progressive Bump-Stop & Ground Contact
+    const wFs = this.wFs;
+    const wComp = this.wComp;
+    const wArbLoad = this.wArbLoad;
+    const wAvx = this.wAvx;
+    const wAvy = this.wAvy;
+    const wAvz = this.wAvz;
+    const wGnx = this.wGnx;
+    const wGny = this.wGny;
+    const wGnz = this.wGnz;
+    const wGmu = this.wGmu;
+    const wEffR = this.wEffR;
+    wFs.fill(0);
+    wComp.fill(0);
+    wArbLoad.fill(0);
+
     let groundedCount = 0;
+    const suspTravel = Math.max(0.08, this.restLen - this.sMin);
     for (let w = 0; w < 4; w++) {
       const W = this.wheels[w];
       if (W.detached) {
@@ -1549,11 +1646,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           const minY = gs.h + W.radius * 0.92;
           if (W.detY < minY) {
             W.detY = minY;
-            if (W.detVy < -0.8) {
-              W.detVy = -W.detVy * 0.36;
-            } else {
-              W.detVy = 0;
-            }
+            W.detVy = W.detVy < -0.8 ? -W.detVy * 0.36 : 0;
             W.detVx *= 1 - 0.65 * h;
             W.detVz *= 1 - 0.65 * h;
             const fwdV = W.detVx * Math.sin(W.detYaw) + W.detVz * Math.cos(W.detYaw);
@@ -1562,6 +1655,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
         W.contact = false;
         W.load = 0;
+        W.slip = 0;
+        W.slipRatio = 0;
+        W.combinedSlip = 0;
         continue;
       }
 
@@ -1572,7 +1668,6 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         ax += px[i] * q; ay += py[i] * q; az += pz[i] * q;
         avx += vx[i] * q; avy += vy[i] * q; avz += vz[i] * q;
       }
-      // hard point = anchor + R * (hardLocal - anchorRest)
       const ox = W.hardLocal[0] - W.anchorRest[0], oy = W.hardLocal[1] - W.anchorRest[1], oz = W.hardLocal[2] - W.anchorRest[2];
       const hx = ax + Xx * ox + Yx * oy + Zx * oz;
       const hy = ay + Xy * ox + Yy * oy + Zy * oz;
@@ -1581,42 +1676,65 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       W.contact = false;
       W.load = 0;
       W.steer = (W.front ? (W.left ? steerFL : steerFR) : 0) + W.bentToe;
-      if (Yy < 0.25) { W.s = this.sMax; W.omega *= 1 - 1.5 * h; continue; }
-      // Progressive tire deflation when punctured (accelerates slightly while rolling)
+      // Dynamic caster/camber gain on front turn-in + multi-link bump camber
+      W.camberDyn = W.front ? (Math.sin(W.steer) * 0.11 * (W.left ? 1 : -1)) : 0;
+
+      if (Yy < 0.25) {
+        W.s = this.sMax;
+        W.omega *= 1 - 1.5 * h;
+        W.slip = 0;
+        W.slipRatio = 0;
+        W.combinedSlip = 0;
+        continue;
+      }
       if (W.tyreLeaking > 0 && W.tyreFlat < 1) {
         const rollBoost = 1 + Math.min(1.5, Math.abs(W.omega) * 0.04);
         W.tyreFlat = Math.min(1, W.tyreFlat + W.tyreLeaking * rollBoost * h);
       }
       const effRadius = W.radius * (1 - W.tyreFlat * 0.22);
       S.world!.groundAt(hx, hz, gs);
-      const t = (hy - gs.h) / Math.max(0.25, Yy); // distance along -Y to the ground
+      const t = (hy - gs.h) / Math.max(0.25, Yy);
       let s = t - effRadius;
       if (s > this.sMax) {
         W.s = this.sMax;
         W.omega *= 1 - 1.2 * h;
+        W.slip = 0;
+        W.slipRatio = 0;
+        W.combinedSlip = 0;
         continue;
       }
       if (s < 0) s = 0;
       W.s = s;
       W.contact = true;
       groundedCount++;
-      const sVel = (W.s - W.sPrev) / h;
-      const dampC = sVel < 0 ? this.damperBump * 1.18 : this.damperRebound * 1.25;
-      let Fs = this.springK * (this.restLen - s) - dampC * sVel;
-      // Progressive heavy-duty bump stop + hard bottom-out impulse transfer into chassis/subframe (no trampoline bounce!)
-      if (s < this.sMin + 0.05) {
-        const bs = this.sMin + 0.05 - s;
-        // Heavily damped bump stop absorbs energy instead of launching the car back upward
-        const bumpDamp = sVel < 0 ? -sVel * 14500 : 0;
-        Fs += Math.min(85000, 145000 * bs + bumpDamp);
+
+      // World contact patch coordinates (zero-GC for skidmarks & smoke)
+      W.contactX = hx - Yx * (s + effRadius);
+      W.contactY = gs.h;
+      W.contactZ = hz - Yz * (s + effRadius);
+
+      // Progressive coil spring + asymmetric rebound/compression damping (stiffer rebound prevents pogo bounce)
+      const comp = Math.max(0, this.restLen - s);
+      const compNorm = Math.min(1.4, comp / suspTravel);
+      const progExcess = Math.max(0, compNorm - 0.45);
+      const kProgressive = this.springK * (1 + 0.52 * progExcess * progExcess);
+      const sVel = (W.s - W.sPrev) * invH;
+      const dampC = sVel < 0 ? this.damperBump : this.damperRebound;
+      let Fs = kProgressive * (this.restLen - s) - dampC * sVel;
+
+      // Progressive bump-stop near full compression (bounds nose dive without bumper clipping or trampoline launch)
+      const bsZone = this.sMin + 0.055;
+      if (s < bsZone) {
+        const bs = bsZone - s;
+        const bsRatio = bs / 0.055;
+        const bumpDamp = sVel < 0 ? -sVel * 15500 : 0;
+        Fs += Math.min(92000, (120000 + 85000 * bsRatio) * bs + bumpDamp);
         if (avy < -5.2) {
           const excessV = Math.min(22, -avy - 5.2);
-          // Hard curb/landing slam can puncture or blow out the tire
           if (excessV > 1.2) {
             W.tyreLeaking = Math.max(W.tyreLeaking, 0.38 + excessV * 0.09);
             if (excessV > 8.0) W.tyreFlat = Math.min(1, W.tyreFlat + 0.45);
           }
-          // Transfer excess vertical slam impulse directly into wheel arch / lower chassis / subframe soft-body nodes
           const slamForce = excessV * massShare * 18.5;
           if (W.hubNode >= 0) {
             fy[W.hubNode] += slamForce * 0.55;
@@ -1633,123 +1751,257 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
       }
       if (Fs < 0) Fs = 0;
-      if (w === 0) sFL = s; else if (w === 1) sFR = s; else if (w === 2) sRL = s; else sRR = s;
-      W.load = Fs;
 
-      // wheel heading projected on the ground plane
+      wFs[w] = Fs;
+      wComp[w] = comp;
+      wAvx[w] = avx; wAvy[w] = avy; wAvz[w] = avz;
+      wGnx[w] = gs.nx; wGny[w] = gs.ny; wGnz[w] = gs.nz; wGmu[w] = gs.mu;
+      wEffR[w] = effRadius;
+    }
+
+    // ---- Front & Rear Anti-Roll Bars: F_arb = k_arb * (compression_L - compression_R)
+    // Computed BEFORE tire grip so ARB lateral load transfer directly affects inside/outside tire Fz
+    if (this.wheels[0].contact && this.wheels[1].contact && !this.wheels[0].detached && !this.wheels[1].detached) {
+      const fArbF = this.frontAntiRoll * (wComp[0] - wComp[1]);
+      wArbLoad[0] = fArbF;
+      wArbLoad[1] = -fArbF;
+      this.applyAntiRollForce(0, 1, fArbF, Yx, Yy, Yz);
+    }
+    if (this.wheels[2].contact && this.wheels[3].contact && !this.wheels[2].detached && !this.wheels[3].detached) {
+      const fArbR = this.rearAntiRoll * (wComp[2] - wComp[3]);
+      wArbLoad[2] = fArbR;
+      wArbLoad[3] = -fArbR;
+      this.applyAntiRollForce(2, 3, fArbR, Yx, Yy, Yz);
+    }
+
+    // ---- Dynamic Longitudinal & Lateral Weight Transfer (ΔFz_long, ΔFz_lat)
+    const cgH = 0.54;
+    const dFzLongWheel = (this.totalMass * this.longAccelFilt * cgH) / (2 * wheelbase); // + shifts to rear, - shifts to front
+    const dFzLatTotal = (this.totalMass * this.latAccelFilt * cgH) / trackWidth;        // + shifts to right (outside in left turn)
+
+    // ---- ESC (Electronic Stability Control): Targeted Single-Wheel Micro-Braking
+    // Compare actual yawRate vs bicycle-model desired yaw rate; OFF completely disables intervention for full drifts
+    this.escActive = false;
+    this.tcsActive = false;
+    let escBrakeFL = 0, escBrakeFR = 0, escBrakeRL = 0, escBrakeRR = 0;
+    const hbActiveGlobal = inp.handbrake > 0 && Math.abs(vForward) > 2.0;
+    if (this.escEnabled && !hbActiveGlobal && this.autopilotSpeed === 0 && !this.lateralSledActive && vForward > 6.0 && groundedCount >= 3) {
+      const physMaxYaw = (this.tireMu * (1 - this.wetness * 0.30) * 9.81) / Math.max(6.0, vForward);
+      const targetYaw = Math.max(-physMaxYaw, Math.min(physMaxYaw, (vForward * Math.tan(this.steerAngle)) / wheelbase));
+      const yawErr = this.yawRate - targetYaw;
+      if (Math.abs(yawErr) > 0.22) {
+        this.escActive = true;
+        const escIntensity = Math.min(1.0, (Math.abs(yawErr) - 0.22) * 1.35);
+        const escForce = escIntensity * this.maxBrakeForce * 0.42;
+        const isOversteer = Math.abs(this.yawRate) > Math.abs(targetYaw) + 0.16 || (Math.sign(this.yawRate) !== Math.sign(targetYaw) && Math.abs(this.yawRate) > 0.25);
+        if (isOversteer) {
+          // Brake outside front wheel to generate counter-yaw moment
+          if (yawErr > 0) escBrakeFR = escForce; // rotating too fast left -> brake FR
+          else escBrakeFL = escForce;            // rotating too fast right -> brake FL
+        } else {
+          // Understeer: micro-brake inside rear wheel to tuck the nose in
+          if (yawErr < 0) escBrakeRL = escForce * 0.72; // pushing wide in left turn -> brake RL
+          else escBrakeRR = escForce * 0.72;            // pushing wide in right turn -> brake RR
+        }
+      }
+    }
+
+    // ---- PASS 2: Combined-Slip Pacejka / Brush Tire Model + TCS / ESC / Handbrake
+    let totalLongForce = 0;
+    let totalLatForce = 0;
+    const wetGrip = 1 - this.wetness * 0.32; // μ_dry ~ 1.06 -> μ_rain ~ 0.72
+    const wheelInertia = 1.35;
+
+    for (let w = 0; w < 4; w++) {
+      const W = this.wheels[w];
+      if (!W.contact || W.detached) continue;
+
+      const Fs = wFs[w];
+      const effRadius = wEffR[w];
+      const gnx = wGnx[w], gny = wGny[w], gnz = wGnz[w], gmu = wGmu[w];
+      const avx = wAvx[w], avy = wAvy[w], avz = wAvz[w];
+
+      // Effective dynamic vertical load Fz including ARB & G-force weight transfer
+      const latRollShare = W.front ? 0.54 : 0.46;
+      const dFzLong = W.front ? -dFzLongWheel : dFzLongWheel;
+      const dFzLat = (W.left ? -1 : 1) * dFzLatTotal * latRollShare;
+      const FzEff = Math.max(0, Fs + wArbLoad[w] + dFzLong + dFzLat);
+      W.load = FzEff;
+
+      // Realistic tire load sensitivity (diminishing grip returns under heavy load; unloaded inside tire loses bite)
+      const loadRatio = FzEff / Math.max(500, nomWheelLoad);
+      const loadSensitivity = Math.max(0.78, Math.min(1.12, 1 / (1 + 0.032 * (loadRatio - 1))));
+
+      // Wheel heading projected onto ground plane
       const cs = Math.cos(W.steer), sn = Math.sin(W.steer);
       let fwx = Zx * cs + Xx * sn, fwy = Zy * cs + Xy * sn, fwz = Zz * cs + Xz * sn;
-      const dn = fwx * gs.nx + fwy * gs.ny + fwz * gs.nz;
-      fwx -= dn * gs.nx; fwy -= dn * gs.ny; fwz -= dn * gs.nz;
+      const dn = fwx * gnx + fwy * gny + fwz * gnz;
+      fwx -= dn * gnx; fwy -= dn * gny; fwz -= dn * gnz;
       const fl = Math.sqrt(fwx * fwx + fwy * fwy + fwz * fwz) || 1;
       fwx /= fl; fwy /= fl; fwz /= fl;
       // lateral = n x fwd (points left)
-      const lx = gs.ny * fwz - gs.nz * fwy, ly = gs.nz * fwx - gs.nx * fwz, lz = gs.nx * fwy - gs.ny * fwx;
+      const lx = gny * fwz - gnz * fwy, ly = gnz * fwx - gnx * fwz, lz = gnx * fwy - gny * fwx;
       const vLong = avx * fwx + avy * fwy + avz * fwz;
       const vLat = avx * lx + avy * ly + avz * lz;
-      // Bent suspension camber & flat tire reduce effective tyre contact patch grip realistically
+
+      // Camber bite on turn-in, bent suspension penalty, flat tire penalty, surface wetness
+      const camberBite = 1 + Math.min(0.06, Math.abs(W.camberDyn) * 0.45);
       const camberPenalty = 1 - Math.min(0.32, Math.abs(W.bentCamber) * 0.75);
       const flatPenalty = 1 - W.tyreFlat * 0.44;
-      const hbActive = inp.handbrake > 0 && Math.abs(vForward) > 2.5;
-      // Front tyres keep slightly stronger bite during handbrake/drift so the nose stays planted for counter-steering
-      const driftFrontBoost = (W.front && hbActive) ? 1.10 : 1.0;
-      const wetGrip = 1 - this.wetness * 0.14;
-      const mu = this.tireMu * gs.mu * camberPenalty * flatPenalty * driftFrontBoost * wetGrip;
-      const Fmax = mu * Fs;
+      const driftFrontBoost = (W.front && hbActiveGlobal) ? 1.08 : 1.0;
+      const muEff = this.tireMu * gmu * wetGrip * camberBite * camberPenalty * flatPenalty * driftFrontBoost;
+      const Fmax = muEff * FzEff * loadSensitivity;
 
-      // Progressive Pacejka lateral slip curve (wider controllable drift sweet spot on rear tyres)
-      const slip = Math.atan2(vLat, Math.max(Math.abs(vLong), 2.2));
-      W.slip = slip;
-      const pacejkaShape = !W.front && Math.abs(slip) > 0.28 ? 1.24 : 1.42;
-      let Fy = -Fmax * Math.sin(pacejkaShape * Math.atan(7.8 * slip));
-      const latCancel = massShare * Math.abs(vLat) / h * 0.5;
-      if (autoHold && gs.ny > 0.90) {
+      // ---- Slip Angle (α) & Simplified Pacejka Magic Formula (peaks ~9 deg, smooth progressive drift drop-off)
+      const slipAngle = Math.atan2(vLat, Math.max(Math.abs(vLong), 1.8));
+      W.slip = slipAngle;
+      const pacejkaB = W.front ? 8.6 : 7.6;
+      const pacejkaC = !W.front ? (Math.abs(slipAngle) > 0.18 ? 1.56 : 1.46) : 1.44;
+      const pacejkaE = 0.25;
+      const bx = pacejkaB * slipAngle;
+      const pacejkaLat = Math.sin(pacejkaC * Math.atan(bx - pacejkaE * (bx - Math.atan(bx))));
+      let Fy = -Fmax * pacejkaLat;
+
+      const latCancel = massShare * Math.abs(vLat) * invH * 0.5;
+      if (autoHold && gny > 0.90) {
         Fy = -Math.sign(vLat) * Math.min(Fmax * 0.95, latCancel);
       } else if (Math.abs(this.steerAngle) < 0.015 && !this.lateralSledActive && inp.handbrake === 0 && Math.abs(W.bentToe) < 0.02) {
-        Fy -= vLat * Math.min(massShare * 3.2, Fmax * 0.18);
+        Fy -= vLat * Math.min(massShare * 3.0, Fmax * 0.16);
       }
       if (Math.abs(Fy) > latCancel) Fy = Math.sign(Fy) * latCancel;
       if (this.lateralSledActive) Fy *= 0.03;
 
+      // ---- Longitudinal Drive / Brake / TCS / ESC / Handbrake + Dynamic Wheel Spin (ω & Slip Ratio κ)
       const axDmg = this.axleDmg[w];
+      const wheelV = W.omega * effRadius;
+      let kappa = (wheelV - vLong) / Math.max(Math.abs(vLong), 2.0);
+      kappa = Math.max(-1.5, Math.min(1.5, kappa));
+
       let Fx = 0;
+      let wheelTorque = 0;
       if (W.driven) {
-        // Damaged or broken half-shaft/axle cuts drive torque on this wheel
         const halfShaftFactor = axDmg > 0.78 ? 0 : Math.max(0.15, 1 - axDmg * 0.88);
         let df = driveForce * 0.5 * halfShaftFactor;
-        // Allow smooth RWD power-oversteer drift when steering hard + throttle (unless TCS is strictly clamping straight-line spin)
-        if (this.tcsEnabled && !hbActive && Math.abs(this.steerAngle) < 0.14 && Math.abs(slip) > 0.24 && Math.abs(df) > Fmax * 0.68) {
-          df *= 0.68;
+        // TCS ON: smoothly limit drive force right at optimal peak traction (~94% Fmax) for fast, planted acceleration without wheelspin!
+        // TCS OFF: full unrestricted torque allows wheelspin, burnouts, and power-oversteer drifts.
+        if (this.tcsEnabled && !hbActiveGlobal && Math.abs(drive) > 0.12) {
+          const tractionCap = Fmax * (Math.abs(slipAngle) > 0.24 ? 0.76 : 0.95);
+          if (Math.abs(df) > tractionCap) {
+            this.tcsActive = true;
+            df = Math.sign(df) * tractionCap;
+          }
         }
-        // During RWD power-slide, slightly soften rear lateral grip so throttle smoothly sustains the drift angle
-        if (!W.front && !hbActive && drive > 0.45 && Math.abs(slip) > 0.20) {
-          Fy *= 0.76;
+        // ESC gently trims throttle during active yaw stabilization
+        if (this.escActive && Math.abs(drive) > 0.2) {
+          df *= 0.78;
+        }
+        // RWD power-oversteer rear swing: when TCS is OFF (or sliding under throttle), rear lateral grip softens naturally
+        if (!W.front && !hbActiveGlobal && drive > 0.30 && (!this.tcsEnabled || Math.abs(slipAngle) > 0.16)) {
+          const swingSoften = !this.tcsEnabled ? 0.74 : 0.88;
+          Fy *= swingSoften;
         }
         Fx += df;
+        // Excess torque above tire grip spins the wheel; below grip limit, tire rolls cleanly with the road
+        const excessTorque = Math.max(0, Math.abs(df) - Fmax * (this.tcsEnabled ? 0.96 : 0.72)) * Math.sign(df);
+        wheelTorque += excessTorque * effRadius * (!this.tcsEnabled ? 1.45 : 0.35);
       }
+
       const brakeBias = W.front ? 0.62 : 0.38;
       if (w === 0) {
         this.absActive = this.absEnabled && brakeIn > 0.35 && Math.abs(vForward) > 3.5 && !autoHold && inp.handbrake === 0;
         if (this.absActive) this.absPhase += h * 88;
       }
       const absPulse = this.absActive ? (0.76 + 0.24 * Math.sin(this.absPhase)) : 1.0;
-      let brk = brakeIn * this.maxBrakeForce * brakeBias * absPulse;
+      const escBrk = w === 0 ? escBrakeFL : w === 1 ? escBrakeFR : w === 2 ? escBrakeRL : escBrakeRR;
+      let brk = brakeIn * this.maxBrakeForce * brakeBias * absPulse + escBrk;
       if (autoHold) brk = this.maxBrakeForce;
-      const longCancel = massShare * Math.abs(vLong) / h * 0.5;
-      if (brk > 0) Fx -= Math.sign(vLong) * Math.min(brk, longCancel);
-      if (!W.front && inp.handbrake > 0) {
-        // Crisp drift handbrake: locks rear wheels, drops rear lateral traction to 22%, and initiates clean yaw swing
-        const hbBrk = Math.abs(this.steerAngle) > 0.08 ? Fmax * 0.54 : Fmax * 0.84;
-        Fx = -Math.sign(vLong) * Math.min(hbBrk, longCancel);
-        Fy *= Math.abs(vForward) > 5.0 ? 0.22 : 0.38;
-        if (Math.abs(this.steerAngle) > 0.06 && Math.abs(vForward) > 5.5) {
-          // Natural handbrake drift initiation kick opposite to turn center (rear kicks out cleanly)
-          const kick = -Math.sign(this.steerAngle) * Math.min(1, Math.abs(this.steerAngle) * 2.4) * Math.min(1, Math.abs(vForward) / 14) * Fmax * 0.34;
-          Fy += kick;
+      const longCancel = massShare * Math.abs(vLong) * invH * 0.5;
+      if (brk > 0) {
+        const brkApplied = Math.min(brk, longCancel);
+        Fx -= Math.sign(vLong || W.omega) * brkApplied;
+        if (!this.absEnabled && brkApplied > Fmax * 0.85) {
+          wheelTorque -= Math.sign(W.omega || vLong) * (brkApplied - Fmax * 0.85) * effRadius;
         }
       }
-      // rolling resistance (dramatically higher if wheel spindle/axle is bent, crushed, or tire is flat!)
-      Fx -= vLong * (11 + Math.abs(W.bentCamber) * 65 + axDmg * 140 + W.tyreFlat * 95);
-      if (W.tyreFlat > 0.15 && Math.abs(vLong) > 0.4) {
-        // Heavy flat-rim rolling drag naturally pulls the vehicle toward the punctured side
-        Fx -= Math.sign(vLong) * W.tyreFlat * Fs * 0.12;
+
+      // Park Brake / Handbrake: locks rear wheels (ω -> 0) immediately, spikes rear slip ratio & collapses Fy_rear
+      if (!W.front && inp.handbrake > 0) {
+        W.omega = 0;
+        kappa = Math.abs(vLong) > 0.5 ? -Math.sign(vLong) : 0;
+        const hbBrk = Math.abs(this.steerAngle) > 0.08 ? Fmax * 0.58 : Fmax * 0.88;
+        Fx = -Math.sign(vLong) * Math.min(hbBrk, longCancel);
+        Fy *= Math.abs(vForward) > 4.0 ? 0.18 : 0.34;
+        if (Math.abs(this.steerAngle) > 0.06 && Math.abs(vForward) > 5.0) {
+          const kick = -Math.sign(this.steerAngle) * Math.min(1, Math.abs(this.steerAngle) * 2.2) * Math.min(1, Math.abs(vForward) / 14) * Fmax * 0.36;
+          Fy += kick;
+        }
+      } else {
+        // Dynamic wheel angular velocity integration (rolls cleanly under TCS ON, spins freely under TCS OFF)
+        const targetOmega = vLong / Math.max(0.18, effRadius);
+        const roadReactionGain = (W.driven && !this.tcsEnabled && Math.abs(drive) > 0.35) ? 0.012 : 0.045;
+        const roadReactionTorque = -(W.omega - targetOmega) * Math.max(22, Fmax * effRadius * roadReactionGain);
+        const dOmega = ((wheelTorque + roadReactionTorque) / wheelInertia) * h;
+        W.omega += dOmega;
+        // Clamp wheelspin to realistic drivetrain ceiling
+        const maxSpin = Math.max(Math.abs(targetOmega) + (this.tcsEnabled ? 4 : 32), this.tcsEnabled ? 40 : 82);
+        if (W.omega > maxSpin) W.omega = maxSpin;
+        else if (W.omega < -maxSpin) W.omega = -maxSpin;
+        // Recompute live slip ratio κ from updated ω
+        kappa = Math.max(-1.5, Math.min(1.5, (W.omega * effRadius - vLong) / Math.max(Math.abs(vLong), 2.0)));
       }
-      // combined-slip friction circle
-      const tot = Math.sqrt(Fx * Fx + Fy * Fy);
-      if (tot > Fmax && tot > 0) { const k = Fmax / tot; Fx *= k; Fy *= k; }
+      W.slipRatio = kappa;
+
+      // Clean coasting rolling resistance (no phantom braking when engine, axles, or tires break)
+      Fx -= vLong * 10;
+
+      // ---- Combined-Slip Friction Ellipse: sqrt((Fx/FmaxLong)² + (Fy/FmaxLat)²) <= 1
+      // High longitudinal slip (wheelspin / lockup) progressively eats into lateral grip (realistic power-oversteer!)
+      const FmaxLong = Fmax * 1.05;
+      const FmaxLat = Fmax * (1 - Math.min(0.55, Math.abs(kappa) * 0.52));
+      if (FmaxLong > 1 && FmaxLat > 1) {
+        const nx = Fx / FmaxLong;
+        const ny = Fy / FmaxLat;
+        const ellip = Math.sqrt(nx * nx + ny * ny);
+        if (ellip > 1.0) {
+          const invE = 1.0 / ellip;
+          Fx *= invE;
+          Fy *= invE;
+        }
+      } else {
+        Fx = 0;
+        Fy = 0;
+      }
+
+      // Combined normalized slip intensity for tire smoke, wet spray, skidmarks & tire screech audio
+      const normLatSlip = Math.abs(slipAngle) / 0.24;
+      const normLongSlip = Math.abs(kappa) / 0.35;
+      W.combinedSlip = Math.min(1.6, Math.sqrt(normLatSlip * normLatSlip + normLongSlip * normLongSlip));
+
       totalLongForce += Fx * cs - Fy * sn;
       totalLatForce += Fy * cs + Fx * sn;
-      W.omega = vLong / Math.max(0.18, effRadius);
-      if (W.driven && Math.abs(driveForce) > Fmax * 0.9 && Math.abs(vLong) < 12) W.omega += Math.sign(driveForce) * 5.5;
-      if (!W.front && inp.handbrake > 0) W.omega = 0;
 
-      // Apply normal load strictly along ground normal gs.n* (eliminates pitched-chassis reverse drift & supports banked curves!)
-      const Fxw = gs.nx * Fs + fwx * Fx + lx * Fy;
-      const Fyw = gs.ny * Fs + fwy * Fx + ly * Fy;
-      const Fzw = gs.nz * Fs + fwz * Fx + lz * Fy;
+      const wn = W.nodes, ww = W.weights;
+      const Fxw = gnx * Fs + fwx * Fx + lx * Fy;
+      const Fyw = gny * Fs + fwy * Fx + ly * Fy;
+      const Fzw = gnz * Fs + fwz * Fx + lz * Fy;
       for (let k = 0; k < 4; k++) {
         const i = wn[k], q = ww[k];
         fx[i] += Fxw * q; fy[i] += Fyw * q; fz[i] += Fzw * q;
       }
     }
-    // anti-roll bars
-    this.applyAntiRoll(0, 1, sFL, sFR, Yx, Yy, Yz);
-    this.applyAntiRoll(2, 3, sRL, sRR, Yx, Yy, Yz);
 
-    // Realistic G-Force Weight Transfer on Suspension (controlled brake dive without excessive rear lift)
+    // ---- Anti-Dive & Anti-Squat Pitch/Roll Suspension Couple (realistic dive/squat without bumper-to-asphalt clipping)
     if (groundedCount >= 2 && Yy > 0.72 && !this.lateralSledActive) {
-      const wb = Math.max(2.2, this.profile.frontAxleZ - this.profile.rearAxleZ);
-      const cgH = 0.56;
-      const pitchCouple = Math.max(-480, Math.min(1850, (totalLongForce * cgH) / wb));
-      const rollCouple = Math.max(-1350, Math.min(1350, totalLatForce * 0.14));
+      // Anti-dive (35% front) & anti-squat (25% rear) keep geometry planted under hard braking & launch
+      const pitchCouple = Math.max(-440, Math.min(1650, (totalLongForce * cgH) / wheelbase));
+      const rollCouple = Math.max(-1150, Math.min(1150, totalLatForce * 0.12));
       if (Math.abs(pitchCouple) > 25 || Math.abs(rollCouple) > 25) {
         for (let w = 0; w < 4; w++) {
           const W = this.wheels[w];
           if (!W.contact || W.detached) continue;
-          // Under braking (pitchCouple < 0), compress front mildly and keep rear planted instead of lifting high
           const fPitch = W.front
-            ? (pitchCouple < 0 ? pitchCouple * 0.5 : pitchCouple)
-            : (pitchCouple < 0 ? -pitchCouple * 0.3 : -pitchCouple * 0.85);
+            ? (pitchCouple < 0 ? pitchCouple * 0.45 : pitchCouple * 0.85)
+            : (pitchCouple < 0 ? -pitchCouple * 0.28 : -pitchCouple * 0.75);
           const fRoll = W.left ? rollCouple : -rollCouple;
           const fVert = fPitch + fRoll;
           const wn = W.nodes, ww = W.weights;
@@ -2010,10 +2262,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
   }
 
-  private applyAntiRoll(a: number, b: number, sa: number, sb: number, Yx: number, Yy: number, Yz: number): void {
+  private applyAntiRollForce(a: number, b: number, f: number, Yx: number, Yy: number, Yz: number): void {
     const A = this.wheels[a], B = this.wheels[b];
-    if (!A.contact || !B.contact || A.detached || B.detached) return;
-    const f = this.antiRoll * (sb - sa);
     const fx = this.solver.fx, fy = this.solver.fy, fz = this.solver.fz;
     for (let k = 0; k < 4; k++) {
       const i = A.nodes[k], q = A.weights[k] * f;
@@ -2957,6 +3207,65 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       this.impactFxCooldown = 0.14;
     }
 
+    // Zero-GC tire drift smoke / wet spray & skidmarks (completely suppressed when TCS + ESC are both ON unless handbrake is pulled)
+    this.tireSmokeTimer -= frameDt;
+    const allowSmokeBurst = this.tireSmokeTimer <= 0;
+    let emittedSmoke = false;
+    const speedAbsNow = Math.abs(this.speed);
+    const allowSlipFX = !(this.tcsEnabled && this.escEnabled && this.input.handbrake === 0);
+    for (let w = 0; w < 4; w++) {
+      const Wh = this.wheels[w];
+      if (!allowSlipFX) {
+        Wh.hasPrevSkid = false;
+        continue;
+      }
+      const isBurnoutSpin = !this.tcsEnabled && Wh.driven && Math.abs(Wh.slipRatio) > 0.42 && Math.abs(Wh.omega) > 8.0;
+      const isSliding = Wh.contact && !Wh.detached && ((Wh.combinedSlip > 0.56 && speedAbsNow > 2.4) || isBurnoutSpin);
+      if (!isSliding) {
+        Wh.hasPrevSkid = false;
+        continue;
+      }
+      const cx = Wh.contactX, cy = Wh.contactY, cz = Wh.contactZ;
+      const intensity = Math.min(1.0, Math.max((Wh.combinedSlip - 0.48) * 1.15, Math.abs(Wh.slipRatio) * 0.78));
+      if (!Wh.hasPrevSkid) {
+        Wh.prevSkidX = cx;
+        Wh.prevSkidZ = cz;
+        Wh.hasPrevSkid = true;
+        if (allowSmokeBurst && isBurnoutSpin) {
+          this.fluids.emitTireSlipFX(cx, cy, cz, F[9], F[11], 0, intensity, this.wetness, true, true);
+          emittedSmoke = true;
+        }
+      } else {
+        const dx = cx - Wh.prevSkidX;
+        const dz = cz - Wh.prevSkidZ;
+        const dist = Math.hypot(dx, dz);
+        if (dist >= 0.22 || (allowSmokeBurst && isBurnoutSpin)) {
+          const midX = (cx + Wh.prevSkidX) * 0.5;
+          const midZ = (cz + Wh.prevSkidZ) * 0.5;
+          const dirX = dist > 0.01 ? dx / dist : F[9];
+          const dirZ = dist > 0.01 ? dz / dist : F[11];
+          this.fluids.emitTireSlipFX(
+            dist >= 0.22 ? midX : cx,
+            cy,
+            dist >= 0.22 ? midZ : cz,
+            dirX,
+            dirZ,
+            dist >= 0.22 ? dist : 0,
+            intensity,
+            this.wetness,
+            allowSmokeBurst,
+            true,
+          );
+          if (allowSmokeBurst) emittedSmoke = true;
+          if (dist >= 0.22) {
+            Wh.prevSkidX = cx;
+            Wh.prevSkidZ = cz;
+          }
+        }
+      }
+    }
+    if (emittedSmoke) this.tireSmokeTimer = 0.055;
+
     fe.coolantSeverity = this.coolantSeverity;
     fe.oilSeverity = this.oilSeverity;
     fe.fuelSeverity = this.fuelSeverity;
@@ -3109,7 +3418,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     for (let w = 0; w < 4; w++) {
       const W = this.wheels[w];
       if (W.contact && !W.detached) {
-        const s = Math.abs(W.slip);
+        const s = Math.max(Math.abs(W.slip), W.combinedSlip * 0.42);
         if (s > maxSlip) maxSlip = s;
       }
     }
@@ -3126,10 +3435,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         ? 0
         : Math.max(0, Math.min(1, (this.sMax - this.wheels[w].s) / travel));
     }
-    let broken = 0;
-    for (let j = 0; j < S.beamCount; j++) if (S.flags[j] & BEAM_BROKEN) broken++;
-    this.maxBroken = Math.max(this.maxBroken, broken);
-    T.brokenBeams = broken;
+    if (S.brokenThisStep > 0 || S.lastImpact > 0.1) {
+      let broken = 0;
+      for (let j = 0; j < S.beamCount; j++) if (S.flags[j] & BEAM_BROKEN) broken++;
+      this.maxBroken = Math.max(this.maxBroken, broken);
+      T.brokenBeams = broken;
+    }
     T.damage.front = Math.min(1, (S.zoneDamageRatio(Zone.Crumple) + S.zoneDamageRatio(Zone.Longeron)) * 0.75);
     T.damage.cabin = S.zoneDamageRatio(Zone.Cabin) * 2;
     T.damage.rear = S.zoneDamageRatio(Zone.Trunk);
@@ -3245,10 +3556,19 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
       for (const mat of mats) {
         const sm = mat as MeshStandardMaterial;
-        if (!isSharedProceduralTexture(sm.map)) sm.map?.dispose();
-        if (!isSharedProceduralTexture(sm.normalMap)) sm.normalMap?.dispose();
-        if (!isSharedProceduralTexture(sm.roughnessMap)) sm.roughnessMap?.dispose();
-        if (!isSharedProceduralTexture(sm.metalnessMap)) sm.metalnessMap?.dispose();
+        const texList = [
+          sm.map, sm.normalMap, sm.roughnessMap, sm.metalnessMap,
+          sm.emissiveMap, sm.aoMap, sm.alphaMap, sm.bumpMap, sm.lightMap,
+        ];
+        for (let ti = 0; ti < texList.length; ti++) {
+          const tx = texList[ti];
+          if (!tx || isSharedProceduralTexture(tx)) continue;
+          const img = tx.image as unknown;
+          if (typeof ImageBitmap !== 'undefined' && img instanceof ImageBitmap) {
+            try { img.close(); } catch { /* ignore */ }
+          }
+          tx.dispose();
+        }
         sm.dispose();
       }
     });
@@ -4381,10 +4701,32 @@ function mergePreservingIndex(geos: BufferGeometry[]): BufferGeometry {
     if (!g.getAttribute('normal')) g.computeVertexNormals();
     const n = g.getAttribute('normal') as BufferAttribute;
     const u = g.getAttribute('uv') as BufferAttribute | undefined;
-    pos.set(p.array as Float32Array, vOffset * 3);
-    nrm.set(n.array as Float32Array, vOffset * 3);
-    if (uv && u && u.array instanceof Float32Array) {
-      uv.set(u.array, vOffset * 2);
+    const pCount = p.count;
+    if (!(p as unknown as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute && p.array instanceof Float32Array && p.array.length === pCount * 3) {
+      pos.set(p.array, vOffset * 3);
+    } else {
+      for (let k = 0; k < pCount; k++) {
+        const o = (vOffset + k) * 3;
+        pos[o] = p.getX(k); pos[o + 1] = p.getY(k); pos[o + 2] = p.getZ(k);
+      }
+    }
+    if (!(n as unknown as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute && n.array instanceof Float32Array && n.array.length === pCount * 3) {
+      nrm.set(n.array, vOffset * 3);
+    } else {
+      for (let k = 0; k < pCount; k++) {
+        const o = (vOffset + k) * 3;
+        nrm[o] = n.getX(k); nrm[o + 1] = n.getY(k); nrm[o + 2] = n.getZ(k);
+      }
+    }
+    if (uv && u) {
+      if (!(u as unknown as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute && u.array instanceof Float32Array && u.array.length === pCount * 2) {
+        uv.set(u.array, vOffset * 2);
+      } else {
+        for (let k = 0; k < pCount; k++) {
+          const o = (vOffset + k) * 2;
+          uv[o] = u.getX(k); uv[o + 1] = u.getY(k);
+        }
+      }
     }
     const idx = g.getIndex();
     if (idx) {
