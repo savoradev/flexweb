@@ -420,14 +420,22 @@ export class SoftBodySolver {
     this.sx.set(this.px); this.sy.set(this.py); this.sz.set(this.pz);
   }
 
-  /** Advance one fixed step (dt = 1/60 s) split into 10–12 high-frequency substeps. */
+  /** Advance one fixed step (dt = 1/60 s) with adaptive high-speed substepping so 230+ km/h crashes never tunnel or explode. */
   step(dt: number): void {
     this.snapshotStepStart();
     this.broadphase();
     this.brokenThisStep = 0;
     this.lastImpact = 0;
-    const h = dt / this.substeps;
-    for (let s = 0; s < this.substeps; s++) this.substep(h, (s & 1) === 0);
+    // Measure peak chassis speed to adaptively subdivide high-speed (>144 / >198 km/h) impacts (zero GC)
+    const nCheck = Math.min(this.nodeCount, 8);
+    let maxV2 = 0;
+    for (let i = 0; i < nCheck; i++) {
+      const v2 = this.vx[i] * this.vx[i] + this.vy[i] * this.vy[i] + this.vz[i] * this.vz[i];
+      if (v2 > maxV2) maxV2 = v2;
+    }
+    const steps = maxV2 > 3025 ? Math.max(this.substeps, 18) : maxV2 > 1600 ? Math.max(this.substeps, 14) : this.substeps;
+    const h = dt / steps;
+    for (let s = 0; s < steps; s++) this.substep(h, (s & 1) === 0);
   }
 
   private substep(h: number, runColtris: boolean): void {
@@ -494,6 +502,12 @@ export class SoftBodySolver {
       vx[i] = dx * inv;
       vy[i] = dy * inv;
       vz[i] = dz * inv;
+      // Bleed off extreme elastic rebound energy on nodes struck during >130 km/h crashes so mesh stays clean
+      if (this.cObstacle[i] && this.lastImpact > 36) {
+        vx[i] *= 0.84;
+        vy[i] *= 0.80;
+        vz[i] *= 0.84;
+      }
     }
     this.applyRestitution();
 

@@ -187,6 +187,8 @@ export class CrashArena implements CollisionWorld {
     { num: 20, id: 'ramp-wall-east', label: '20. Airborne Ramp-to-Wall Slam', markerX: 46, markerZ: 108, spawnX: 46, spawnZ: -25, teleportX: 46, teleportZ: 15, yaw: 0, defaultSpeedKmh: 125, category: 'crash' },
     { num: 21, id: 'cliff-drop', label: '21. Heavy Cliff Drop & Suspension Slam', markerX: -125, markerZ: -355, spawnX: -125, spawnZ: -245, teleportX: -125, teleportZ: -285, yaw: Math.PI, defaultSpeedKmh: 110, category: 'suspension' },
     { num: 22, id: 'demolition-gauntlet', label: '22. Demolition Blocks & Ramp Gauntlet', markerX: -46, markerZ: 74, spawnX: -46, spawnZ: -30, teleportX: -46, teleportZ: 15, yaw: 0, defaultSpeedKmh: 135, category: 'crash' },
+    { num: 23, id: 'roll-slalom', label: '23. Low-Clearance Roll-Slalom Bumps', markerX: -380, markerZ: -80, spawnX: -380, spawnZ: -235, teleportX: -380, teleportZ: -225, yaw: 0, defaultSpeedKmh: 52, category: 'suspension' },
+    { num: 24, id: 'highspeed-crests', label: '24. High-Speed Undulation & Rebound Lane', markerX: -430, markerZ: -80, spawnX: -430, spawnZ: -235, teleportX: -430, teleportZ: -225, yaw: 0, defaultSpeedKmh: 115, category: 'suspension' },
   ];
 
   private boxList: number[][] = [];
@@ -357,44 +359,73 @@ export class CrashArena implements CollisionWorld {
     this.rollers = new Float32Array(0);
 
     // ================================================================
-    // ZONE 3: ENDURANCE & SUSPENSION CIRCUIT (West: x in [-360, -160], z in [-240, +285])
+    // ZONE 3: ENDURANCE & SUSPENSION CIRCUIT (West: x in [-450, -160], z in [-240, +285])
     // ================================================================
-    // Lane A (x = -180): Steel chatter bars + sinusoidal wave whoops + alternating moguls
+    // Lane A (x = -180): Low-clearance steel chatter bars + smooth sinusoidal whoops + gentle alternating moguls
     for (let i = 0; i < 14; i++) {
-      const z0 = -215 + i * 2.3;
-      this.bumps.push({ x0: -183.2, x1: -176.8, z0, z1: z0 + 0.58, h: 0.085, kind: 'sine', color: 0x94a3b8, metal: true });
+      const z0 = -215 + i * 2.4;
+      this.bumps.push({ x0: -183.2, x1: -176.8, z0, z1: z0 + 0.72, h: 0.048, kind: 'sine', color: 0x94a3b8, metal: true });
     }
     for (let i = 0; i < 10; i++) {
-      const z0 = -165 + i * 7.2;
-      this.bumps.push({ x0: -183.2, x1: -176.8, z0, z1: z0 + 4.2, h: 0.25, kind: 'sine', color: 0xd97706 });
+      const z0 = -165 + i * 7.6;
+      this.bumps.push({ x0: -183.2, x1: -176.8, z0, z1: z0 + 5.2, h: 0.13, kind: 'sine', color: 0xd97706 });
     }
     for (let i = 0; i < 14; i++) {
-      const z0 = -75 + i * 5.0;
+      const z0 = -75 + i * 5.4;
       const left = i % 2 === 0;
       this.bumps.push({
         x0: left ? -180.1 : -183.2,
         x1: left ? -176.8 : -179.9,
         z0,
-        z1: z0 + 2.6,
-        h: 0.21,
+        z1: z0 + 3.4,
+        h: 0.115,
         kind: 'sine',
         color: left ? 0xeab308 : 0x64748b,
         metal: true,
       });
     }
     for (let i = 0; i < 4; i++) {
-      const z0 = 15 + i * 18;
-      this.bumps.push({ x0: -183.2, x1: -176.8, z0, z1: z0 + 9.5, h: 0.30 + i * 0.05, kind: 'step', rampLen: 4.6, color: 0x64748b });
+      const z0 = 15 + i * 19;
+      this.bumps.push({ x0: -183.2, x1: -176.8, z0, z1: z0 + 11.0, h: 0.14 + i * 0.025, kind: 'step', rampLen: 5.5, color: 0x64748b });
     }
 
     // Lane B (x = -230, z = -220..+60): Irregular Belgian Cobblestones (analytical in groundAt + visual patch)
     this.patches.push({ x0: -234.5, x1: -225.5, z0: -220, z1: 60, mu: 0.86, color: 0x57534e, rough: 0.95, name: 'Cobblestones' });
 
-    // Lane C (x = -280, z = -205..-85): Giant Ascending & Descending Concrete Staircase (10 steps up, deck, 10 steps down)
+    // Lane C (x = -280, z = -205..-85): Bumper-Safe Ascending & Descending Concrete Staircase (10 low steps up, deck, 10 steps down)
     // Handled analytically in groundAt + visual step meshes!
 
-    // Lane D (x = -330, z = -220..+60): Diagonal Axle-Articulation Ditches (analytical in groundAt + visual patch)
+    // Lane D (x = -330, z = -220..+60): Gentle Diagonal Axle-Articulation Ditches (analytical in groundAt + visual patch)
     this.patches.push({ x0: -334.8, x1: -325.2, z0: -220, z1: 60, mu: 0.88, color: 0x4b5563, rough: 0.92, name: 'Articulation Ditches' });
+
+    // Lane E (x = -380, z = -210..+45): Low-Clearance Asymmetric Roll-Slalom Speed Humps (flexes anti-roll bars cleanly)
+    for (let i = 0; i < 16; i++) {
+      const z0 = -210 + i * 15.0;
+      const left = i % 2 === 0;
+      this.bumps.push({
+        x0: left ? -380.2 : -383.8,
+        x1: left ? -376.2 : -379.8,
+        z0,
+        z1: z0 + 3.6,
+        h: 0.085,
+        kind: 'sine',
+        color: left ? 0xf59e0b : 0x38bdf8,
+      });
+    }
+
+    // Lane F (x = -430, z = -210..+45): High-Speed Long-Wave Compression & Crest Undulations (100–140 km/h rebound test)
+    for (let i = 0; i < 7; i++) {
+      const z0 = -210 + i * 36.0;
+      this.bumps.push({
+        x0: -434.0,
+        x1: -426.0,
+        z0,
+        z1: z0 + 22.0,
+        h: 0.28,
+        kind: 'sine',
+        color: 0x475569,
+      });
+    }
 
     // Outer safety wall around the 180° North Parabolic Banked Curve (R = 88.8 m)
     const bankWallSegs = 18;
@@ -1207,8 +1238,8 @@ export class CrashArena implements CollisionWorld {
       if (x >= p.x0 && x <= p.x1 && z >= p.z0 && z <= p.z1) { out.mu = p.mu; break; }
     }
 
-    // 3. Zone 3 Endurance Circuit specialized analytical surfaces (West: x in [-350, -165])
-    if (x >= -350 && x <= -165) {
+    // 3. Zone 3 Endurance Circuit specialized analytical surfaces (West: x in [-450, -165])
+    if (x >= -450 && x <= -165) {
       // 3a. 180° North Parabolic High-Speed Banked Curve (z >= BANK_CZ)
       if (z >= BANK_CZ) {
         const rx = x - BANK_CX, rz = z - BANK_CZ;
@@ -1237,9 +1268,9 @@ export class CrashArena implements CollisionWorld {
         const s1 = Math.sin(x * kx1), c1 = Math.cos(x * kx1);
         const s2 = Math.sin(z * kz1), c2 = Math.cos(z * kz1);
         const s3 = Math.sin((x + z) * 5.3), c3 = Math.cos((x + z) * 5.3);
-        const rawH = 0.036 * s1 * c2 + 0.022 * s3 + 0.038;
-        const dhdx = edgeFade * (0.036 * kx1 * c1 * c2 + 0.022 * 5.3 * c3);
-        const dhdz = edgeFade * (-0.036 * kz1 * s1 * s2 + 0.022 * 5.3 * c3);
+        const rawH = 0.024 * s1 * c2 + 0.014 * s3 + 0.026;
+        const dhdx = edgeFade * (0.024 * kx1 * c1 * c2 + 0.014 * 5.3 * c3);
+        const dhdz = edgeFade * (-0.024 * kz1 * s1 * s2 + 0.014 * 5.3 * c3);
         const inv = 1 / Math.sqrt(1 + dhdx * dhdx + dhdz * dhdz);
         out.h = rawH * edgeFade;
         out.nx = -dhdx * inv;
@@ -1249,29 +1280,28 @@ export class CrashArena implements CollisionWorld {
         return;
       }
 
-      // 3c. Giant Ascending & Descending Concrete Staircase (Lane C: x in [-284, -276], z in [-200, -96])
+      // 3c. Bumper-Safe Ascending & Descending Concrete Staircase (Lane C: x in [-284, -276], z in [-200, -96])
       if (x >= -284 && x <= -276 && z >= -200 && z <= -96) {
         const stepRun = 3.6;
-        const stepRise = 0.16;
+        const stepRise = 0.09;
         const stepsCount = 10; // 36m up + 32m flat deck + 36m down = 104m total
         const relZ = z - (-200);
         let h = 0, dhdz = 0;
         if (relZ < stepsCount * stepRun) {
           const idx = Math.floor(relZ / stepRun);
           const frac = (relZ - idx * stepRun) / stepRun;
-          // Beveled step riser over first 0.55m of each step so tyres climb/impact crisply without infinite wall lock
-          const rampFrac = Math.min(1, frac / 0.22);
+          const rampFrac = Math.min(1, frac / 0.35);
           h = (idx + rampFrac) * stepRise;
-          dhdz = frac < 0.22 ? stepRise / (stepRun * 0.22) : 0;
+          dhdz = frac < 0.35 ? stepRise / (stepRun * 0.35) : 0;
         } else if (relZ <= stepsCount * stepRun + 32) {
           h = stepsCount * stepRise;
         } else {
           const downZ = (-96) - z;
           const idx = Math.max(0, Math.floor(downZ / stepRun));
           const frac = (downZ - idx * stepRun) / stepRun;
-          const rampFrac = Math.min(1, frac / 0.22);
+          const rampFrac = Math.min(1, frac / 0.35);
           h = (idx + rampFrac) * stepRise;
-          dhdz = frac < 0.22 ? -stepRise / (stepRun * 0.22) : 0;
+          dhdz = frac < 0.35 ? -stepRise / (stepRun * 0.35) : 0;
         }
         const inv = 1 / Math.sqrt(1 + dhdz * dhdz);
         out.h = h;
@@ -1280,14 +1310,14 @@ export class CrashArena implements CollisionWorld {
         return;
       }
 
-      // 3d. Diagonal Axle-Articulation Ditches (Lane D: x in [-334.8, -325.2], z in [-215, +55])
+      // 3d. Gentle Diagonal Axle-Articulation Ditches (Lane D: x in [-334.8, -325.2], z in [-215, +55])
       if (x >= -334.8 && x <= -325.2 && z >= -215 && z <= 55) {
         const sideSign = x > -330 ? 1 : -1;
         const phase = (z + 215) * 0.34 + (sideSign > 0 ? 0 : Math.PI) + (x + 330) * 0.45;
         const wave = Math.sin(phase);
         if (wave > 0) {
-          const depth = -0.34 * wave * wave;
-          const dPhase = -0.68 * wave * Math.cos(phase);
+          const depth = -0.15 * wave * wave;
+          const dPhase = -0.30 * wave * Math.cos(phase);
           const dhdx = dPhase * 0.45;
           const dhdz = dPhase * 0.34;
           const inv = 1 / Math.sqrt(1 + dhdx * dhdx + dhdz * dhdz);
@@ -1449,8 +1479,8 @@ export class CrashArena implements CollisionWorld {
       for (const dx of [-2.8, 2.8]) pushStrip(yellowStripGeos, lx + dx, 145, 0.18, 75);
     }
 
-    // West Endurance & Suspension Circuit lanes (x = -180, -230, -280, -330)
-    for (const lx of [-180, -230, -280, -330]) {
+    // West Endurance & Suspension Circuit lanes (x = -180, -230, -280, -330, -380, -430)
+    for (const lx of [-180, -230, -280, -330, -380, -430]) {
       for (const dx of [-4.2, 4.2]) pushStrip(whiteStripGeos, lx + dx, -80, 0.16, 280);
     }
 
@@ -1629,13 +1659,13 @@ export class CrashArena implements CollisionWorld {
       rg.dispose();
     }
 
-    // Merge Giant Concrete Staircase (Lane C: x = -280, z = -200..-96) into concreteGeos
+    // Merge Bumper-Safe Concrete Staircase (Lane C: x = -280, z = -200..-96) into concreteGeos
     for (let s = 0; s < 10; s++) {
-      const h = (s + 1) * 0.16;
+      const h = (s + 1) * 0.09;
       pushBoxGeo(concreteGeos, -280, h * 0.5, -200 + s * 3.6 + 1.8, 8.0, h, 3.6);
       pushBoxGeo(concreteGeos, -280, h * 0.5, -96 - s * 3.6 - 1.8, 8.0, h, 3.6);
     }
-    pushBoxGeo(concreteGeos, -280, 0.8, -148, 8.0, 1.6, 32.0);
+    pushBoxGeo(concreteGeos, -280, 0.45, -148, 8.0, 0.9, 32.0);
 
     // Merge 180° North Parabolic Banked Curve Geometry into concreteGeos!
     const bankGeo = bankedCurveGeometry(BANK_CX, BANK_CZ, BANK_R_IN, BANK_R_OUT, BANK_MAX_H);
@@ -1750,7 +1780,7 @@ export class CrashArena implements CollisionWorld {
     const arrowCoords: [number, number, number][] = [
       [0, -180, 0], [0, -80, 0], [0, 20, 0], [0, 120, 0], [0, 200, 0],
       [0, -300, Math.PI], [0, -390, Math.PI], [0, -475, Math.PI],
-      [-180, -225, 0], [-230, -225, 0], [-280, -212, 0], [-330, -225, 0],
+      [-180, -225, 0], [-230, -225, 0], [-280, -212, 0], [-330, -225, 0], [-380, -225, 0], [-430, -225, 0],
       [195, 125, 0], [245, 105, 0],
       [200, -220, Math.PI / 2], [290, -220, Math.PI / 2],
     ];

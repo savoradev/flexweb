@@ -47,6 +47,7 @@ export const MotorsportCluster = forwardRef<MotorsportClusterHandle, MotorsportC
     const lastText = useRef({
       rpm: '',
       spd: '',
+      gear: '',
       unit: '',
       fuel: '',
       fuelLow: false,
@@ -59,6 +60,7 @@ export const MotorsportCluster = forwardRef<MotorsportClusterHandle, MotorsportC
     const rpmDigitsRef = useRef<HTMLSpanElement | null>(null);
     const spdDigitsRef = useRef<HTMLSpanElement | null>(null);
     const spdUnitRef = useRef<HTMLSpanElement | null>(null);
+    const gearTextRef = useRef<SVGTextElement | null>(null);
 
     const fuelNeedleRef = useRef<SVGGElement | null>(null);
     const tempNeedleRef = useRef<SVGGElement | null>(null);
@@ -117,6 +119,12 @@ export const MotorsportCluster = forwardRef<MotorsportClusterHandle, MotorsportC
         if (spdDigitsRef.current && c.spd !== spdStr) {
           c.spd = spdStr;
           spdDigitsRef.current.textContent = spdStr;
+        }
+        const gearStr = tel.gear || 'N';
+        if (gearTextRef.current && c.gear !== gearStr) {
+          c.gear = gearStr;
+          gearTextRef.current.textContent = gearStr;
+          gearTextRef.current.setAttribute('fill', gearStr === 'R' ? '#ef4444' : gearStr === 'N' ? '#94a3b8' : '#f59e0b');
         }
         const unitStr = mph ? 'MPH' : 'KM/H';
         if (spdUnitRef.current && c.unit !== unitStr) {
@@ -299,8 +307,33 @@ export const MotorsportCluster = forwardRef<MotorsportClusterHandle, MotorsportC
                 </g>
               );
             })}
-            <text x={spdCx} y={spdCy - 30} textAnchor="middle" fill="rgba(226,232,240,0.78)" fontSize="9.5" fontWeight="600">
+            <text x={spdCx} y={spdCy - 38} textAnchor="middle" fill="rgba(226,232,240,0.72)" fontSize="8.5" fontWeight="600">
               {speedUnitLabel}
+            </text>
+
+            {/* Recessed Motorsport Gear Indicator Badge (N / R / D1–D7 / 1–7) */}
+            <rect
+              x={spdCx - 19}
+              y={spdCy + 16}
+              width="38"
+              height="21"
+              rx="4.5"
+              fill="#0c0e12"
+              stroke="rgba(245, 158, 11, 0.45)"
+              strokeWidth="1.2"
+            />
+            <text
+              ref={gearTextRef}
+              x={spdCx}
+              y={spdCy + 31}
+              textAnchor="middle"
+              fill="#94a3b8"
+              fontSize="13.5"
+              fontWeight="800"
+              fontFamily="'JetBrains Mono', monospace"
+              letterSpacing="0.04em"
+            >
+              N
             </text>
 
             {/* Right Pod Red Speed Needle with subtle center glow */}

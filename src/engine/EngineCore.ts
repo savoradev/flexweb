@@ -208,7 +208,6 @@ export class EngineCore {
   private secondaryPreloadScheduled = false;
   private paintByCar: Record<string, number> = {};
   private readonly isMobilePhone: boolean;
-  private shadowFrameCounter = 0;
   private blobShadow: Mesh | null = null;
   private mobileReflBaked = false;
   /** Zero-cost weather hook (0 = Off: skips all weather/rain updates & shader work). */
@@ -1263,19 +1262,19 @@ export class EngineCore {
 
     if (!this.renderer.shadowMap.enabled) return;
 
-    // Track vehicle X, Y, Z so shadow never clips on ramps/jumps; avoid wasting shadow passes on 4mm idle micro-vibrations
+    // Track vehicle X, Y, Z every frame while moving so the shadow follows seamlessly with zero lag
     const moved =
       Number.isNaN(this.lastShadowX) ||
-      Math.abs(ox - this.lastShadowX) > 0.035 ||
-      Math.abs(oy - this.lastShadowY) > 0.035 ||
-      Math.abs(oz - this.lastShadowZ) > 0.035 ||
-      Math.abs(yaw - this.lastShadowYaw) > 0.015 ||
-      this.vehicle.solver.lastImpact > 0.25;
+      Math.abs(ox - this.lastShadowX) > 0.005 ||
+      Math.abs(oy - this.lastShadowY) > 0.005 ||
+      Math.abs(oz - this.lastShadowZ) > 0.005 ||
+      Math.abs(yaw - this.lastShadowYaw) > 0.004 ||
+      this.vehicle.solver.lastImpact > 0.2;
 
-    const frameAllow = !this.constrained || ((this.shadowFrameCounter++ & 1) === 0);
-    if (moved && (frameAllow || Number.isNaN(this.lastShadowX))) {
+    if (moved) {
       this.dirLight.position.set(ox + 18, oy + 28, oz + 16);
       this.dirLight.target.position.set(ox, oy, oz);
+      this.dirLight.updateMatrixWorld();
       this.dirLight.target.updateMatrixWorld();
       this.renderer.shadowMap.needsUpdate = true;
       this.lastShadowX = ox;

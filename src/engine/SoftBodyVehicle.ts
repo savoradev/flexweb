@@ -239,6 +239,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   private readonly doorLNodes: { low: number[]; high: number[] };
   private readonly doorRNodes: { low: number[]; high: number[] };
   private readonly bodyNodeList: Uint16Array;
+  private readonly engineNodes: Uint16Array;
   private readonly isLatchBeam: Uint8Array;
   private readonly glassShattered = new Uint8Array(4); // 0: windshield, 1: left, 2: right, 3: rear
   private readonly engineMount = new Group();
@@ -1065,6 +1066,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
     for (const r of this.refNodes) for (let k = 0; k < 3; k++) this.refRestCentroid[k] += this.restLocal[r * 3 + k] / 4;
     this.bodyNodeList = new Uint16Array(coreBodyIdx);
+    const engIdx: number[] = [];
+    for (let i = 0; i < n; i++) if (nodes[i].group === NODE_ENGINE) engIdx.push(i);
+    this.engineNodes = new Uint16Array(engIdx);
     this.renderWorld = this.solver.pool.f32(n * 3);
     this.renderLocal = this.solver.pool.f32(n * 3);
 
@@ -1507,16 +1511,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         drive = throttle;
       }
     }
-    const autoHold = !this.lateralSledActive && Math.abs(drive) < 0.02 && Math.abs(vForward) < 0.85 && this.autopilotSpeed === 0;
+    const autoHold = !this.lateralSledActive && Math.abs(drive) < 0.02 && Math.abs(vForward) < 0.22 && this.autopilotSpeed === 0;
 
     // ---- Precision Speed-Sensitive Steering + Self-Aligning Torque (Pneumatic Trail / Auto Counter-Steer)
     const vSteer = Math.abs(vForward);
     const rackEfficiency = Math.max(0.28, 1 - this.steeringDmg * 0.72);
-    // Preserve full 46 deg (0.80 rad) drift lock up to ~65 km/h, tapering cleanly above 120 km/h for highway poise
+    // Responsive 44.7 deg (0.78 rad) drift counter-steer lock at low/mid speed, tapering cleanly above 120 km/h
     const highSpeedTaper = vSteer <= 18.0
       ? 1.0 - (vSteer / 18.0) * 0.08
       : 0.92 / (1 + Math.pow((vSteer - 18.0) / 17.5, 1.45));
-    const maxSteer = Math.max(0.21, 0.80 * highSpeedTaper) * rackEfficiency;
+    const maxSteer = Math.max(0.20, 0.78 * highSpeedTaper) * rackEfficiency;
 
     // Body slip angle beta (+ when velocity is to the left of nose, - when sliding left with rear out right)
     const bodyBeta = vForward > 3.2 ? Math.atan2(vBodyLat, Math.max(vForward, 2.5)) : 0;
@@ -1549,14 +1553,14 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       this.steerAngle += Math.max(-steerRate, Math.min(steerRate, rawTarget - this.steerAngle));
     }
 
-    // True Ackermann geometry: inner front wheel turns tighter than outer wheel around the turn center
+    // True Ackermann geometry: inner front wheel turns tighter than outer wheel, capped to avoid fender clipping
     const wheelbase = Math.max(2.0, this.profile.frontAxleZ - this.profile.rearAxleZ);
     const trackHalf = this.profile.trackHalf;
     const trackWidth = Math.max(1.2, trackHalf * 2);
     let steerFL = 0, steerFR = 0;
     if (Math.abs(this.steerAngle) > 1e-4) {
       const turnR = wheelbase / Math.tan(Math.abs(this.steerAngle));
-      const inner = Math.atan(wheelbase / Math.max(0.68, turnR - trackHalf));
+      const inner = Math.min(0.72, Math.atan(wheelbase / Math.max(0.68, turnR - trackHalf)));
       const outer = Math.atan(wheelbase / (turnR + trackHalf));
       if (this.steerAngle > 0) {
         steerFL = inner;
@@ -1606,8 +1610,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     if (coupledRpmNow > effectiveRedline + 60 && !this.lateralSledActive) {
       driveForce -= Math.sign(vForward || this.gear) * Math.min(3600, (coupledRpmNow - effectiveRedline) * 4.5);
     }
-    if (this.gear === 1 && drive < 0.02 && brakeIn < 0.02 && vForward > 2.5 && !this.lateralSledActive) {
-      driveForce -= gRatio * (180 + vForward * 14);
+    // Gentle realistic free-roll engine compression drag (no artificial auto-braking when releasing throttle!)
+    if (this.gear === 1 && drive < 0.02 && brakeIn < 0.02 && vForward > 4.0 && !this.lateralSledActive) {
+      driveForce -= gRatio * (20 + vForward * 1.5);
     }
     const massShare = this.totalMass / 4;
     const nomWheelLoad = massShare * 9.81;
@@ -1821,16 +1826,17 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const gnx = wGnx[w], gny = wGny[w], gnz = wGnz[w], gmu = wGmu[w];
       const avx = wAvx[w], avy = wAvy[w], avz = wAvz[w];
 
-      // Effective dynamic vertical load Fz including ARB & G-force weight transfer
+      // Blended dynamic vertical load Fz (soft-body springs already lean physically, so blend ARB + G-force gently without zeroing inside wheel)
       const latRollShare = W.front ? 0.54 : 0.46;
       const dFzLong = W.front ? -dFzLongWheel : dFzLongWheel;
       const dFzLat = (W.left ? -1 : 1) * dFzLatTotal * latRollShare;
-      const FzEff = Math.max(0, Fs + wArbLoad[w] + dFzLong + dFzLat);
+      const rawFzEff = Fs + wArbLoad[w] * 0.25 + dFzLong * 0.35 + dFzLat * 0.30;
+      const FzEff = Math.max(Fs * 0.48, Math.min(Fs * 1.52, rawFzEff));
       W.load = FzEff;
 
-      // Realistic tire load sensitivity (diminishing grip returns under heavy load; unloaded inside tire loses bite)
+      // Realistic tire load sensitivity (diminishing grip returns under heavy load)
       const loadRatio = FzEff / Math.max(500, nomWheelLoad);
-      const loadSensitivity = Math.max(0.78, Math.min(1.12, 1 / (1 + 0.032 * (loadRatio - 1))));
+      const loadSensitivity = Math.max(0.84, Math.min(1.08, 1 / (1 + 0.025 * (loadRatio - 1))));
 
       // Wheel heading projected onto ground plane
       const cs = Math.cos(W.steer), sn = Math.sin(W.steer);
@@ -1845,19 +1851,19 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const vLat = avx * lx + avy * ly + avz * lz;
 
       // Camber bite on turn-in, bent suspension penalty, flat tire penalty, surface wetness
-      const camberBite = 1 + Math.min(0.06, Math.abs(W.camberDyn) * 0.45);
+      const camberBite = 1 + Math.min(0.05, Math.abs(W.camberDyn) * 0.40);
       const camberPenalty = 1 - Math.min(0.32, Math.abs(W.bentCamber) * 0.75);
       const flatPenalty = 1 - W.tyreFlat * 0.44;
-      const driftFrontBoost = (W.front && hbActiveGlobal) ? 1.08 : 1.0;
+      const driftFrontBoost = (W.front && (hbActiveGlobal || Math.abs(bodyBeta) > 0.14)) ? 1.12 : 1.0;
       const muEff = this.tireMu * gmu * wetGrip * camberBite * camberPenalty * flatPenalty * driftFrontBoost;
       const Fmax = muEff * FzEff * loadSensitivity;
 
-      // ---- Slip Angle (α) & Simplified Pacejka Magic Formula (peaks ~9 deg, smooth progressive drift drop-off)
-      const slipAngle = Math.atan2(vLat, Math.max(Math.abs(vLong), 1.8));
+      // ---- Slip Angle (α) & Balanced Pacejka Curve (wide, predictable drift sweet spot with zero snap-spin!)
+      const slipAngle = Math.atan2(vLat, Math.max(Math.abs(vLong), 2.1));
       W.slip = slipAngle;
-      const pacejkaB = W.front ? 8.6 : 7.6;
-      const pacejkaC = !W.front ? (Math.abs(slipAngle) > 0.18 ? 1.56 : 1.46) : 1.44;
-      const pacejkaE = 0.25;
+      const pacejkaB = W.front ? 8.2 : 7.4;
+      const pacejkaC = !W.front && Math.abs(slipAngle) > 0.24 ? 1.28 : 1.42;
+      const pacejkaE = 0.18;
       const bx = pacejkaB * slipAngle;
       const pacejkaLat = Math.sin(pacejkaC * Math.atan(bx - pacejkaE * (bx - Math.atan(bx))));
       let Fy = -Fmax * pacejkaLat;
@@ -1874,36 +1880,31 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       // ---- Longitudinal Drive / Brake / TCS / ESC / Handbrake + Dynamic Wheel Spin (ω & Slip Ratio κ)
       const axDmg = this.axleDmg[w];
       const wheelV = W.omega * effRadius;
-      let kappa = (wheelV - vLong) / Math.max(Math.abs(vLong), 2.0);
-      kappa = Math.max(-1.5, Math.min(1.5, kappa));
+      let kappa = (wheelV - vLong) / Math.max(Math.abs(vLong), 2.2);
+      kappa = Math.max(-1.2, Math.min(1.2, kappa));
 
       let Fx = 0;
       let wheelTorque = 0;
       if (W.driven) {
         const halfShaftFactor = axDmg > 0.78 ? 0 : Math.max(0.15, 1 - axDmg * 0.88);
         let df = driveForce * 0.5 * halfShaftFactor;
-        // TCS ON: smoothly limit drive force right at optimal peak traction (~94% Fmax) for fast, planted acceleration without wheelspin!
-        // TCS OFF: full unrestricted torque allows wheelspin, burnouts, and power-oversteer drifts.
         if (this.tcsEnabled && !hbActiveGlobal && Math.abs(drive) > 0.12) {
-          const tractionCap = Fmax * (Math.abs(slipAngle) > 0.24 ? 0.76 : 0.95);
+          const tractionCap = Fmax * (Math.abs(slipAngle) > 0.24 ? 0.78 : 0.95);
           if (Math.abs(df) > tractionCap) {
             this.tcsActive = true;
             df = Math.sign(df) * tractionCap;
           }
         }
-        // ESC gently trims throttle during active yaw stabilization
         if (this.escActive && Math.abs(drive) > 0.2) {
           df *= 0.78;
         }
-        // RWD power-oversteer rear swing: when TCS is OFF (or sliding under throttle), rear lateral grip softens naturally
-        if (!W.front && !hbActiveGlobal && drive > 0.30 && (!this.tcsEnabled || Math.abs(slipAngle) > 0.16)) {
-          const swingSoften = !this.tcsEnabled ? 0.74 : 0.88;
-          Fy *= swingSoften;
+        // Smooth RWD power-slide balance: throttle softens rear lateral grip progressively without snapping
+        if (!W.front && !hbActiveGlobal && drive > 0.35 && (!this.tcsEnabled || Math.abs(slipAngle) > 0.18)) {
+          Fy *= !this.tcsEnabled ? 0.78 : 0.88;
         }
         Fx += df;
-        // Excess torque above tire grip spins the wheel; below grip limit, tire rolls cleanly with the road
-        const excessTorque = Math.max(0, Math.abs(df) - Fmax * (this.tcsEnabled ? 0.96 : 0.72)) * Math.sign(df);
-        wheelTorque += excessTorque * effRadius * (!this.tcsEnabled ? 1.45 : 0.35);
+        const excessTorque = Math.max(0, Math.abs(df) - Fmax * (this.tcsEnabled ? 0.96 : 0.78)) * Math.sign(df);
+        wheelTorque += excessTorque * effRadius * (!this.tcsEnabled ? 1.15 : 0.35);
       }
 
       const brakeBias = W.front ? 0.62 : 0.38;
@@ -1928,36 +1929,32 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       if (!W.front && inp.handbrake > 0) {
         W.omega = 0;
         kappa = Math.abs(vLong) > 0.5 ? -Math.sign(vLong) : 0;
-        const hbBrk = Math.abs(this.steerAngle) > 0.08 ? Fmax * 0.58 : Fmax * 0.88;
+        const hbBrk = Math.abs(this.steerAngle) > 0.08 ? Fmax * 0.54 : Fmax * 0.86;
         Fx = -Math.sign(vLong) * Math.min(hbBrk, longCancel);
-        Fy *= Math.abs(vForward) > 4.0 ? 0.18 : 0.34;
+        Fy *= Math.abs(vForward) > 4.0 ? 0.22 : 0.36;
         if (Math.abs(this.steerAngle) > 0.06 && Math.abs(vForward) > 5.0) {
-          const kick = -Math.sign(this.steerAngle) * Math.min(1, Math.abs(this.steerAngle) * 2.2) * Math.min(1, Math.abs(vForward) / 14) * Fmax * 0.36;
+          const kick = -Math.sign(this.steerAngle) * Math.min(1, Math.abs(this.steerAngle) * 2.2) * Math.min(1, Math.abs(vForward) / 14) * Fmax * 0.32;
           Fy += kick;
         }
       } else {
-        // Dynamic wheel angular velocity integration (rolls cleanly under TCS ON, spins freely under TCS OFF)
         const targetOmega = vLong / Math.max(0.18, effRadius);
-        const roadReactionGain = (W.driven && !this.tcsEnabled && Math.abs(drive) > 0.35) ? 0.012 : 0.045;
-        const roadReactionTorque = -(W.omega - targetOmega) * Math.max(22, Fmax * effRadius * roadReactionGain);
+        const roadReactionGain = (W.driven && !this.tcsEnabled && Math.abs(drive) > 0.35) ? 0.022 : 0.048;
+        const roadReactionTorque = -(W.omega - targetOmega) * Math.max(24, Fmax * effRadius * roadReactionGain);
         const dOmega = ((wheelTorque + roadReactionTorque) / wheelInertia) * h;
         W.omega += dOmega;
-        // Clamp wheelspin to realistic drivetrain ceiling
-        const maxSpin = Math.max(Math.abs(targetOmega) + (this.tcsEnabled ? 4 : 32), this.tcsEnabled ? 40 : 82);
+        const maxSpin = Math.max(Math.abs(targetOmega) + (this.tcsEnabled ? 4 : 24), this.tcsEnabled ? 40 : 72);
         if (W.omega > maxSpin) W.omega = maxSpin;
         else if (W.omega < -maxSpin) W.omega = -maxSpin;
-        // Recompute live slip ratio κ from updated ω
-        kappa = Math.max(-1.5, Math.min(1.5, (W.omega * effRadius - vLong) / Math.max(Math.abs(vLong), 2.0)));
+        kappa = Math.max(-1.2, Math.min(1.2, (W.omega * effRadius - vLong) / Math.max(Math.abs(vLong), 2.2)));
       }
       W.slipRatio = kappa;
 
-      // Clean coasting rolling resistance (no phantom braking when engine, axles, or tires break)
-      Fx -= vLong * 10;
+      // Light realistic tire rolling resistance (smooth free coasting when releasing throttle)
+      Fx -= vLong * 2.2;
 
-      // ---- Combined-Slip Friction Ellipse: sqrt((Fx/FmaxLong)² + (Fy/FmaxLat)²) <= 1
-      // High longitudinal slip (wheelspin / lockup) progressively eats into lateral grip (realistic power-oversteer!)
+      // ---- Combined-Slip Friction Ellipse: smooth lateral-longitudinal coupling (controllable power-oversteer)
       const FmaxLong = Fmax * 1.05;
-      const FmaxLat = Fmax * (1 - Math.min(0.55, Math.abs(kappa) * 0.52));
+      const FmaxLat = Fmax * (1 - Math.min(0.32, Math.abs(kappa) * 0.30));
       if (FmaxLong > 1 && FmaxLat > 1) {
         const nx = Fx / FmaxLong;
         const ny = Fy / FmaxLat;
@@ -1980,14 +1977,30 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       totalLongForce += Fx * cs - Fy * sn;
       totalLatForce += Fy * cs + Fx * sn;
 
+      // Route horizontal tire forces strictly to stiff structural floor/longeron nodes (wn[0], wn[2])
+      // and vertical suspension load mostly to floor (85%) so cornering never bends or twists outer fenders/bumpers!
       const wn = W.nodes, ww = W.weights;
-      const Fxw = gnx * Fs + fwx * Fx + lx * Fy;
-      const Fyw = gny * Fs + fwy * Fx + ly * Fy;
-      const Fzw = gnz * Fs + fwz * Fx + lz * Fy;
-      for (let k = 0; k < 4; k++) {
-        const i = wn[k], q = ww[k];
-        fx[i] += Fxw * q; fy[i] += Fyw * q; fz[i] += Fzw * q;
-      }
+      const floorSum = (ww[0] + ww[2]) || 1;
+      const wf0 = ww[0] / floorSum;
+      const wf2 = ww[2] / floorSum;
+      const Fhx = fwx * Fx + lx * Fy;
+      const Fhy = fwy * Fx + ly * Fy;
+      const Fhz = fwz * Fx + lz * Fy;
+      const Fvx = gnx * Fs, Fvy = gny * Fs, Fvz = gnz * Fs;
+
+      const i0 = wn[0], i1 = wn[1], i2 = wn[2], i3 = wn[3];
+      fx[i0] += Fhx * wf0 + Fvx * wf0 * 0.85;
+      fy[i0] += Fhy * wf0 + Fvy * wf0 * 0.85;
+      fz[i0] += Fhz * wf0 + Fvz * wf0 * 0.85;
+      fx[i2] += Fhx * wf2 + Fvx * wf2 * 0.85;
+      fy[i2] += Fhy * wf2 + Fvy * wf2 * 0.85;
+      fz[i2] += Fhz * wf2 + Fvz * wf2 * 0.85;
+
+      const midSum = (ww[1] + ww[3]) || 1;
+      const wm1 = (ww[1] / midSum) * 0.15;
+      const wm3 = (ww[3] / midSum) * 0.15;
+      fx[i1] += Fvx * wm1; fy[i1] += Fvy * wm1; fz[i1] += Fvz * wm1;
+      fx[i3] += Fvx * wm3; fy[i3] += Fvy * wm3; fz[i3] += Fvz * wm3;
     }
 
     // ---- Anti-Dive & Anti-Squat Pitch/Roll Suspension Couple (realistic dive/squat without bumper-to-asphalt clipping)
@@ -2260,17 +2273,70 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
       }
     }
+    // Zero-GC Hood-vs-Engine Block collision: prevents hood nodes from clipping through the solid engine block
+    if (this.engineNodes.length > 0 && this.parts[0].state !== 'detached') {
+      const ox = F[0], oy = F[1], oz = F[2];
+      let eMinX = 1e9, eMaxX = -1e9, eTopY = -1e9, eMinZ = 1e9, eMaxZ = -1e9;
+      for (let e = 0; e < this.engineNodes.length; e++) {
+        const ei = this.engineNodes[e];
+        const dx = px[ei] - ox, dy = py[ei] - oy, dz = pz[ei] - oz;
+        const lx = dx * Xx + dy * Xy + dz * Xz;
+        const ly = dx * Yx + dy * Yy + dz * Yz;
+        const lz = dx * Zx + dy * Zy + dz * Zz;
+        if (lx < eMinX) eMinX = lx;
+        if (lx > eMaxX) eMaxX = lx;
+        if (ly > eTopY) eTopY = ly;
+        if (lz < eMinZ) eMinZ = lz;
+        if (lz > eMaxZ) eMaxZ = lz;
+      }
+      eMinX -= 0.14; eMaxX += 0.14;
+      eMinZ -= 0.14; eMaxZ += 0.14;
+      const minHoodY = eTopY + 0.085;
+      for (let c = 0; c < this.hoodColumns.length; c++) {
+        const col = this.hoodColumns[c];
+        for (let rIdx = 0; rIdx < col.length; rIdx++) {
+          const ni = col[rIdx];
+          const dx = px[ni] - ox, dy = py[ni] - oy, dz = pz[ni] - oz;
+          const lx = dx * Xx + dy * Xy + dz * Xz;
+          if (lx < eMinX || lx > eMaxX) continue;
+          const lz = dx * Zx + dy * Zy + dz * Zz;
+          if (lz < eMinZ || lz > eMaxZ) continue;
+          const ly = dx * Yx + dy * Yy + dz * Yz;
+          if (ly < minHoodY) {
+            const pen = Math.min(0.12, minHoodY - ly);
+            px[ni] += Yx * pen * 0.65;
+            py[ni] += Yy * pen * 0.65;
+            pz[ni] += Yz * pen * 0.65;
+            const relVy = (vx[ni] - bvx) * Yx + (vy[ni] - bvy) * Yy + (vz[ni] - bvz) * Yz;
+            if (relVy < 0) {
+              vx[ni] -= Yx * relVy * 0.85;
+              vy[ni] -= Yy * relVy * 0.85;
+              vz[ni] -= Yz * relVy * 0.85;
+            }
+            const pushF = pen * 9500;
+            fx[ni] += Yx * pushF;
+            fy[ni] += Yy * pushF;
+            fz[ni] += Yz * pushF;
+          }
+        }
+      }
+    }
   }
 
   private applyAntiRollForce(a: number, b: number, f: number, Yx: number, Yy: number, Yz: number): void {
     const A = this.wheels[a], B = this.wheels[b];
     const fx = this.solver.fx, fy = this.solver.fy, fz = this.solver.fz;
-    for (let k = 0; k < 4; k++) {
-      const i = A.nodes[k], q = A.weights[k] * f;
-      fx[i] += Yx * q; fy[i] += Yy * q; fz[i] += Yz * q;
-      const j = B.nodes[k], r = B.weights[k] * f;
-      fx[j] -= Yx * r; fy[j] -= Yy * r; fz[j] -= Yz * r;
-    }
+    const sumA = (A.weights[0] + A.weights[2]) || 1;
+    const qa0 = (A.weights[0] / sumA) * f, qa2 = (A.weights[2] / sumA) * f;
+    const ia0 = A.nodes[0], ia2 = A.nodes[2];
+    fx[ia0] += Yx * qa0; fy[ia0] += Yy * qa0; fz[ia0] += Yz * qa0;
+    fx[ia2] += Yx * qa2; fy[ia2] += Yy * qa2; fz[ia2] += Yz * qa2;
+
+    const sumB = (B.weights[0] + B.weights[2]) || 1;
+    const qb0 = (B.weights[0] / sumB) * f, qb2 = (B.weights[2] / sumB) * f;
+    const ib0 = B.nodes[0], ib2 = B.nodes[2];
+    fx[ib0] -= Yx * qb0; fy[ib0] -= Yy * qb0; fz[ib0] -= Yz * qb0;
+    fx[ib2] -= Yx * qb2; fy[ib2] -= Yy * qb2; fz[ib2] -= Yz * qb2;
   }
 
   /** One fixed physics step (strictly zero heap allocations). */
@@ -3405,9 +3471,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         ? 'N'
         : this.gear === -1
           ? 'R'
-          : 'D';
+          : `D${this.autoGear}`;
     } else if (this.transmissionMode === 'semi') {
-      T.gear = this.manualGear === 0 ? 'N' : this.manualGear === -1 ? 'R' : 'D';
+      T.gear = this.manualGear === 0 ? 'N' : this.manualGear === -1 ? 'R' : `D${this.autoGear}`;
     } else {
       T.gear = this.manualGear === 0 ? 'N' : this.manualGear === -1 ? 'R' : String(this.manualGear);
     }
