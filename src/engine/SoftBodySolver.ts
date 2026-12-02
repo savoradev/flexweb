@@ -71,7 +71,7 @@ export const DEFAULT_ZONES: ZoneParams[] = [
   /* 1: Longeron       */ { spring: 3.5e6, damp: 8600, plasticThreshold: 0.015, hardening: 0.24, breakStrain: 0 },
   /* 2: Crumple        */ { spring: 1.75e6, damp: 7800, plasticThreshold: 0.0075, hardening: 0.09, breakStrain: 0 },
   /* 3: Fender         */ { spring: 4.8e5, damp: 2800, plasticThreshold: 0.0048, hardening: 0.07, breakStrain: 0 },
-  /* 4: Hood           */ { spring: 5.4e5, damp: 5200, plasticThreshold: 0.0058, hardening: 0.12, breakStrain: 0 },
+  /* 4: Hood           */ { spring: 5.4e5, damp: 8800, plasticThreshold: 0.0058, hardening: 0.12, breakStrain: 0 },
   /* 5: Trunk          */ { spring: 1.45e6, damp: 6500, plasticThreshold: 0.020, hardening: 0.22, breakStrain: 0 },
   /* 6: Bumper         */ { spring: 1.65e6, damp: 10800, plasticThreshold: 0.030, hardening: 0.42, breakStrain: 0 },
   /* 7: Hinge          */ { spring: 1.9e6, damp: 2800, plasticThreshold: 0.048, hardening: 0.0, breakStrain: 0.42 },
@@ -635,14 +635,21 @@ export class SoftBodySolver {
         const excess = (Math.abs(lamEl) - deformCap) * denomEl;
         const oldL = L;
         // Accordion buckling in crumple zones & longitudinal hood columns absorbs axial compression plastically (minimal rubbery bounce)
+        // Stamped sheet-metal panels (hood / trunk lid) use a high plasticity ratio (~0.88–0.92): almost all
+        // yield excess becomes permanent set, leaving very little elastic springback to "jelly" around.
         const isHoodAxialBuckle = (fl & BEAM_HOOD_LONG) !== 0 && sign > 0;
+        const isSheetPanel = z === Zone.Hood || z === Zone.Trunk;
         const buckleRelax = isHoodAxialBuckle
-          ? 0.90
-          : (z === Zone.Crumple && sign > 0)
-            ? 0.88
-            : (z === Zone.Fender && sign > 0)
-              ? 0.84
-              : 0.78;
+          ? 0.92
+          : z === Zone.Hood
+            ? 0.90
+            : z === Zone.Trunk
+              ? 0.88
+              : (z === Zone.Crumple && sign > 0)
+                ? 0.88
+                : (z === Zone.Fender && sign > 0)
+                  ? 0.84
+                  : 0.78;
         L -= sign * (excess + (deformCap * buckleRelax) * denomEl);
         if (L < minL) L = minL;
         else if (L > maxL) L = maxL;
@@ -680,7 +687,8 @@ export class SoftBodySolver {
         }
 
         lambda[j] = lamEl;
-        const gYield = gamma * 2.6;
+        // Near-critical damping while a sheet panel is yielding: it bends crisply once and does not rebound
+        const gYield = gamma * (isSheetPanel ? 4.2 : 2.6);
         const dlDamp = (-gYield * vrel) / ((1 + gYield) * w + alpha);
         corr = (lamEl - prevLam) + dlDamp;
       }

@@ -17,6 +17,8 @@ import { GlassShatterSystem } from './GlassShatterSystem';
 import { FluidEmitFrame, FluidLeakSystem } from './FluidLeakSystem';
 
 const GEAR_RATIOS = [3.55, 2.42, 1.78, 1.36, 1.08, 0.88, 0.72] as const;
+/** Front-latch release threshold (normal impact speed in m/s on a front node, ~38 km/h). Below this the hood stays locked flat. */
+const HOOD_LATCH_BREAK_IMPULSE = 10.5;
 
 let sharedTailGlowTex: CanvasTexture | null = null;
 function getSharedTaillightGlowTexture(): CanvasTexture {
@@ -311,6 +313,17 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   private readonly doorDent = new Float32Array(16);
   private readonly detachedPool: DetachedPartSlot[] = createDetachedPartPool();
   private readonly debrisQueryIds = new Int32Array(16);
+  /** Hood / trunk / bumper node ids for the stamped sheet-metal settle pass (built once, lazily). */
+  private panelNodes: Int32Array | null = null;
+  /** Per panel node role: 0 = hood interior, 1 = hood cowl hinge row, 2 = hood front latch edge, 3 = trunk, 4 = trunk hinge row, 5 = bumper. */
+  private panelRole: Uint8Array | null = null;
+  /** Previous-frame car-local position of each panel node (relative-velocity damping in the body frame). */
+  private panelPrevLocal: Float32Array | null = null;
+  private panelPrevValid = false;
+  private hoodHingeZ = 0;
+  private trunkHingeZ = 0;
+  /** True when a hood / front-bumper / front-body node is in obstacle contact on this frame. */
+  private frontContactNow = false;
   private spoilerGroup: Group | null = null;
   private spoilerPivot: [number, number, number] = [0, 0, 0];
   private spoilerDeploy = 0;
@@ -1381,6 +1394,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.doorAngle.fill(0);
     this.doorAngVel.fill(0);
     this.doorDent.fill(0);
+    this.panelPrevValid = false;
+    this.frontContactNow = false;
     this.steerAngle = 0;
     this.gear = 1;
     this.autoGear = 1;
@@ -2317,8 +2332,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
               const restLocalY = R[ni * 3 + 1];
               const curLocalY = (px[ni] - ox) * Yx + (py[ni] - oy) * Yy + (pz[ni] - oz) * Yz;
               const relVy = (vx[ni] - bvx) * Yx + (vy[ni] - bvy) * Yy + (vz[ni] - bvz) * Yz;
-              // Aerodynamic wind lift pushes unlatched hood open as car moves forward, damped smoothly when stationary
-              let fY = aeroWind * (r / (col.length - 1)) - relVy * 28;
+              // Aerodynamic wind lift pushes unlatched hood open as car moves forward, heavily damped when stationary
+              let fY = aeroWind * (r / (col.length - 1)) - relVy * 54;
               if (curLocalY < restLocalY - 0.01) {
                 const pen = (restLocalY - 0.01) - curLocalY;
                 fY += pen * 4200 - Math.min(0, relVy) * 160;
@@ -2439,7 +2454,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   step(dt: number): void {
     this.prevSpeed = this.speed;
     this.solver.step(dt);
-    this.stabilizeIsolatedPanels();
+    this.stabilizeIsolatedPanels(dt);
     const accelG = Math.abs((this.speed - this.prevSpeed) / dt) / 9.81;
     this.gFiltered += (accelG - this.gFiltered) * 0.25;
     if (accelG > this.peakG) this.peakG = accelG;
@@ -2667,7 +2682,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
   }
 
-  private stabilizeIsolatedPanels(): void {
+  private stabilizeIsolatedPanels(dt: number): void {
     const S = this.solver;
     const px = S.px, py = S.py, pz = S.pz;
     const vx = S.vx, vy = S.vy, vz = S.vz;
@@ -2686,10 +2701,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
     const frontZoneZ = this.profile.frontAxleZ - 0.15;
     const rearZoneZ = this.profile.rearAxleZ + 0.15;
+    this.frontContactNow = false;
     for (let i = 0; i < S.nodeCount; i++) {
       if (!S.cObstacle[i]) continue;
       const g = S.group[i];
-      if (!this.frontImpacted && (g === DeformGroup.Hood || g === DeformGroup.BumperF || (g === NODE_BODY && R[i * 3 + 2] > frontZoneZ))) {
+      const isFrontNode = g === DeformGroup.Hood || g === DeformGroup.BumperF || (g === NODE_BODY && R[i * 3 + 2] > frontZoneZ);
+      if (isFrontNode) this.frontContactNow = true;
+      if (!this.frontImpacted && isFrontNode) {
         this.frontImpacted = true;
       }
       if (!this.rearImpacted && (g === DeformGroup.Trunk || g === DeformGroup.BumperR || (g === NODE_BODY && R[i * 3 + 2] < rearZoneZ))) {
@@ -2856,6 +2874,191 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
       }
     }
+
+    this.settleSheetMetalPanels(dt);
+  }
+
+  /**
+   * Stamped sheet-metal settle pass (hood, trunk lid, hanging bumpers) — zero heap allocations.
+   * Works on each panel node's motion RELATIVE TO THE BODY FRAME (so it never fights yaw/roll of the car):
+   *  - near-critical damping of relative motion once the impact is over, plus a micro-oscillation clamp
+   *    (relative speed < 0.04 m/s → keep only 20 %), so a bent panel settles dead-still instead of wobbling;
+   *  - cowl hinge row held rigidly to the body while the hinges are intact;
+   *  - hood front latch edge held flat to the fenders while latched (no floating / jiggling);
+   *  - unlatched trunk lid limited between its closed seat and a ~42° check-strap stop;
+   *  - unclipped (hanging) bumpers drag on the ground with sliding friction until they tear off.
+   * Permanent plastic shape lives in the beam rest lengths, so the crumple / V-fold shape is preserved.
+   */
+  private settleSheetMetalPanels(dt: number): void {
+    if (!(dt > 0)) return;
+    const S = this.solver;
+    const R = this.restLocal;
+
+    // One-time lazy build of node lists (construction-time allocation only)
+    if (!this.panelNodes) {
+      let count = 0;
+      let tMaxZ = -1e9;
+      let hMinZ = 1e9;
+      for (let i = 0; i < S.nodeCount; i++) {
+        const g = S.group[i];
+        if (g === DeformGroup.Hood || g === DeformGroup.Trunk || g === DeformGroup.BumperF || g === DeformGroup.BumperR) count++;
+        if (g === DeformGroup.Trunk && R[i * 3 + 2] > tMaxZ) tMaxZ = R[i * 3 + 2];
+        if (g === DeformGroup.Hood && R[i * 3 + 2] < hMinZ) hMinZ = R[i * 3 + 2];
+      }
+      const ids = new Int32Array(count);
+      const role = new Uint8Array(count);
+      let k = 0;
+      for (let i = 0; i < S.nodeCount; i++) {
+        const g = S.group[i];
+        if (g === DeformGroup.Hood) {
+          let r = 0;
+          for (let c = 0; c < this.hoodColumns.length; c++) {
+            const col = this.hoodColumns[c];
+            if (col[0] === i) r = 1;
+            else if (col[col.length - 1] === i) r = 2;
+          }
+          ids[k] = i; role[k++] = r;
+        } else if (g === DeformGroup.Trunk) {
+          ids[k] = i; role[k++] = R[i * 3 + 2] > tMaxZ - 0.05 ? 4 : 3;
+        } else if (g === DeformGroup.BumperF || g === DeformGroup.BumperR) {
+          ids[k] = i; role[k++] = 5;
+        }
+      }
+      this.panelNodes = ids;
+      this.panelRole = role;
+      this.panelPrevLocal = new Float32Array(count * 3);
+      this.hoodHingeZ = hMinZ < 1e8 ? hMinZ : 0;
+      this.trunkHingeZ = tMaxZ;
+      this.panelPrevValid = false;
+    }
+
+    const ids = this.panelNodes;
+    const role = this.panelRole!;
+    const prev = this.panelPrevLocal!;
+    const px = S.px, py = S.py, pz = S.pz;
+    const vx = S.vx, vy = S.vy, vz = S.vz;
+    const F = this.frame;
+    const ox = F[0], oy = F[1], oz = F[2];
+    const Xx = F[3], Xy = F[4], Xz = F[5], Yx = F[6], Yy = F[7], Yz = F[8], Zx = F[9], Zy = F[10], Zz = F[11];
+    const invDt = 1 / dt;
+    const hoodState = this.parts[0].state;
+    const trunkState = this.parts[1].state;
+    const bfState = this.parts[2].state;
+    const brState = this.parts[3].state;
+    const activeImpact = S.lastImpact > 3.5;
+    const valid = this.panelPrevValid;
+    const world = S.world;
+    const gs = this.ground;
+    const groundFric = Math.max(0, 1 - 9.0 * dt);
+
+    for (let k = 0; k < ids.length; k++) {
+      const ni = ids[k];
+      const rl = role[k];
+      const o3 = k * 3;
+      const dxw = px[ni] - ox, dyw = py[ni] - oy, dzw = pz[ni] - oz;
+      const lx = dxw * Xx + dyw * Xy + dzw * Xz;
+      const ly = dxw * Yx + dyw * Yy + dzw * Yz;
+      const lz = dxw * Zx + dyw * Zy + dzw * Zz;
+      if (!Number.isFinite(lx) || !Number.isFinite(ly) || !Number.isFinite(lz)) continue;
+
+      const isHood = rl <= 2;
+      const isTrunk = rl === 3 || rl === 4;
+      const state = isHood ? hoodState : isTrunk ? trunkState : (S.group[ni] === DeformGroup.BumperF ? bfState : brState);
+      const impacted = isHood || S.group[ni] === DeformGroup.BumperF ? this.frontImpacted : this.rearImpacted;
+
+      if (state === 'detached' || S.nodeDetached[ni] !== 0 || !valid || !impacted) {
+        prev[o3] = lx; prev[o3 + 1] = ly; prev[o3 + 2] = lz;
+        continue;
+      }
+
+      // Hanging bumper: ground sliding friction (drags behind, loads the remaining clips until they tear)
+      if (rl === 5) {
+        if (state === 'unlatched' && world) {
+          world.groundAt(px[ni], pz[ni], gs);
+          if (py[ni] - (gs.h + S.radius[ni]) < 0.02) {
+            vx[ni] *= groundFric;
+            vz[ni] *= groundFric;
+          }
+        }
+        prev[o3] = lx; prev[o3 + 1] = ly; prev[o3 + 2] = lz;
+        continue;
+      }
+
+      const dlx = lx - prev[o3], dly = ly - prev[o3 + 1], dlz = lz - prev[o3 + 2];
+      const dl2 = dlx * dlx + dly * dly + dlz * dlz;
+      // Teleport / replay restore guard: never convert a huge jump into velocity
+      if (dl2 > 0.0625) {
+        prev[o3] = lx; prev[o3 + 1] = ly; prev[o3 + 2] = lz;
+        continue;
+      }
+      const relSpeed = Math.sqrt(dl2) * invDt;
+      const inContact = S.cObstacle[ni] !== 0;
+      let keep: number;
+      if (inContact) keep = 1;                         // let the collision solver crush it
+      else if (relSpeed < 0.04) keep = 0.2;            // micro-oscillation clamp (no jelly buzz)
+      else if (activeImpact) keep = 0.9;               // allow the crisp V-fold to form during impact
+      else keep = state === 'attached' ? 0.45 : 0.72;  // near-critical damping after impact
+
+      // (a) damping correction: removes (1 - keep) of the relative motion -> moves position AND velocity
+      const k1 = keep - 1;
+      let ex = dlx * k1, ey = dly * k1, ez = dlz * k1;
+      let nlx = lx + ex, nly = ly + ey, nlz = lz + ez;
+
+      // (b) positional constraints (hinge / latch / check-strap): position only, never injects velocity
+      const rx = R[ni * 3], ry = R[ni * 3 + 1], rz = R[ni * 3 + 2];
+      let cx = 0, cy = 0, cz = 0;
+      if (!inContact) {
+        if (rl === 1 || rl === 4) {
+          // Rigid cowl / deck hinge: held to the body while the hinge beams are intact
+          cx = (rx - nlx) * 0.6;
+          cy = (ry - nly) * 0.6;
+          cz = (rz - nlz) * 0.6;
+        } else if (rl === 2 && state === 'attached') {
+          // Latched hood front edge stays flat on the fenders/slam panel (may only be pushed down / back)
+          if (nly > ry + 0.012) cy = (ry + 0.012) - nly;
+        } else if (isHood && state === 'unlatched') {
+          // Unlatched hood hinge stop (~62° max opening) prevents clipping wildly through windshield or roof
+          const arm = Math.max(0.05, rz - this.hoodHingeZ);
+          const minY = ry - 0.015;
+          const maxY = ry + 0.88 * arm;
+          if (nly < minY) cy = minY - nly;
+          else if (nly > maxY) cy = maxY - nly;
+        } else if (isTrunk && state === 'unlatched') {
+          const arm = Math.max(0.05, this.trunkHingeZ - rz);
+          const minY = ry - 0.02;
+          const maxY = ry + 0.9 * arm; // ~42° check-strap stop
+          if (nly < minY) cy = minY - nly;
+          else if (nly > maxY) cy = maxY - nly;
+        }
+      }
+
+      // Bound the total per-frame correction (5 cm) for stability
+      const t2 = (ex + cx) * (ex + cx) + (ey + cy) * (ey + cy) + (ez + cz) * (ez + cz);
+      if (t2 > 0.0025) {
+        const s = 0.05 / Math.sqrt(t2);
+        ex *= s; ey *= s; ez *= s;
+        cx *= s; cy *= s; cz *= s;
+      }
+      const tx = ex + cx, ty = ey + cy, tz = ez + cz;
+      const wpx = Xx * tx + Yx * ty + Zx * tz;
+      const wpy = Xy * tx + Yy * ty + Zy * tz;
+      const wpz = Xz * tx + Yz * ty + Zz * tz;
+      const wvx = (Xx * ex + Yx * ey + Zx * ez) * invDt;
+      const wvy = (Xy * ex + Yy * ey + Zy * ez) * invDt;
+      const wvz = (Xz * ex + Yz * ey + Zz * ez) * invDt;
+      if (
+        Number.isFinite(wpx) && Number.isFinite(wpy) && Number.isFinite(wpz) &&
+        Number.isFinite(wvx) && Number.isFinite(wvy) && Number.isFinite(wvz)
+      ) {
+        px[ni] += wpx; py[ni] += wpy; pz[ni] += wpz;
+        vx[ni] += wvx; vy[ni] += wvy; vz[ni] += wvz;
+        nlx = lx + tx; nly = ly + ty; nlz = lz + tz;
+      } else {
+        nlx = lx; nly = ly; nlz = lz;
+      }
+      prev[o3] = nlx; prev[o3 + 1] = nly; prev[o3 + 2] = nlz;
+    }
+    this.panelPrevValid = true;
   }
 
   private spawnWindowBurst(localX: number, localY: number, localZ: number, outNx: number, outNy: number, outNz: number, count: number): void {
@@ -2950,7 +3153,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
         let latchBroken = 0;
         for (let k = 0; k < p.latchBeams.length; k++) if (flags[p.latchBeams[k]] & BEAM_BROKEN) latchBroken++;
-        if (latchBroken > 0) {
+        // Crisp latch release: below the threshold the hood stays locked flat (no partial / floating latch state)
+        const latchImpulseHit = p.state === 'attached' && this.frontContactNow && S.lastImpact > HOOD_LATCH_BREAK_IMPULSE;
+        if (latchBroken > 0 || latchImpulseHit) {
           const wasAttached = p.state === 'attached';
           for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
           p.state = 'unlatched';
@@ -3285,15 +3490,31 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       slot.ry += slot.wy * dt;
       slot.rz += slot.wz * dt;
 
-      // Ground plane + terrain height bounce (restitution ~0.16) & sliding friction
+      // Ground plane + terrain height bounce (restitution 0.15) & sliding friction, using the TRUE lowest
+      // point of the rotated, frozen crumpled shape (debris rests on its real bent edges, never sinks / floats)
       if (S.world) S.world.groundAt(slot.cx, slot.cz, this.ground); else this.ground.h = 0;
-      const minY = this.ground.h + slot.halfY;
+      let minOffY = -slot.halfY;
+      {
+        const sxG = Math.sin(slot.rx), cxG = Math.cos(slot.rx), szG = Math.sin(slot.rz), czG = Math.cos(slot.rz);
+        const r10 = cxG * szG, r11 = cxG * czG, r12 = -sxG;
+        const offG = slot.localOff;
+        let lo = 1e9;
+        for (let k = 0; k < slot.nodeCount; k++) {
+          const yOff = r10 * offG[k * 3] + r11 * offG[k * 3 + 1] + r12 * offG[k * 3 + 2];
+          if (yOff < lo) lo = yOff;
+        }
+        if (lo < 1e8 && Number.isFinite(lo)) minOffY = lo;
+      }
+      const minY = this.ground.h + 0.02 - minOffY;
       let onGround = false;
       if (slot.cy <= minY) {
         slot.cy = minY;
         onGround = true;
         if (slot.vy < -0.6) {
-          slot.vy = -slot.vy * 0.16;
+          slot.vy = -slot.vy * 0.15;
+          // Edge-first ground strike converts some linear energy into tumble
+          slot.wx += (slot.vz * 0.08);
+          slot.wz -= (slot.vx * 0.08);
         } else {
           slot.vy = 0;
         }
@@ -3329,7 +3550,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             if (dyPen < dxPen && dyPen < dzPen && dy >= 0) {
               slot.cy = B[o + 1] + hy;
               onGround = true;
-              if (slot.vy < 0) slot.vy = -slot.vy * 0.14;
+              if (slot.vy < 0) slot.vy = -slot.vy * 0.15;
               slot.vx *= 0.85;
               slot.vz *= 0.85;
             } else {
@@ -3347,8 +3568,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
               slot.cz += nz * pen;
               const vn = slot.vx * nx + slot.vz * nz;
               if (vn < 0) {
-                slot.vx -= 1.16 * vn * nx;
-                slot.vz -= 1.16 * vn * nz;
+                slot.vx -= 1.15 * vn * nx;
+                slot.vz -= 1.15 * vn * nz;
                 slot.vx *= 0.78;
                 slot.vz *= 0.78;
                 slot.wy += (nx * slot.vz - nz * slot.vx) * 0.25;
@@ -3375,8 +3596,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             slot.cz = C[o + 1] + nz * rr;
             const vn = slot.vx * nx + slot.vz * nz;
             if (vn < 0) {
-              slot.vx -= 1.16 * vn * nx;
-              slot.vz -= 1.16 * vn * nz;
+              slot.vx -= 1.15 * vn * nx;
+              slot.vz -= 1.15 * vn * nz;
               slot.vx *= 0.80;
               slot.vz *= 0.80;
             }
