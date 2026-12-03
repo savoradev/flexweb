@@ -95,7 +95,7 @@ export const ROLLER_STRIDE = 7;
 
 /** World collision interface consumed by SoftBodySolver (implemented by CrashArena). */
 export interface CollisionWorld {
-  groundAt(x: number, z: number, out: GroundSample): void;
+  groundAt(x: number, z: number, out: GroundSample, refY?: number): void;
   readonly boxes: Float32Array | Float64Array;
   readonly boxCount: number;
   readonly cyls: Float32Array | Float64Array;
@@ -564,7 +564,7 @@ export class SoftBodySolver {
       const rad = this.radius;
       for (let i = 0; i < n; i++) {
         if (invMass[i] === 0 || nodeDetached[i] !== 0) continue;
-        world.groundAt(px[i], pz[i], gs);
+        world.groundAt(px[i], pz[i], gs, py[i]);
         const minY = gs.h + rad[i];
         if (py[i] < minY) {
           py[i] = minY;
@@ -834,8 +834,8 @@ export class SoftBodySolver {
       if (invMass[i] === 0 || nodeDetached[i] !== 0) continue;
       const r = radius[i];
 
-      // 1. Analytical + spatial-hashed ground (ramps, sine waves, cobbles, stairs, ditches, banked bowl)
-      world.groundAt(px[i], pz[i], gs);
+      // 1. Analytical + spatial-hashed ground (ramps, spiral stunt ramp, sine waves, cobbles, stairs)
+      world.groundAt(px[i], pz[i], gs, py[i]);
       const dg = (py[i] - gs.h) * gs.ny - r;
       if (dg < 0) {
         const pen = Math.min(-dg, 1.4);

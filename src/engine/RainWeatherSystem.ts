@@ -22,7 +22,7 @@ import {
   Vector3,
 } from 'three';
 
-export type WeatherMode = 'off' | 'drizzle' | 'heavy';
+export type WeatherMode = 'off' | 'drizzle' | 'heavy' | 'fog';
 
 export interface RainShaderUniforms {
   uRainTime: { value: number };

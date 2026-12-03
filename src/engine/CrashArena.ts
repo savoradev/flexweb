@@ -29,8 +29,8 @@ export const STUDIO_SHOWROOM_Y = -90;
  *     crusher rollers (progressive roof crush without ejection).
  *  3. Endurance & Suspension Circuit (West):
  *     Sinusoidal waves & chatter bars, analytical irregular cobblestones
- *     (Belgian pavé), giant concrete staircase, diagonal axle-articulation
- *     ditches, and a 180° high-speed parabolic banked curve (25.4° banking).
+ *     (Belgian pavé), giant concrete staircase, drift slalom chicane,
+ *     and a 270° Asphalt-style helical spiral stunt ramp with landing pad.
  *  4. Mega-Ramps & Jump Canyon (South):
  *     Calibrated 15°, 25°, and 35° launch ramps, giant Mega-Ramp jumping across
  *     a sunken canyon onto a wide sloped landing ramp, plus a Bullseye target.
@@ -111,12 +111,63 @@ export interface ArenaMapZone {
   category: 'crash' | 'suspension';
 }
 
-// Banked curve geometry constants (North end of West Endurance Circuit)
-const BANK_CX = -255;
-const BANK_CZ = 190;
-const BANK_R_IN = 60;
-const BANK_R_OUT = 88;
-const BANK_MAX_H = 6.2;
+// Asphalt Unite-Style 270° Spiral Stunt Ramp constants (Northwest open arena)
+// θ ∈ [0, 1.5π]: enters heading North (+Z) at (SPIRAL_CX + R, SPIRAL_CZ), climbs 270° CCW,
+// and launches East (+X) from (SPIRAL_CX, SPIRAL_CZ - R) over the entry runway onto a wide landing ramp!
+const SPIRAL_CX = -255;
+const SPIRAL_CZ = 230;
+const SPIRAL_R_IN = 30;
+const SPIRAL_R_OUT = 46;
+const SPIRAL_MAX_H = 13.5;
+const SPIRAL_SPAN = 1.5 * Math.PI;
+
+const SPIRAL_TMP = new Float64Array(3);
+
+/**
+ * Shared zero-allocation analytical height & partial derivatives (dh/dTheta, dh/dr) for the 270° spiral stunt ramp.
+ * Writes [h, dhDTheta, dhDr] into `out`. Identical math is used by `groundAt()` and `spiralRampGeometry()`.
+ */
+function evalSpiralDeckInto(theta: number, r: number, out: Float64Array): void {
+  const s = Math.max(0, Math.min(1, theta / SPIRAL_SPAN));
+  // C1-continuous climb: smooth zero-slope quadratic entry (s < 0.16), steady climb, subtle kicker at lip
+  let baseU: number;
+  let dBaseDs: number;
+  if (s < 0.16) {
+    const k = 1 / (2 * 0.16 * (1 - 0.08));
+    baseU = k * s * s;
+    dBaseDs = 2 * k * s;
+  } else {
+    const slope = 1 / (1 - 0.08);
+    baseU = slope * (s - 0.08);
+    dBaseDs = slope;
+  }
+  const hClimb = SPIRAL_MAX_H * baseU;
+  const dhClimbDs = SPIRAL_MAX_H * dBaseDs;
+
+  // Radial profile u ∈ [0, 1] (0 = inner edge, 1 = outer edge):
+  // Smooth inward banking mid-spiral (up to ~14°) transitioning into a corkscrew roll-kicker at the exit lip (s > 0.82)
+  const u = Math.max(0, Math.min(1, (r - SPIRAL_R_IN) / (SPIRAL_R_OUT - SPIRAL_R_IN)));
+  const invW = 1 / (SPIRAL_R_OUT - SPIRAL_R_IN);
+  const bankEnv = Math.sin(Math.PI * s); // 0 at entry & exit, 1 at mid-spiral
+  const dBankEnvDs = Math.PI * Math.cos(Math.PI * s);
+  const bankAmp = 2.6 * bankEnv;
+  const dBankAmpDs = 2.6 * dBankEnvDs;
+
+  // Asphalt-style subtle outer-lip barrel-roll kicker on the final 18% of the spiral
+  let kickerAmp = 0;
+  let dKickerDs = 0;
+  if (s > 0.82) {
+    const t = (s - 0.82) / 0.18;
+    const smooth = t * t * (3 - 2 * t);
+    const dSmoothDt = 6 * t * (1 - t);
+    kickerAmp = 1.65 * smooth;
+    dKickerDs = (1.65 / 0.18) * dSmoothDt;
+  }
+
+  out[0] = hClimb + bankAmp * u * u + kickerAmp * u * u;
+  out[1] = (dhClimbDs + (dBankAmpDs + dKickerDs) * u * u) / SPIRAL_SPAN;
+  out[2] = 2 * (bankAmp + kickerAmp) * u * invW;
+}
 
 // Sunken Jump Canyon bounds (South Mega-Ramp zone)
 const CANYON_X0 = -45;
@@ -170,7 +221,7 @@ export class CrashArena implements CollisionWorld {
     // Zone 3: Endurance & Suspension Circuit (West)
     { num: 10, id: 'sine-whoops', label: '10. Sinusoidal Waves & Chatter Bars', markerX: -180, markerZ: -60, spawnX: -180, spawnZ: -235, teleportX: -180, teleportZ: -225, yaw: 0, defaultSpeedKmh: 55, category: 'suspension' },
     { num: 11, id: 'cobbles-stairs', label: '11. Cobblestones & Giant Staircase', markerX: -255, markerZ: -120, spawnX: -230, spawnZ: -235, teleportX: -280, teleportZ: -220, yaw: 0, defaultSpeedKmh: 48, category: 'suspension' },
-    { num: 12, id: 'banking-ditches', label: '12. Articulation Ditches & 25° Banked Turn', markerX: -255, markerZ: 262, spawnX: -181, spawnZ: 170, teleportX: -330, teleportZ: -225, yaw: 0, defaultSpeedKmh: 135, category: 'suspension' },
+    { num: 12, id: 'spiral-ramp', label: '12. Asphalt Spiral Stunt Ramp', markerX: -255, markerZ: 268, spawnX: -217, spawnZ: 125, teleportX: -217, teleportZ: 140, yaw: 0, defaultSpeedKmh: 165, category: 'suspension' },
 
     // Zone 4: Mega-Ramps & Jump Canyon (South)
     { num: 13, id: 'triple-ramps', label: '13. 15° / 25° / 35° Ramps & Bullseye', markerX: -24, markerZ: -355, spawnX: -24, spawnZ: -265, teleportX: 68, teleportZ: -275, yaw: Math.PI, defaultSpeedKmh: 115, category: 'suspension' },
@@ -189,6 +240,12 @@ export class CrashArena implements CollisionWorld {
     { num: 22, id: 'demolition-gauntlet', label: '22. Demolition Blocks & Ramp Gauntlet', markerX: -46, markerZ: 74, spawnX: -46, spawnZ: -30, teleportX: -46, teleportZ: 15, yaw: 0, defaultSpeedKmh: 135, category: 'crash' },
     { num: 23, id: 'roll-slalom', label: '23. Low-Clearance Roll-Slalom Bumps', markerX: -380, markerZ: -80, spawnX: -380, spawnZ: -235, teleportX: -380, teleportZ: -225, yaw: 0, defaultSpeedKmh: 52, category: 'suspension' },
     { num: 24, id: 'highspeed-crests', label: '24. High-Speed Undulation & Rebound Lane', markerX: -430, markerZ: -80, spawnX: -430, spawnZ: -235, teleportX: -430, teleportZ: -225, yaw: 0, defaultSpeedKmh: 115, category: 'suspension' },
+
+    // Zone 7: New Stunt, Drift & Crash Expansions (#25 – #28)
+    { num: 25, id: 'drift-chicane', label: '25. Drift Slalom & Barrier Chicane', markerX: -330, markerZ: -80, spawnX: -330, spawnZ: -235, teleportX: -330, teleportZ: -225, yaw: 0, defaultSpeedKmh: 95, category: 'suspension' },
+    { num: 26, id: 'drift-gymkhana', label: '26. Open-Tarmac Drift & Gymkhana Pad', markerX: 255, markerZ: 0, spawnX: 255, spawnZ: -52, teleportX: 255, teleportZ: -45, yaw: 0, defaultSpeedKmh: 90, category: 'suspension' },
+    { num: 27, id: 'north-crash-yard', label: '27. North Container & Pillar Crash Yard', markerX: 0, markerZ: 380, spawnX: 0, spawnZ: 295, teleportX: 0, teleportZ: 305, yaw: 0, defaultSpeedKmh: 120, category: 'crash' },
+    { num: 28, id: 'sw-stunt-corridor', label: '28. Southwest Speed-Run & Twin Stunt Jumps', markerX: -276, markerZ: -385, spawnX: -276, spawnZ: -285, teleportX: -276, teleportZ: -295, yaw: Math.PI, defaultSpeedKmh: 135, category: 'suspension' },
   ];
 
   private boxList: number[][] = [];
@@ -396,8 +453,18 @@ export class CrashArena implements CollisionWorld {
     // Lane C (x = -280, z = -205..-85): Bumper-Safe Ascending & Descending Concrete Staircase (10 low steps up, deck, 10 steps down)
     // Handled analytically in groundAt + visual step meshes!
 
-    // Lane D (x = -330, z = -220..+60): Gentle Diagonal Axle-Articulation Ditches (analytical in groundAt + visual patch)
-    this.patches.push({ x0: -334.8, x1: -325.2, z0: -220, z1: 60, mu: 0.88, color: 0x4b5563, rough: 0.92, name: 'Articulation Ditches' });
+    // Lane D (x = -330, z = -220..+60): High-Speed Drift Slalom & Jersey Barrier Chicane (replaces removed articulation ditches)
+    for (let i = 0; i < 8; i++) {
+      const cz = -195 + i * 32;
+      const side = (i & 1) === 0 ? -1 : 1;
+      // Alternating concrete chicane blocks with generous 7 m drift gate width
+      this.addBox(-330 + side * 4.6, 0.55, cz, 2.2, 0.55, 0.65, side * 0.22, 0.68);
+      this.addCyl(-330 + side * 2.1, cz, 0.45, 0, 1.05, 0.85); // apex tire stack
+      this.dynCones.push({
+        x0: -330 - side * 4.8, z0: cz + 14, x: -330 - side * 4.8, y: 0, z: cz + 14,
+        vx: 0, vy: 0, vz: 0, tiltX: 0, tiltZ: 0, vTiltX: 0, vTiltZ: 0,
+      });
+    }
 
     // Lane E (x = -380, z = -210..+45): Low-Clearance Asymmetric Roll-Slalom Speed Humps (flexes anti-roll bars cleanly)
     for (let i = 0; i < 16; i++) {
@@ -428,20 +495,97 @@ export class CrashArena implements CollisionWorld {
       });
     }
 
-    // Outer safety wall around the 180° North Parabolic Banked Curve (R = 88.8 m)
-    const bankWallSegs = 18;
-    for (let s = 0; s < bankWallSegs; s++) {
-      const a0 = (Math.PI * s) / bankWallSegs;
-      const a1 = (Math.PI * (s + 1)) / bankWallSegs;
+    // ---- Asphalt Unite-Style 270° Spiral Stunt Ramp Colliders (Outer Guardrails, Support Piers & Landing Ramp) ----
+    const spiralWallSegs = 27;
+    for (let s = 0; s < spiralWallSegs; s++) {
+      const a0 = (SPIRAL_SPAN * s) / spiralWallSegs;
+      const a1 = (SPIRAL_SPAN * (s + 1)) / spiralWallSegs;
       const am = 0.5 * (a0 + a1);
-      const Rw = BANK_R_OUT + 0.7;
-      const wx = BANK_CX + Math.cos(am) * Rw;
-      const wz = BANK_CZ + Math.sin(am) * Rw;
-      const segHalfL = Rw * Math.sin((a1 - a0) * 0.52);
+      const Rw = SPIRAL_R_OUT + 0.45;
+      const wx = SPIRAL_CX + Math.cos(am) * Rw;
+      const wz = SPIRAL_CZ + Math.sin(am) * Rw;
+      evalSpiralDeckInto(am, SPIRAL_R_OUT, SPIRAL_TMP);
+      const hDeck = SPIRAL_TMP[0];
+      const segHalfL = Rw * Math.sin((a1 - a0) * 0.54);
       const yaw = Math.atan2(-Math.sin(am), Math.cos(am));
       this.steelBoxIndices.add(this.boxList.length);
-      this.addBox(wx, BANK_MAX_H + 0.9, wz, 0.4, 1.3, segHalfL, yaw, 0.35);
+      this.addBox(wx, hDeck + 0.65, wz, 0.35, 0.85, segHalfL, yaw, 0.32);
     }
+    // Underneath cylindrical concrete support piers (solid collision so cars can drive under cleanly without clipping)
+    for (let p = 1; p <= 8; p++) {
+      const ang = (SPIRAL_SPAN * p) / 8.2;
+      evalSpiralDeckInto(ang, SPIRAL_R_IN + 2.5, SPIRAL_TMP);
+      const hIn = SPIRAL_TMP[0];
+      evalSpiralDeckInto(ang, SPIRAL_R_OUT - 2.5, SPIRAL_TMP);
+      const hOut = SPIRAL_TMP[0];
+      if (hIn > 1.4) {
+        this.addCyl(SPIRAL_CX + Math.cos(ang) * (SPIRAL_R_IN + 2.5), SPIRAL_CZ + Math.sin(ang) * (SPIRAL_R_IN + 2.5), 1.05, 0, hIn - 0.15, 0.65);
+      }
+      if (hOut > 1.4) {
+        this.addCyl(SPIRAL_CX + Math.cos(ang) * (SPIRAL_R_OUT - 2.5), SPIRAL_CZ + Math.sin(ang) * (SPIRAL_R_OUT - 2.5), 1.05, 0, hOut - 0.15, 0.65);
+      }
+    }
+    // Wide sloped landing ramp east of the spiral exit lip (car flies East over the entry runway at x = -217 and lands smoothly!)
+    this.ramps.push({ x: -145, z: 192, yaw: -Math.PI * 0.5, len: 40.0, w: 18.0, h: 8.6 });
+
+    // ================================================================
+    // FILLED OPEN-SPACE ZONES (Zero empty dead stretches, 100% batched/instanced)
+    // ================================================================
+    // A. Open-Tarmac Drift & Gymkhana Pad (East-Central: x in [165, 345], z in [-55, 55])
+    //    Two wide figure-8 apex tire islands + knockable barrels + central stunt jump
+    for (const [ix, iz] of [[215, 0], [295, 0]] as const) {
+      this.addCyl(ix, iz, 2.2, 0, 1.35, 0.85);
+      for (let t = 0; t < 6; t++) {
+        const a = (t / 6) * Math.PI * 2;
+        this.addCyl(ix + Math.cos(a) * 3.1, iz + Math.sin(a) * 3.1, 0.45, 0, 0.95, 0.9);
+      }
+    }
+    // Central drift-pad twin crossover stunt jump
+    this.ramps.push({ x: 255, z: -26, yaw: 0, len: 12.0, w: 7.0, h: 2.6 });
+    this.ramps.push({ x: 255, z: 26, yaw: Math.PI, len: 12.0, w: 7.0, h: 2.6 });
+    // Drift pad perimeter apex cones (knockable InstancedMesh)
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      this.dynCones.push({
+        x0: 215 + Math.cos(a) * 24, z0: Math.sin(a) * 24,
+        x: 215 + Math.cos(a) * 24, y: 0, z: Math.sin(a) * 24,
+        vx: 0, vy: 0, vz: 0, tiltX: 0, tiltZ: 0, vTiltX: 0, vTiltZ: 0,
+      });
+    }
+
+    // B. North Container & Pillar Crash Yard (North of NCAP lab: x in [-110, 110], z in [325, 435])
+    const northPalette = [0x1d4ed8, 0xb91c1c, 0xd97706, 0x15803d, 0x334155];
+    const northContainers: [number, number, number, number, number][] = [
+      [-68, 1.3, 350, 0.18, northPalette[0]],
+      [-68, 3.9, 350, 0.18, northPalette[2]],
+      [-32, 1.3, 388, -0.22, northPalette[1]],
+      [34, 1.3, 355, -0.15, northPalette[3]],
+      [34, 3.9, 355, -0.15, northPalette[4]],
+      [74, 1.3, 392, 0.25, northPalette[0]],
+    ];
+    for (const [cx, cy, cz, yaw, col] of northContainers) {
+      this.containerBoxIndices.push({ idx: this.boxList.length, color: col });
+      this.addBox(cx, cy, cz, 1.25, 1.3, 6.1, yaw, 0.55);
+    }
+    // North yard concrete NCAP-style angled crash walls & steel pillars with clean approach lanes
+    this.addBox(0, 1.35, 415, 5.5, 1.35, 1.0, 0, 0.72);
+    this.addBox(-52, 1.2, 422, 4.2, 1.2, 0.9, 0.35, 0.72);
+    this.addBox(54, 1.2, 422, 4.2, 1.2, 0.9, -0.35, 0.72);
+    for (let i = 0; i < 5; i++) {
+      this.addCyl(-18 + i * 9, 368, 0.32, 0, 3.2, 0.5);
+    }
+    this.ramps.push({ x: 0, z: 332, yaw: 0, len: 14.0, w: 8.0, h: 3.4 });
+
+    // C. Southwest Speed-Run Chicane & Twin Stunt Jump Corridor (x in [-350, -210], z in [-485, -300])
+    this.ramps.push({ x: -260, z: -345, yaw: Math.PI, len: 14.5, w: 7.0, h: 3.9 });
+    this.ramps.push({ x: -292, z: -345, yaw: Math.PI, len: 14.5, w: 7.0, h: 3.9 });
+    this.ramps.push({ x: -276, z: -445, yaw: 0, len: 18.0, w: 12.0, h: 3.6 });
+    // Angled impact blocks & chicane flanking the southwest corridor
+    for (let i = 0; i < 4; i++) {
+      const side = (i & 1) === 0 ? -1 : 1;
+      this.addBox(-330 + side * 5.2, 0.9, -320 - i * 40, 2.8, 0.9, 0.8, side * 0.28, 0.72);
+    }
+    this.addBox(-225, 1.25, -430, 4.5, 1.25, 0.95, -0.32, 0.72);
 
     // ================================================================
     // ZONE 4: MEGA-RAMPS, 15°/25°/35° LAUNCHERS & JUMP CANYON (South: z in [-720, -320])
@@ -1268,7 +1412,7 @@ export class CrashArena implements CollisionWorld {
 
   // ================================================================ O(1) Analytical + Spatial-Hashed Terrain (`groundAt`)
 
-  groundAt(x: number, z: number, out: GroundSample): void {
+  groundAt(x: number, z: number, out: GroundSample, refY?: number): void {
     out.h = 0; out.nx = 0; out.ny = 1; out.nz = 0;
     const L = this.asphaltHalf;
     out.mu = x > L || x < -L || z > L || z < -L ? 0.55 : 1.0;
@@ -1286,26 +1430,35 @@ export class CrashArena implements CollisionWorld {
       if (x >= p.x0 && x <= p.x1 && z >= p.z0 && z <= p.z1) { out.mu = p.mu; break; }
     }
 
-    // 3. Zone 3 Endurance Circuit specialized analytical surfaces (West: x in [-450, -165])
+    // 3. Zone 3 Endurance Circuit & Spiral Stunt Ramp analytical surfaces (West: x in [-450, -165])
     if (x >= -450 && x <= -165) {
-      // 3a. 180° North Parabolic High-Speed Banked Curve (z >= BANK_CZ)
-      if (z >= BANK_CZ) {
-        const rx = x - BANK_CX, rz = z - BANK_CZ;
+      // 3a. Asphalt Unite-Style 270° Spiral Stunt Ramp (zero-allocation analytical deck)
+      if (z >= SPIRAL_CZ - SPIRAL_R_OUT - 1 && z <= SPIRAL_CZ + SPIRAL_R_OUT + 1 && x >= SPIRAL_CX - SPIRAL_R_OUT - 1 && x <= SPIRAL_CX + SPIRAL_R_OUT + 1) {
+        const rx = x - SPIRAL_CX, rz = z - SPIRAL_CZ;
         const r2 = rx * rx + rz * rz;
-        if (r2 >= (BANK_R_IN - 2) * (BANK_R_IN - 2) && r2 <= (BANK_R_OUT + 1.5) * (BANK_R_OUT + 1.5)) {
-          const r = Math.sqrt(r2) || 1;
-          const u = Math.max(0, Math.min(1, (r - BANK_R_IN) / (BANK_R_OUT - BANK_R_IN)));
-          const zBlend = z < BANK_CZ + 12 ? (z - BANK_CZ) / 12 : 1;
-          const sBlend = zBlend * zBlend * (3 - 2 * zBlend);
-          const h = BANK_MAX_H * u * u * sBlend;
-          const dhdr = ((2 * BANK_MAX_H * u) / (BANK_R_OUT - BANK_R_IN)) * sBlend;
-          const inv = 1 / Math.sqrt(1 + dhdr * dhdr);
-          out.h = h;
-          out.nx = -(rx / r) * dhdr * inv;
-          out.ny = inv;
-          out.nz = -(rz / r) * dhdr * inv;
-          out.mu = 1.08;
-          return;
+        if (r2 >= (SPIRAL_R_IN - 0.5) * (SPIRAL_R_IN - 0.5) && r2 <= (SPIRAL_R_OUT + 0.8) * (SPIRAL_R_OUT + 0.8)) {
+          let theta = Math.atan2(rz, rx);
+          if (theta < 0) theta += Math.PI * 2;
+          if (theta >= 0 && theta <= SPIRAL_SPAN) {
+            const r = Math.sqrt(r2) || 1;
+            evalSpiralDeckInto(theta, r, SPIRAL_TMP);
+            const h = SPIRAL_TMP[0];
+            // If querying node/wheel is clearly underneath the elevated viaduct (h > 2.4 m), return flat ground y = 0!
+            if (refY === undefined || h <= 2.4 || refY >= h - 1.15) {
+              const dhDTheta = SPIRAL_TMP[1];
+              const dhDr = SPIRAL_TMP[2];
+              const cosT = rx / r, sinT = rz / r;
+              const dhdx = dhDr * cosT - (dhDTheta / r) * sinT;
+              const dhdz = dhDr * sinT + (dhDTheta / r) * cosT;
+              const inv = 1 / Math.sqrt(1 + dhdx * dhdx + dhdz * dhdz);
+              out.h = h;
+              out.nx = -dhdx * inv;
+              out.ny = inv;
+              out.nz = -dhdz * inv;
+              out.mu = 1.06;
+              return;
+            }
+          }
         }
       }
 
@@ -1358,27 +1511,7 @@ export class CrashArena implements CollisionWorld {
         return;
       }
 
-      // 3d. Gentle Diagonal Axle-Articulation Ditches (Lane D: x in [-334.8, -325.2], z in [-215, +55])
-      if (x >= -334.8 && x <= -325.2 && z >= -215 && z <= 55) {
-        const sideSign = x > -330 ? 1 : -1;
-        const phase = (z + 215) * 0.34 + (sideSign > 0 ? 0 : Math.PI) + (x + 330) * 0.45;
-        const wave = Math.sin(phase);
-        if (wave > 0) {
-          const depth = -0.15 * wave * wave;
-          const dPhase = -0.30 * wave * Math.cos(phase);
-          const dhdx = dPhase * 0.45;
-          const dhdz = dPhase * 0.34;
-          const inv = 1 / Math.sqrt(1 + dhdx * dhdx + dhdz * dhdz);
-          out.h = depth;
-          out.nx = -dhdx * inv;
-          out.ny = inv;
-          out.nz = -dhdz * inv;
-          out.mu = 0.88;
-          return;
-        }
-      }
-
-      // 3e. O(1) Spatial-hashed Bumps & Chatter Bars (Lane A: x in [-184, -176])
+      // 3d. O(1) Spatial-hashed Bumps & Chatter Bars (Lane A, E, F)
       const cell = this.bumpGrid.cellAt(x, z);
       if (cell >= 0) {
         const start = this.bumpGrid.cellStart[cell];
@@ -1715,10 +1848,42 @@ export class CrashArena implements CollisionWorld {
     }
     pushBoxGeo(concreteGeos, -280, 0.45, -148, 8.0, 0.9, 32.0);
 
-    // Merge 180° North Parabolic Banked Curve Geometry into concreteGeos!
-    const bankGeo = bankedCurveGeometry(BANK_CX, BANK_CZ, BANK_R_IN, BANK_R_OUT, BANK_MAX_H);
-    concreteGeos.push(prepForMerge(bankGeo));
-    bankGeo.dispose();
+    // Merge Asphalt Unite-Style 270° Spiral Stunt Ramp deck + thick underside viaduct into concreteGeos
+    const spiralGeo = spiralRampGeometry(SPIRAL_CX, SPIRAL_CZ, SPIRAL_R_IN, SPIRAL_R_OUT);
+    concreteGeos.push(prepForMerge(spiralGeo));
+    spiralGeo.dispose();
+
+    // Directional amber chevron strips along the spiral deck + straight entry runway (zero extra draw calls!)
+    const spiralChevGeo = spiralChevronGeometry(SPIRAL_CX, SPIRAL_CZ, SPIRAL_R_IN, SPIRAL_R_OUT);
+    yellowStripGeos.push(prepForMerge(spiralChevGeo));
+    spiralChevGeo.dispose();
+    // Entry runway guide lines (x = -217, z = 110..230) & landing zone markings
+    for (const dx of [-7.5, 7.5]) pushStrip(whiteStripGeos, -217 + dx, 170, 0.22, 120);
+    for (let z = 125; z <= 215; z += 18) pushStrip(yellowStripGeos, -217, z, 2.8, 0.55);
+    for (const dz of [-8.8, 8.8]) pushStrip(yellowStripGeos, -165, 192 + dz, 42, 0.25);
+
+    // Visual Landmarks & Ground Markings for the filled open zones (merged into existing strip draw calls)
+    // 1. East-Central Drift & Gymkhana Pad figure-8 painted circles (x = 215 & 295, z = 0)
+    for (const cx of [215, 295]) {
+      const drOuter = new RingGeometry(23.5, 24.1, 48);
+      drOuter.rotateX(-Math.PI / 2);
+      drOuter.translate(cx, 0.014, 0);
+      whiteStripGeos.push(prepForMerge(drOuter));
+      drOuter.dispose();
+      const drInner = new RingGeometry(10.5, 11.0, 36);
+      drInner.rotateX(-Math.PI / 2);
+      drInner.translate(cx, 0.014, 0);
+      yellowStripGeos.push(prepForMerge(drInner));
+      drInner.dispose();
+    }
+    // 2. Central runway distance markers (every 50 m along z = -150..+200)
+    for (let z = -150; z <= 200; z += 50) {
+      pushStrip(whiteStripGeos, -7.2, z, 2.2, 0.35);
+      pushStrip(whiteStripGeos, 7.2, z, 2.2, 0.35);
+    }
+    // 3. North Crash Yard & Southwest Chicane lane edge markers
+    for (const dx of [-8.5, 8.5]) pushStrip(whiteStripGeos, dx, 375, 0.20, 105);
+    for (const dx of [-18, 18]) pushStrip(whiteStripGeos, -276 + dx, -390, 0.20, 170);
 
     // Merge Suspension Bumps into metal & painted buckets
     for (const b of this.bumps) {
@@ -2144,13 +2309,19 @@ function makeAtlasQuad(w: number, h: number, cellIdx: number): BufferGeometry {
   return g;
 }
 
-function bankedCurveGeometry(cx: number, cz: number, rIn: number, rOut: number, maxH: number): BufferGeometry {
-  const aSegs = 40;
-  const rSegs = 10;
+function spiralRampGeometry(cx: number, cz: number, rIn: number, rOut: number): BufferGeometry {
+  const aSegs = 64;
+  const rSegs = 8;
+  const thick = 0.68;
   const v: number[] = [];
+  const tmp = new Float64Array(3);
+  const pt = (c: number, s: number, rad: number, ang: number, yOff: number): [number, number, number] => {
+    evalSpiralDeckInto(ang, rad, tmp);
+    return [cx + c * rad, Math.max(0, tmp[0] + yOff), cz + s * rad];
+  };
   for (let i = 0; i < aSegs; i++) {
-    const a0 = (Math.PI * i) / aSegs;
-    const a1 = (Math.PI * (i + 1)) / aSegs;
+    const a0 = (SPIRAL_SPAN * i) / aSegs;
+    const a1 = (SPIRAL_SPAN * (i + 1)) / aSegs;
     const c0 = Math.cos(a0), s0 = Math.sin(a0);
     const c1 = Math.cos(a1), s1 = Math.sin(a1);
     for (let j = 0; j < rSegs; j++) {
@@ -2158,22 +2329,77 @@ function bankedCurveGeometry(cx: number, cz: number, rIn: number, rOut: number, 
       const rad0 = rIn + (rOut - rIn) * u0;
       const rad1 = rIn + (rOut - rIn) * u1;
 
-      const pt = (c: number, s: number, rad: number, u: number): [number, number, number] => {
-        const px = cx + c * rad;
-        const pz = cz + s * rad;
-        const zBlend = pz < cz + 12 ? Math.max(0, (pz - cz) / 12) : 1;
-        const sb = zBlend * zBlend * (3 - 2 * zBlend);
-        return [px, maxH * u * u * sb + 0.02, pz];
-      };
-      const p00 = pt(c0, s0, rad0, u0);
-      const p10 = pt(c1, s1, rad0, u0);
-      const p11 = pt(c1, s1, rad1, u1);
-      const p01 = pt(c0, s0, rad1, u1);
+      // Top driving deck
+      const t00 = pt(c0, s0, rad0, a0, 0.01);
+      const t10 = pt(c1, s1, rad0, a1, 0.01);
+      const t11 = pt(c1, s1, rad1, a1, 0.01);
+      const t01 = pt(c0, s0, rad1, a0, 0.01);
       v.push(
-        p00[0], p00[1], p00[2], p01[0], p01[1], p01[2], p11[0], p11[1], p11[2],
-        p00[0], p00[1], p00[2], p11[0], p11[1], p11[2], p10[0], p10[1], p10[2],
+        t00[0], t00[1], t00[2], t01[0], t01[1], t01[2], t11[0], t11[1], t11[2],
+        t00[0], t00[1], t00[2], t11[0], t11[1], t11[2], t10[0], t10[1], t10[2],
+      );
+
+      // Underside soffit (visible when driving under the spiral viaduct)
+      const b00 = pt(c0, s0, rad0, a0, -thick);
+      const b10 = pt(c1, s1, rad0, a1, -thick);
+      const b11 = pt(c1, s1, rad1, a1, -thick);
+      const b01 = pt(c0, s0, rad1, a0, -thick);
+      v.push(
+        b00[0], b00[1], b00[2], b11[0], b11[1], b11[2], b01[0], b01[1], b01[2],
+        b00[0], b00[1], b00[2], b10[0], b10[1], b10[2], b11[0], b11[1], b11[2],
       );
     }
+    // Outer vertical edge skirt & inner curb skirt
+    const oT0 = pt(c0, s0, rOut, a0, 0.01), oT1 = pt(c1, s1, rOut, a1, 0.01);
+    const oB0 = pt(c0, s0, rOut, a0, -thick), oB1 = pt(c1, s1, rOut, a1, -thick);
+    v.push(
+      oT0[0], oT0[1], oT0[2], oB0[0], oB0[1], oB0[2], oB1[0], oB1[1], oB1[2],
+      oT0[0], oT0[1], oT0[2], oB1[0], oB1[1], oB1[2], oT1[0], oT1[1], oT1[2],
+    );
+    const iT0 = pt(c0, s0, rIn, a0, 0.01), iT1 = pt(c1, s1, rIn, a1, 0.01);
+    const iB0 = pt(c0, s0, rIn, a0, -thick), iB1 = pt(c1, s1, rIn, a1, -thick);
+    v.push(
+      iT0[0], iT0[1], iT0[2], iB1[0], iB1[1], iB1[2], iB0[0], iB0[1], iB0[2],
+      iT0[0], iT0[1], iT0[2], iT1[0], iT1[1], iT1[2], iB1[0], iB1[1], iB1[2],
+    );
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(v, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Directional chevron strips hugging the 270° spiral deck for high-speed visual readability. */
+function spiralChevronGeometry(cx: number, cz: number, rIn: number, rOut: number): BufferGeometry {
+  const v: number[] = [];
+  const tmp = new Float64Array(3);
+  const rMid = (rIn + rOut) * 0.5;
+  const rSpan = (rOut - rIn) * 0.30;
+  const chevCount = 15;
+  const dA = 0.055; // angular half-length of chevron
+  const tipA = 0.045;
+  const pt = (ang: number, rad: number): [number, number, number] => {
+    evalSpiralDeckInto(ang, rad, tmp);
+    return [cx + Math.cos(ang) * rad, tmp[0] + 0.035, cz + Math.sin(ang) * rad];
+  };
+  for (let i = 1; i <= chevCount; i++) {
+    const a = (SPIRAL_SPAN * i) / (chevCount + 0.6);
+    const tipF = pt(a + tipA, rMid);
+    const tipB = pt(a, rMid);
+    const inF = pt(a - dA + tipA, rMid - rSpan);
+    const inB = pt(a - dA, rMid - rSpan);
+    const outF = pt(a - dA + tipA, rMid + rSpan);
+    const outB = pt(a - dA, rMid + rSpan);
+    // Inner chevron wing
+    v.push(
+      inB[0], inB[1], inB[2], tipB[0], tipB[1], tipB[2], tipF[0], tipF[1], tipF[2],
+      inB[0], inB[1], inB[2], tipF[0], tipF[1], tipF[2], inF[0], inF[1], inF[2],
+    );
+    // Outer chevron wing
+    v.push(
+      tipB[0], tipB[1], tipB[2], outB[0], outB[1], outB[2], outF[0], outF[1], outF[2],
+      tipB[0], tipB[1], tipB[2], outF[0], outF[1], outF[2], tipF[0], tipF[1], tipF[2],
+    );
   }
   const g = new BufferGeometry();
   g.setAttribute('position', new Float32BufferAttribute(v, 3));

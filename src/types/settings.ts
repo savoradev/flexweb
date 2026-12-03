@@ -1,7 +1,7 @@
 export type ShadowQuality = 'off' | 'low' | 'high';
 export type ReflectionQuality = 'off' | 'low' | 'high';
 export type ResolutionMode = 'low' | 'medium' | 'high' | 'ultra';
-export type WeatherMode = 'off' | 'drizzle' | 'heavy';
+export type WeatherMode = 'off' | 'drizzle' | 'heavy' | 'fog';
 export type TimeOfDay = 'day' | 'night';
 export type SpeedUnit = 'kmh' | 'mph';
 export type TransmissionModeSetting = 'auto' | 'semi' | 'manual';

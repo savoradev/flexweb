@@ -441,14 +441,15 @@ export function SettingsModal({
 
                 <div className="bng-setting-row">
                   <div>
-                    <strong>HD Rain</strong>
-                    <span>Raindrops on body and glass, wet asphalt, and road spray</span>
+                    <strong>Weather</strong>
+                    <span>Smooth transitions for clear sky, drizzle, heavy rain (wet grip), and dense fog</span>
                   </div>
                   <div className="bng-seg-group">
                     {([
-                      { id: 'off', label: 'Off' },
+                      { id: 'off', label: 'Normal' },
                       { id: 'drizzle', label: 'Drizzle' },
-                      { id: 'heavy', label: 'Heavy Rain' },
+                      { id: 'heavy', label: 'Rain' },
+                      { id: 'fog', label: 'Fog' },
                     ] as const).map((w) => (
                       <button
                         key={w.id}

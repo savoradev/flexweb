@@ -149,6 +149,8 @@ export class EngineCore {
   private nightMode = false;
   private nightTarget = 0;
   private nightFactor = 0;
+  private fogTarget = 0;
+  private fogFactor = 0;
   private headlightsOn = false;
   private readonly dryHemiSky = new Color(0xeef4ff);
   private readonly wetHemiSky = new Color(0x6e8094);
@@ -157,8 +159,11 @@ export class EngineCore {
   private readonly wetSunCol = new Color(0xa9bdd4);
   private readonly nightMoonCol = new Color(0x88a8dc);
   private readonly nightSkyCol = new Color(0x090e1a);
+  private readonly fogSkyCol = new Color(0xc8d2dc);
+  private readonly nightFogSkyCol = new Color(0x182230);
   private readonly tmpSkyBg = new Color();
   private readonly tmpLightCol = new Color();
+  private readonly tmpFogCol = new Color();
   private readonly pmrem: PMREMGenerator;
   private readonly studioEnvRT: WebGLRenderTarget;
   private readonly cubeRT: WebGLCubeRenderTarget;
@@ -497,49 +502,58 @@ export class EngineCore {
     return this.headlightsOn;
   }
 
-  /** Unified zero-GC Day / Dusk / Night / Rain / Lightning lighting & fog mood controller. */
+  /** Unified zero-GC Day / Dusk / Night / Rain / Fog / Lightning lighting & fog mood controller. */
   private applyLightingMood(r: number): void {
     const n = this.nightFactor;
+    const f = this.fogFactor;
     const flash = this.lightningFlash;
     this.skyUniforms.uNight.value = n;
     if (n > 0.01) this.skyDome.visible = true;
 
-    const dayDirI = 2.2 - r * 1.42;
-    const nightDirI = 0.34 - r * 0.14;
+    const dayDirI = Math.max(0.45, 2.2 - r * 1.42 - f * 1.35);
+    const nightDirI = Math.max(0.14, 0.34 - r * 0.14 - f * 0.14);
     this.dirLight.intensity = dayDirI + (nightDirI - dayDirI) * n + flash * (1.65 - n * 0.2);
 
-    this.tmpLightCol.copy(this.drySunCol).lerp(this.wetSunCol, r).lerp(this.nightMoonCol, n);
+    this.tmpLightCol.copy(this.drySunCol).lerp(this.wetSunCol, Math.min(1, r + f * 0.75)).lerp(this.nightMoonCol, n);
     this.dirLight.color.copy(this.tmpLightCol);
 
-    const dayHemiI = 0.85 - r * 0.30;
-    const nightHemiI = 0.28 - r * 0.08;
+    const dayHemiI = 0.85 - r * 0.30 + f * 0.12;
+    const nightHemiI = 0.28 - r * 0.08 + f * 0.06;
     this.hemiLight.intensity = dayHemiI + (nightHemiI - dayHemiI) * n + flash * (0.45 - n * 0.1);
 
-    this.tmpLightCol.copy(this.dryHemiSky).lerp(this.wetHemiSky, r).lerp(this.nightHemiSky, n);
+    this.tmpLightCol.copy(this.dryHemiSky).lerp(this.wetHemiSky, Math.min(1, r + f * 0.65)).lerp(this.nightHemiSky, n);
     this.hemiLight.color.copy(this.tmpLightCol);
 
-    this.renderer.toneMappingExposure = (1.05 - r * 0.11) * (1 - n) + 0.92 * n;
+    this.renderer.toneMappingExposure = (1.05 - r * 0.11 - f * 0.06) * (1 - n) + (0.92 - f * 0.04) * n;
 
     this.tmpSkyBg.copy(r > 0.001 ? this.rain.outSkyColor : SKY_COLOR).lerp(this.nightSkyCol, n);
+    if (f > 0.001) {
+      this.tmpFogCol.copy(this.fogSkyCol).lerp(this.nightFogSkyCol, n);
+      this.tmpSkyBg.lerp(this.tmpFogCol, f);
+    }
     if (this.scene.background instanceof Color) {
       this.scene.background.copy(this.tmpSkyBg);
     }
     if (this.scene.fog instanceof FogExp2) {
       this.scene.fog.color.copy(this.tmpSkyBg);
-      const dayFog = 0.00006 + r * 0.00046;
-      const nightFog = 0.00048 + r * 0.00055;
+      const dayFog = 0.00006 + r * 0.00055 + f * 0.0115;
+      const nightFog = 0.00048 + r * 0.00065 + f * 0.0145;
       this.scene.fog.density = dayFog + (nightFog - dayFog) * n;
     }
   }
 
-  /** Set weather preset ('off' | 'drizzle' | 'heavy'). */
+  /** Set weather preset ('off' | 'drizzle' | 'heavy' | 'fog') with smooth transition. */
   setWeatherMode(mode: WeatherMode): void {
+    const isFog = mode === 'fog';
+    this.fogTarget = isFog ? 1 : 0;
     this.rain.setWeatherMode(mode);
     this.rainIntensity = this.rain.targetIntensity;
-    this.mobileReflBaked = false; // re-bake wet reflections to match new storm/sunny sky
-    if (this.loop.paused && !this.menuDemoMode) {
-      this.syncPausedWeatherVisuals();
+    if (isFog || mode === 'heavy') {
+      this.setHeadlights(true);
+    } else if (!this.nightMode && mode === 'off') {
+      this.setHeadlights(false);
     }
+    this.mobileReflBaked = false; // re-bake wet reflections to match new storm/sunny/fog sky
     this.renderDirty = true;
   }
 
@@ -550,23 +564,8 @@ export class EngineCore {
       this.rainIntensity = next;
       this.rain.setIntensity(next);
       this.mobileReflBaked = false;
-      if (this.loop.paused && !this.menuDemoMode) {
-        this.syncPausedWeatherVisuals();
-      }
       this.renderDirty = true;
     }
-  }
-
-  private syncPausedWeatherVisuals(): void {
-    this.rain.syncImmediate(this.camera.position.x, this.camera.position.y, this.camera.position.z);
-    const wet = this.rain.wetness;
-    this.arena.setWetness(wet);
-    this.vehicle.wetness = wet;
-    this.skyUniforms.uRain.value = this.rain.intensity;
-    this.lightningFlash = 0;
-    this.skyUniforms.uLightning.value = 0;
-    this.applyLightingMood(this.rain.intensity);
-    this.vehicle.render(1, 0);
   }
 
   getRainIntensity(): number {
@@ -578,12 +577,13 @@ export class EngineCore {
     const F = this.vehicle.getFrame();
     const onWetPatch = this.arena.isWetPatchAt(F[0], F[2]);
     if (!this.rain.isActive() && !onWetPatch) {
-      if (this.skyUniforms.uRain.value > 0 || this.vehicle.wetness > 0) {
+      const mistWet = this.fogFactor * 0.16;
+      if (this.skyUniforms.uRain.value > 0 || Math.abs(this.vehicle.wetness - mistWet) > 0.002) {
         this.skyUniforms.uRain.value = 0;
         this.skyUniforms.uLightning.value = 0;
         this.lightningFlash = 0;
-        this.vehicle.wetness = 0;
-        this.arena.setWetness(0);
+        this.vehicle.wetness = mistWet;
+        this.arena.setWetness(mistWet);
         this.applyLightingMood(0);
       }
       return;
@@ -658,19 +658,43 @@ export class EngineCore {
 
   private render(alpha: number, frameDt: number): void {
     Scratch.pool.reset();
-    // Smooth live Day -> Dusk -> Night sky transition (runs even behind Settings so user sees sky change!)
+    // Smooth live Day <-> Dusk <-> Night sky transition (runs smoothly even behind Settings!)
+    const dtClamp = Math.min(0.05, Math.max(0.012, frameDt));
+    let moodTransitioning = false;
     if (Math.abs(this.nightFactor - this.nightTarget) > 0.002) {
-      const stepN = Math.min(0.05, Math.max(0.012, frameDt)) * (this.loop.paused ? 2.4 : 0.85);
+      const stepN = dtClamp * 0.55;
       if (this.nightFactor < this.nightTarget) {
         this.nightFactor = Math.min(this.nightTarget, this.nightFactor + stepN);
       } else {
         this.nightFactor = Math.max(this.nightTarget, this.nightFactor - stepN);
       }
-      this.applyLightingMood(this.rain.intensity);
       if (Math.abs(this.nightFactor - this.nightTarget) <= 0.002) {
         this.nightFactor = this.nightTarget;
         this.mobileReflBaked = false;
       }
+      moodTransitioning = true;
+    }
+    // Smooth live Clear <-> Fog atmospheric transition
+    if (Math.abs(this.fogFactor - this.fogTarget) > 0.002) {
+      const stepF = dtClamp * 0.62;
+      if (this.fogFactor < this.fogTarget) {
+        this.fogFactor = Math.min(this.fogTarget, this.fogFactor + stepF);
+      } else {
+        this.fogFactor = Math.max(this.fogTarget, this.fogFactor - stepF);
+      }
+      if (Math.abs(this.fogFactor - this.fogTarget) <= 0.002) {
+        this.fogFactor = this.fogTarget;
+      }
+      moodTransitioning = true;
+    }
+    if (moodTransitioning) {
+      // Subtle misty road dampness when fog is active without rain
+      if (!this.rain.isActive()) {
+        const mistWet = this.fogFactor * 0.16;
+        this.arena.setWetness(mistWet);
+        this.vehicle.wetness = mistWet;
+      }
+      this.applyLightingMood(this.rain.intensity);
       this.renderDirty = true;
     }
     if (this.replay.active) {
@@ -703,11 +727,12 @@ export class EngineCore {
       this.renderDirty = true;
     }
 
-    // Zero-cost idle guard for optional weather/rain effects (0 work when rain is Off & dry)
+    // Smooth rain/wetness transition & active rain simulation (runs smoothly even while Settings is open!)
     const rainActive = this.rain.isActive();
-    if (!this.loop.paused || (this.menuDemoMode && rainActive)) {
-      this.updateWeather(frameDt);
-      if (rainActive) this.renderDirty = true;
+    const rainTransitioning = Math.abs(this.rain.intensity - this.rain.targetIntensity) > 0.002 || (this.rain.targetIntensity === 0 && this.rain.wetness > 0.002);
+    if (!this.loop.paused || rainActive || rainTransitioning) {
+      this.updateWeather(dtClamp);
+      if (rainActive || rainTransitioning) this.renderDirty = true;
     }
 
     // Skip redundant WebGL renderer.render() passes when paused and camera/scene are completely idle
@@ -1396,7 +1421,7 @@ export class EngineCore {
       if (oy < -50 || this.overheadMapMode) {
         this.blobShadow.scale.set(0, 0, 0);
       } else {
-        this.arena.groundAt(ox, oz, this.blobGround);
+        this.arena.groundAt(ox, oz, this.blobGround, oy);
         const groundY = this.blobGround.h;
         const clearance = Math.max(0, oy - groundY - 0.38);
         const fade = Math.max(0.12, 0.88 - clearance * 0.22);
