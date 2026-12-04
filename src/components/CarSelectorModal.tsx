@@ -75,9 +75,6 @@ interface CarSelectorModalProps {
   onSelectCar: (opt: CarOption) => Promise<void>;
   onPickPaint: (car: CarOption, hex: number) => void;
   onDeleteSavedCar: (opt: CarOption) => void;
-  onImportCarMod?: (file: File) => Promise<void>;
-  modStatus?: string | null;
-  modError?: string | null;
   onConfirmPlay: (car: CarOption) => void;
   onClose: () => void;
   confirmLabel?: string;
@@ -98,9 +95,6 @@ export function CarSelectorModal({
   onSelectCar,
   onPickPaint,
   onDeleteSavedCar,
-  onImportCarMod,
-  modStatus,
-  modError,
   onConfirmPlay,
   onClose,
   confirmLabel = 'Resume with This Vehicle',
@@ -110,7 +104,6 @@ export function CarSelectorModal({
   const [filterMode, setFilterMode] = useState<'all' | 'glb' | 'builtin'>('all');
   const [confirming, setConfirming] = useState(false);
   const [capturedThumbs, setCapturedThumbs] = useState<Record<string, string>>(() => getCachedVehicleThumbnails());
-  const carModInputRef = React.useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -222,40 +215,12 @@ export function CarSelectorModal({
               })}
             </div>
 
-            {/* Bottom Dark-Glass Filter & Car Mod Import Bar */}
-            <div className="fx-selector-toolbar" style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+            {/* Bottom Dark-Glass Filter Bar */}
+            <div className="fx-selector-toolbar">
               <button type="button" className="fx-metal-tool-btn" onClick={cycleFilter}>
                 <span>{filterLabel}</span>
                 <span className="fx-alu-caret">▾</span>
               </button>
-              {onImportCarMod && (
-                <>
-                  <input
-                    ref={carModInputRef}
-                    type="file"
-                    accept=".glb,.gltf"
-                    style={{ display: 'none' }}
-                    onChange={(e) => {
-                      const file = e.target.files?.[0];
-                      if (file) void onImportCarMod(file);
-                      e.target.value = '';
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="fx-metal-tool-btn"
-                    onClick={() => carModInputRef.current?.click()}
-                  >
-                    <span>+ IMPORT CAR MOD (.GLB)</span>
-                  </button>
-                </>
-              )}
-              {modStatus && (
-                <span style={{ fontSize: '0.78rem', color: '#fbbf24', fontWeight: 600 }}>{modStatus}</span>
-              )}
-              {modError && (
-                <span style={{ fontSize: '0.78rem', color: '#f87171', fontWeight: 600 }}>{modError}</span>
-              )}
             </div>
           </div>
         </div>

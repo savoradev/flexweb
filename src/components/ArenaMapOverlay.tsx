@@ -1,7 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import type { ArenaMapZone } from '../engine/CrashArena';
 import type { EngineCore } from '../engine/EngineCore';
-import type { SavedMapMetadata } from '../engine/SavedMapsDB';
 
 interface ProjectedPin {
   num: number;
@@ -13,14 +12,6 @@ interface ProjectedPin {
 interface ArenaMapOverlayProps {
   engine: EngineCore | null;
   speedUnit: 'kmh' | 'mph';
-  modMaps?: SavedMapMetadata[];
-  activeMapId?: string;
-  mapModStatus?: string | null;
-  mapModError?: string | null;
-  onSelectStockMap?: () => void;
-  onSelectModMap?: (map: SavedMapMetadata) => Promise<void>;
-  onImportMapMod?: (file: File) => Promise<void>;
-  onDeleteModMap?: (map: SavedMapMetadata) => Promise<void>;
   onTeleport: (zone: ArenaMapZone) => void;
   onLaunchCrash: (zone: ArenaMapZone, speedKmh: number) => void;
   onClose: () => void;
@@ -31,14 +22,6 @@ const SPEED_PRESETS_KMH = [50, 90, 140, 200, 250];
 export function ArenaMapOverlay({
   engine,
   speedUnit,
-  modMaps = [],
-  activeMapId = 'stock-proving-ground',
-  mapModStatus,
-  mapModError,
-  onSelectStockMap,
-  onSelectModMap,
-  onImportMapMod,
-  onDeleteModMap,
   onTeleport,
   onLaunchCrash,
   onClose,
@@ -49,7 +32,6 @@ export function ArenaMapOverlay({
   const [speedKmh, setSpeedKmh] = useState<number>(selectedZone?.defaultSpeedKmh ?? 120);
   const [pins, setPins] = useState<ProjectedPin[]>([]);
   const [carPin, setCarPin] = useState<{ x: number; y: number; visible: boolean }>({ x: 0, y: 0, visible: false });
-  const mapModInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (selectedZone) {
@@ -82,68 +64,13 @@ export function ArenaMapOverlay({
 
   return (
     <div className="bng-mapview-layer" role="dialog" aria-label="Interactive Proving Ground Map">
-      {/* Top Bar with Map Mods Switcher, Zoom +/-, Re-center & Exit */}
-      <div className="bng-mapview-topbar" style={{ flexWrap: 'wrap', gap: '8px' }}>
+      {/* Top Bar with Zoom +/-, Re-center & Exit */}
+      <div className="bng-mapview-topbar">
         <div className="bng-mapview-title">
-          <span className="bng-eyebrow">AERIAL MAP · PROVING GROUND &amp; MAP MODS</span>
+          <span className="bng-eyebrow">AERIAL MAP · 2 KM × 2 KM PROVING GROUND</span>
           <strong>Drag to pan · Wheel or pinch to zoom · Click any station</strong>
         </div>
-        <div className="bng-map-zoom-controls" style={{ flexWrap: 'wrap' }}>
-          {onSelectStockMap && (
-            <button
-              type="button"
-              className={`btn btn-menu ${activeMapId === 'stock-proving-ground' ? 'active' : ''}`}
-              onClick={onSelectStockMap}
-            >
-              Stock Map
-            </button>
-          )}
-          {modMaps.map((m) => (
-            <span key={m.id} style={{ display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
-              <button
-                type="button"
-                className={`btn btn-menu ${activeMapId === m.id ? 'active' : ''}`}
-                title={`Load map mod: ${m.name}`}
-                onClick={() => onSelectModMap && void onSelectModMap(m)}
-              >
-                {m.name}
-              </button>
-              {m.savedInDB && onDeleteModMap && (
-                <button
-                  type="button"
-                  className="btn btn-menu"
-                  title={`Delete ${m.name}`}
-                  style={{ padding: '4px 7px' }}
-                  onClick={() => void onDeleteModMap(m)}
-                >
-                  ×
-                </button>
-              )}
-            </span>
-          ))}
-          {onImportMapMod && (
-            <>
-              <input
-                ref={mapModInputRef}
-                type="file"
-                accept=".glb,.gltf"
-                style={{ display: 'none' }}
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) void onImportMapMod(file);
-                  e.target.value = '';
-                }}
-              />
-              <button
-                type="button"
-                className="btn btn-menu"
-                title="Import a custom .glb or .gltf map mod"
-                onClick={() => mapModInputRef.current?.click()}
-              >
-                + Import Map (.glb)
-              </button>
-            </>
-          )}
+        <div className="bng-map-zoom-controls">
           <button
             id="map-zoom-in-btn"
             type="button"
@@ -184,11 +111,6 @@ export function ArenaMapOverlay({
             ← Back (Esc)
           </button>
         </div>
-        {(mapModStatus || mapModError) && (
-          <div style={{ width: '100%', fontSize: '0.8rem', fontWeight: 600, color: mapModError ? '#f87171' : '#fbbf24' }}>
-            {mapModError || mapModStatus}
-          </div>
-        )}
       </div>
 
       {/* Live 3D-Projected Numbered Pins on every Arena Test */}

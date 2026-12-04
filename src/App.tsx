@@ -28,6 +28,7 @@ import { GITHUB_CARS } from './engine/ZipGltfLoader';
 import { VehicleDiagnostics } from './components/VehicleDiagnostics';
 import { MotorsportCluster, MotorsportClusterHandle } from './components/MotorsportCluster';
 import { MainMenu } from './components/MainMenu';
+import { ModsModal } from './components/ModsModal';
 import { CarSelectorModal } from './components/CarSelectorModal';
 import { SettingsModal } from './components/SettingsModal';
 import { PauseMenu } from './components/PauseMenu';
@@ -57,7 +58,7 @@ const CAMERA_MODES: { id: CameraMode; label: string }[] = [
   { id: 'bumper', label: 'Bumper' },
 ];
 
-type ScreenState = 'menu' | 'maps' | 'cars' | 'settings' | 'playing' | 'paused' | 'mapview';
+type ScreenState = 'menu' | 'maps' | 'cars' | 'mods' | 'settings' | 'playing' | 'paused' | 'mapview';
 
 interface LoadingState {
   title: string;
@@ -906,6 +907,10 @@ export function App(): React.ReactElement {
     }
     if (eng) {
       eng.unlockAudio();
+      if (eng.activeMapId !== 'stock-proving-ground') {
+        eng.restoreStockMap();
+        setActiveMapId('stock-proving-ground');
+      }
       eng.setMenuDemoMode(false);
       eng.setOverheadMapMode(false);
       eng.loop.paused = false;
@@ -913,6 +918,25 @@ export function App(): React.ReactElement {
       eng.reset(0, 0, 0, 0);
     }
     setScreen('playing');
+  };
+
+  const launchModMapPlay = async (map: SavedMapMetadata) => {
+    const eng = engineRef.current;
+    const targetCar =
+      carOptions.find((c) => c.id === chosenCarId) ??
+      GITHUB_CAR_OPTIONS[0];
+    if (eng && targetCar && eng.activeCarId !== targetCar.id) {
+      await handleSelectCar(targetCar);
+    }
+    await handleSelectModMap(map);
+    if (eng && eng.activeMapId === map.id) {
+      eng.unlockAudio();
+      eng.setMenuDemoMode(false);
+      eng.setOverheadMapMode(false);
+      eng.loop.paused = false;
+      eng.loop.timeScale = 1.0;
+      setScreen('playing');
+    }
   };
 
   const handleTeleportToZone = (zone: ArenaMapZone) => {
@@ -996,14 +1020,43 @@ export function App(): React.ReactElement {
           slides={menuSlides}
           activeCarName={chosenCar?.name.replace(/\s*\((public\/|Saved)\)$/i, '') ?? 'BMW M4 F82'}
           fps={stats?.fps ?? 60}
+          modMaps={modMaps}
           onPlay={() => {
             engineRef.current?.unlockAudio();
             setScreen('maps');
           }}
           onOpenCars={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('cars'); }}
+          onOpenMods={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('mods'); }}
           onOpenSettings={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('settings'); }}
           onBackHome={() => setScreen('menu')}
           onLaunchArena={() => { void launchArenaPlay(); }}
+          onLaunchModMap={(m) => { void launchModMapPlay(m); }}
+        />
+      )}
+
+      {/* ---------------- 1b. Main Menu Mods Manager (Cars & Maps) ---------------- */}
+      {screen === 'mods' && (
+        <ModsModal
+          modCars={carOptions.filter((c) => Boolean(c.savedInDB || c.id.startsWith('hosted-car-')))}
+          modMaps={modMaps}
+          activeCarId={engineRef.current?.activeCarId || chosenCarId}
+          activeMapId={activeMapId}
+          carThumbs={carThumbs}
+          carModStatus={carModStatus}
+          carModError={carModError}
+          mapModStatus={mapModStatus}
+          mapModError={mapModError}
+          onImportCarMod={handleImportCarMod}
+          onSelectAndPlayCar={async (car) => {
+            setChosenCarId(car.id);
+            setLastSelectedCarId(car.id);
+            await launchArenaPlay(car);
+          }}
+          onDeleteCarMod={handleDeleteSavedCar}
+          onImportMapMod={handleImportMapMod}
+          onPlayMapMod={launchModMapPlay}
+          onDeleteMapMod={handleDeleteModMap}
+          onClose={() => setScreen('menu')}
         />
       )}
 
@@ -1020,9 +1073,6 @@ export function App(): React.ReactElement {
             eng.setPaintColor(hex, car.id);
           }}
           onDeleteSavedCar={(opt) => void handleDeleteSavedCar(opt)}
-          onImportCarMod={handleImportCarMod}
-          modStatus={carModStatus}
-          modError={carModError}
           confirmLabel={returnScreen === 'paused' ? 'Resume with This Vehicle' : 'Select'}
           onConfirmPlay={(car) => {
             if (returnScreen === 'menu') {
@@ -1066,14 +1116,6 @@ export function App(): React.ReactElement {
         <ArenaMapOverlay
           engine={engineRef.current}
           speedUnit={settings.speedUnit}
-          modMaps={modMaps}
-          activeMapId={activeMapId}
-          mapModStatus={mapModStatus}
-          mapModError={mapModError}
-          onSelectStockMap={handleSelectStockMap}
-          onSelectModMap={handleSelectModMap}
-          onImportMapMod={handleImportMapMod}
-          onDeleteModMap={handleDeleteModMap}
           onTeleport={handleTeleportToZone}
           onLaunchCrash={handleLaunchCrashZone}
           onClose={() => setScreen('playing')}

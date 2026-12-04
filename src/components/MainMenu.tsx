@@ -1,15 +1,19 @@
 import React from 'react';
+import type { SavedMapMetadata } from '../engine/SavedMapsDB';
 
 interface MainMenuProps {
   mode: 'home' | 'maps';
   slides: string[];
   activeCarName: string;
   fps: number;
+  modMaps: SavedMapMetadata[];
   onPlay: () => void;
   onOpenCars: () => void;
+  onOpenMods: () => void;
   onOpenSettings: () => void;
   onBackHome: () => void;
   onLaunchArena: () => void;
+  onLaunchModMap: (map: SavedMapMetadata) => void;
 }
 
 export function MainMenu({
@@ -17,11 +21,14 @@ export function MainMenu({
   slides,
   activeCarName,
   fps,
+  modMaps,
   onPlay,
   onOpenCars,
+  onOpenMods,
   onOpenSettings,
   onBackHome,
   onLaunchArena,
+  onLaunchModMap,
 }: MainMenuProps): React.ReactElement {
   const mapThumb = slides.length > 0 ? slides[slides.length - 1] : null;
 
@@ -84,6 +91,28 @@ export function MainMenu({
                   <span className="aaa-btn-copy">
                     <strong>GARAGE / CARS</strong>
                     <small>Showroom, Live Paints &amp; Specs</small>
+                  </span>
+                </span>
+              </button>
+
+              <button
+                id="menu-mods-btn"
+                type="button"
+                className="aaa-skew-btn"
+                onClick={onOpenMods}
+              >
+                <span className="aaa-unskew">
+                  <span className="aaa-btn-icon">
+                    <svg viewBox="0 0 20 20" aria-hidden="true">
+                      <path
+                        d="M10 2.5L17 6.5v7L10 17.5 3 13.5v-7L10 2.5zm0 2.1L5.1 7.4 10 10.2l4.9-2.8L10 4.6zm-5 4.4v3.4l4.1 2.3v-3.4L5 9zm10 0l-4.1 2.3v3.4l4.1-2.3V9z"
+                        fill="currentColor"
+                      />
+                    </svg>
+                  </span>
+                  <span className="aaa-btn-copy">
+                    <strong>MODS</strong>
+                    <small>Custom Cars &amp; Custom Maps (.glb)</small>
                   </span>
                 </span>
               </button>
@@ -160,6 +189,32 @@ export function MainMenu({
                   </button>
                 </div>
               </article>
+
+              {/* Imported / Hosted Custom Map Mods */}
+              {modMaps.map((m) => (
+                <article key={m.id} className="bng-map-card playable">
+                  <div className="bng-map-thumb">
+                    <div className="bng-map-placeholder arena">CUSTOM MAP MOD (.GLB)</div>
+                    <span className="bng-map-tag ready">MOD MAP</span>
+                  </div>
+                  <div className="bng-map-body">
+                    <h3>{m.name}</h3>
+                    <p>
+                      Custom imported 3D environment with automatic drivable ground &amp; obstacle collision meshes.
+                    </p>
+                    <div className="bng-map-meta">
+                      <span>Vehicle: <strong>{activeCarName}</strong></span>
+                    </div>
+                    <button
+                      type="button"
+                      className="bng-cta-btn"
+                      onClick={() => onLaunchModMap(m)}
+                    >
+                      Start on {m.name} →
+                    </button>
+                  </div>
+                </article>
+              ))}
 
               {/* Map 2: City (Locked — Coming Soon) */}
               <article className="bng-map-card locked" aria-disabled="true">
