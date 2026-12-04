@@ -433,14 +433,15 @@ export class SoftBodySolver {
     this.sx.set(this.px); this.sy.set(this.py); this.sz.set(this.pz);
   }
 
-  /** Advance one fixed step (dt = 1/60 s) with adaptive high-speed substepping so 230+ km/h crashes never tunnel or explode. */
+  /** Advance one fixed step (dt = 1/60 s) with deterministic substepping for driving/drifting and high-speed crash subdivision above 180 km/h. */
   step(dt: number): void {
     if (!Number.isFinite(dt) || dt <= 0) return;
+    const safeDt = Math.min(dt, 1 / 50);
     this.snapshotStepStart();
     this.broadphase();
     this.brokenThisStep = 0;
     this.lastImpact = 0;
-    // Measure peak chassis speed to adaptively subdivide high-speed (>144 / >198 km/h) impacts (zero GC)
+    // Measure peak chassis speed to subdivide extreme high-speed (>180 / >198 km/h) impacts (zero GC)
     const nCheck = Math.min(this.nodeCount, 8);
     let maxV2 = 0;
     for (let i = 0; i < nCheck; i++) {
@@ -448,8 +449,8 @@ export class SoftBodySolver {
       const v2 = vx * vx + vy * vy + vz * vz;
       if (Number.isFinite(v2) && v2 > maxV2) maxV2 = v2;
     }
-    const steps = maxV2 > 3025 ? Math.max(this.substeps, 18) : maxV2 > 1600 ? Math.max(this.substeps, 14) : this.substeps;
-    const h = dt / steps;
+    const steps = maxV2 > 3025 ? Math.max(this.substeps, 18) : maxV2 > 2500 ? Math.max(this.substeps, 14) : this.substeps;
+    const h = safeDt / steps;
     for (let s = 0; s < steps; s++) this.substep(h, (s & 1) === 0);
   }
 

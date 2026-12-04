@@ -1915,9 +1915,9 @@ export class EngineCore {
       this.vehicle.headlightsOn = this.headlightsOn;
       if (this.currentSettings) {
         this.vehicle.steeringSensitivity = this.currentSettings.steeringSensitivity;
-        this.vehicle.absEnabled = true;
-        this.vehicle.tcsEnabled = true;
-        this.vehicle.escEnabled = true;
+        this.vehicle.absEnabled = this.currentSettings.absEnabled !== false;
+        this.vehicle.tcsEnabled = this.currentSettings.tcsEnabled !== false;
+        this.vehicle.escEnabled = this.currentSettings.escEnabled !== false;
         this.vehicle.transmissionMode = this.currentSettings.transmissionMode;
       }
       this.sound.setProfileFromCarName(this.vehicle.name);
@@ -2233,9 +2233,9 @@ export class EngineCore {
     this.vehicle.headlightsOn = this.headlightsOn;
     if (this.currentSettings) {
       this.vehicle.steeringSensitivity = this.currentSettings.steeringSensitivity;
-      this.vehicle.absEnabled = true;
-      this.vehicle.tcsEnabled = true;
-      this.vehicle.escEnabled = true;
+      this.vehicle.absEnabled = this.currentSettings.absEnabled !== false;
+      this.vehicle.tcsEnabled = this.currentSettings.tcsEnabled !== false;
+      this.vehicle.escEnabled = this.currentSettings.escEnabled !== false;
       this.vehicle.transmissionMode = this.currentSettings.transmissionMode;
     }
     this.sound.setProfileFromCarName(this.vehicle.name);
