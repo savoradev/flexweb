@@ -146,7 +146,14 @@ export class EngineCore {
   private readonly dirLight: DirectionalLight;
   private readonly gltfLoader = getSharedGltfLoader();
   private readonly skyDome: Mesh;
-  private readonly skyUniforms = { uTime: { value: 0 }, uRain: { value: 0 }, uLightning: { value: 0 }, uNight: { value: 0 } };
+  private readonly skyUniforms = {
+    uTime: { value: 0 },
+    uRain: { value: 0 },
+    uLightning: { value: 0 },
+    uNight: { value: 0 },
+    uFog: { value: 0 },
+    uFogColor: { value: new Color(0xc8d2dc) },
+  };
   private lightningTimer = 6.5;
   private lightningFlash = 0;
   private nightMode = false;
@@ -318,6 +325,8 @@ export class EngineCore {
         uniform float uRain;
         uniform float uLightning;
         uniform float uNight;
+        uniform float uFog;
+        uniform vec3 uFogColor;
         varying vec3 vDir;
         float hash(vec2 p) {
           return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -396,6 +405,11 @@ export class EngineCore {
             // Distant sheet lightning illuminating storm cloud bellies
             cloudCol += vec3(0.78, 0.88, 1.0) * uLightning * smoothstep(0.35, 0.75, c1) * 1.4;
             col = mix(col, cloudCol, density * horizonFade * mix(0.86, 0.96, r) * mix(1.0, 0.65, n));
+          }
+          // Smooth atmospheric fog veil across horizon & sky dome
+          if (uFog > 0.001) {
+            float fogVeil = mix(1.0, 0.74, clamp(max(0.0, d.y) * 2.1, 0.0, 1.0));
+            col = mix(col, uFogColor, clamp(uFog * fogVeil, 0.0, 0.97));
           }
           gl_FragColor = vec4(col, 1.0);
         }
@@ -563,39 +577,44 @@ export class EngineCore {
   /** Unified zero-GC Day / Dusk / Night / Rain / Fog / Lightning lighting & fog mood controller. */
   private applyLightingMood(r: number): void {
     const n = this.nightFactor;
-    const f = this.fogFactor;
+    const fRaw = this.fogFactor;
+    // Cubic smoothstep easing for cinematic, non-linear fog roll-in & roll-out
+    const f = fRaw * fRaw * (3 - 2 * fRaw);
     const flash = this.lightningFlash;
     this.skyUniforms.uNight.value = n;
-    if (n > 0.01) this.skyDome.visible = true;
+    this.skyUniforms.uFog.value = f;
+    if (n > 0.01 || f > 0.01) this.skyDome.visible = true;
 
-    const dayDirI = Math.max(0.45, 2.2 - r * 1.42 - f * 1.35);
+    const dayDirI = Math.max(0.42, 2.2 - r * 1.42 - f * 1.45);
     const nightDirI = Math.max(0.14, 0.34 - r * 0.14 - f * 0.14);
     this.dirLight.intensity = dayDirI + (nightDirI - dayDirI) * n + flash * (1.65 - n * 0.2);
 
-    this.tmpLightCol.copy(this.drySunCol).lerp(this.wetSunCol, Math.min(1, r + f * 0.75)).lerp(this.nightMoonCol, n);
+    this.tmpLightCol.copy(this.drySunCol).lerp(this.wetSunCol, Math.min(1, r + f * 0.80)).lerp(this.nightMoonCol, n);
     this.dirLight.color.copy(this.tmpLightCol);
 
-    const dayHemiI = 0.85 - r * 0.30 + f * 0.12;
+    const dayHemiI = 0.85 - r * 0.30 + f * 0.14;
     const nightHemiI = 0.28 - r * 0.08 + f * 0.06;
     this.hemiLight.intensity = dayHemiI + (nightHemiI - dayHemiI) * n + flash * (0.45 - n * 0.1);
 
-    this.tmpLightCol.copy(this.dryHemiSky).lerp(this.wetHemiSky, Math.min(1, r + f * 0.65)).lerp(this.nightHemiSky, n);
+    this.tmpLightCol.copy(this.dryHemiSky).lerp(this.wetHemiSky, Math.min(1, r + f * 0.72)).lerp(this.nightHemiSky, n);
     this.hemiLight.color.copy(this.tmpLightCol);
 
-    this.renderer.toneMappingExposure = (1.05 - r * 0.11 - f * 0.06) * (1 - n) + (0.92 - f * 0.04) * n;
+    this.renderer.toneMappingExposure = (1.05 - r * 0.11 - f * 0.07) * (1 - n) + (0.92 - f * 0.04) * n;
 
     this.tmpSkyBg.copy(r > 0.001 ? this.rain.outSkyColor : SKY_COLOR).lerp(this.nightSkyCol, n);
     if (f > 0.001) {
       this.tmpFogCol.copy(this.fogSkyCol).lerp(this.nightFogSkyCol, n);
       this.tmpSkyBg.lerp(this.tmpFogCol, f);
     }
+    this.skyUniforms.uFogColor.value.copy(this.tmpSkyBg);
     if (this.scene.background instanceof Color) {
       this.scene.background.copy(this.tmpSkyBg);
     }
     if (this.scene.fog instanceof FogExp2) {
       this.scene.fog.color.copy(this.tmpSkyBg);
-      const dayFog = 0.00006 + r * 0.00055 + f * 0.0115;
-      const nightFog = 0.00048 + r * 0.00065 + f * 0.0145;
+      // Close, dense cinematic fog (clearly visible at 20-65 m, thick atmospheric wall beyond 70 m)
+      const dayFog = 0.00006 + r * 0.00055 + f * 0.026;
+      const nightFog = 0.00048 + r * 0.00065 + f * 0.032;
       this.scene.fog.density = dayFog + (nightFog - dayFog) * n;
     }
   }
@@ -732,9 +751,9 @@ export class EngineCore {
       }
       moodTransitioning = true;
     }
-    // Smooth live Clear <-> Fog atmospheric transition
+    // Smooth live Clear <-> Fog atmospheric transition (~2.8 s cinematic roll-in/out)
     if (Math.abs(this.fogFactor - this.fogTarget) > 0.002) {
-      const stepF = dtClamp * 0.62;
+      const stepF = dtClamp * 0.36;
       if (this.fogFactor < this.fogTarget) {
         this.fogFactor = Math.min(this.fogTarget, this.fogFactor + stepF);
       } else {

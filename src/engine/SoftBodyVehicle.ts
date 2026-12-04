@@ -1596,26 +1596,26 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
     const autoHold = !this.lateralSledActive && Math.abs(drive) < 0.02 && Math.abs(vForward) < 0.22 && this.autopilotSpeed === 0;
 
-    // ---- Precision Speed-Sensitive Steering + Self-Aligning Torque (Pneumatic Trail / Auto Counter-Steer)
+    // ---- Precision Speed-Sensitive Steering + Self-Aligning Torque (Pneumatic Trail / Drift Counter-Steer)
     const vSteer = Math.abs(vForward);
     const rackEfficiency = Math.max(0.28, 1 - this.steeringDmg * 0.72);
-    // Responsive 44.7 deg (0.78 rad) drift counter-steer lock at low/mid speed, tapering cleanly above 120 km/h
-    const highSpeedTaper = vSteer <= 18.0
-      ? 1.0 - (vSteer / 18.0) * 0.08
-      : 0.92 / (1 + Math.pow((vSteer - 18.0) / 17.5, 1.45));
-    const maxSteer = Math.max(0.20, 0.78 * highSpeedTaper) * rackEfficiency;
-
     // Body slip angle beta (+ when velocity is to the left of nose, - when sliding left with rear out right)
     const bodyBeta = vForward > 3.2 ? Math.atan2(vBodyLat, Math.max(vForward, 2.5)) : 0;
+    // Realistic speed-sensitive lock: ~35.5° at low speed, ~16° at 65 km/h, ~8° at 125 km/h, ~5° at 215 km/h.
+    // Keeps front tires near peak cornering grip instead of scrubbing sideways (eliminates braking drag while turning!).
+    // During an active slide/drift, unlocks extra counter-steer angle up to 44° automatically.
+    const baseMaxSteer = 0.62 / (1 + Math.pow(vSteer / 15.5, 1.38));
+    const driftBonusLock = Math.abs(bodyBeta) > 0.14 ? Math.min(0.42, (Math.abs(bodyBeta) - 0.14) * 1.15) : 0;
+    const maxSteer = Math.min(0.76, Math.max(0.085, baseMaxSteer + driftBonusLock)) * rackEfficiency;
+
     let satAssist = 0;
-    if (autopilotSteerTarget === null && !this.steeringLocked && !this.lateralSledActive && vForward > 3.5 && Math.abs(bodyBeta) > 0.055) {
+    if (autopilotSteerTarget === null && !this.steeringLocked && !this.lateralSledActive && vForward > 4.0 && Math.abs(bodyBeta) > 0.08) {
       // Pneumatic trail self-aligning torque naturally guides front wheels toward the slide velocity vector
-      const satSpeedGain = Math.min(1.0, (vForward - 3.5) / 11.0);
+      const satSpeedGain = Math.min(1.0, (vForward - 4.0) / 10.0);
       const driverMag = Math.abs(inp.steer);
-      // Strongest when coasting/releasing or counter-steering; yields cleanly if driver steers hard into the slide
       const driverSteerSign = -Math.sign(inp.steer);
       const isCountering = driverMag < 0.08 || driverSteerSign === Math.sign(bodyBeta);
-      const satWeight = isCountering ? (driverMag < 0.08 ? 0.62 : 0.30) : 0.06;
+      const satWeight = isCountering ? (driverMag < 0.08 ? 0.58 : 0.28) : 0.04;
       satAssist = Math.max(-maxSteer * 0.85, Math.min(maxSteer * 0.85, bodyBeta * satSpeedGain * satWeight));
     }
 
@@ -1629,10 +1629,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       this.steerAngle += (jammedTarget - this.steerAngle) * Math.min(1, 14 * h);
     } else {
       const isCentering = Math.abs(inp.steer) < 0.05 || Math.sign(rawTarget - this.steeringBias) !== Math.sign(this.steerAngle - this.steeringBias);
-      const sens = Math.max(0.45, Math.min(1.6, this.steeringSensitivity)) * rackEfficiency;
+      const sens = Math.max(0.55, Math.min(1.6, this.steeringSensitivity)) * rackEfficiency;
       const steerRate = (isCentering
-        ? (6.8 + Math.min(4.4, vSteer * 0.25)) * rackEfficiency
-        : (5.4 + (1 - Math.min(1, vSteer / 22)) * 3.6) * sens) * h;
+        ? (9.2 + Math.min(4.8, vSteer * 0.22)) * rackEfficiency
+        : (6.2 + (1 - Math.min(1, vSteer / 26)) * 3.4) * sens) * h;
       this.steerAngle += Math.max(-steerRate, Math.min(steerRate, rawTarget - this.steerAngle));
     }
     if (!Number.isFinite(this.steerAngle)) this.steerAngle = 0;
@@ -1895,6 +1895,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
       }
       if (Fs < 0 || !Number.isFinite(Fs)) Fs = 0;
+      else if (Fs > 68000) Fs = 68000;
 
       wFs[w] = Fs;
       wComp[w] = comp;
@@ -1958,23 +1959,21 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.tcsActive = false;
     let escBrakeFL = 0, escBrakeFR = 0, escBrakeRL = 0, escBrakeRR = 0;
     const hbActiveGlobal = inp.handbrake > 0 && Math.abs(vForward) > 2.0;
-    if (this.escEnabled && !hbActiveGlobal && this.autopilotSpeed === 0 && !this.lateralSledActive && vForward > 6.0 && groundedCount >= 3) {
-      const physMaxYaw = (this.tireMu * (1 - this.wetness * 0.30) * 9.81) / Math.max(6.0, vForward);
+    if (this.escEnabled && !hbActiveGlobal && this.autopilotSpeed === 0 && !this.lateralSledActive && vForward > 8.0 && groundedCount >= 3) {
+      const physMaxYaw = (this.tireMu * (1 - this.wetness * 0.30) * 9.81) / Math.max(8.0, vForward);
       const targetYaw = Math.max(-physMaxYaw, Math.min(physMaxYaw, (vForward * Math.tan(this.steerAngle)) / wheelbase));
       const yawErr = this.yawRate - targetYaw;
-      if (Math.abs(yawErr) > 0.25) {
+      // Only intervene on genuine oversteer / instability (never brake or cut throttle on normal brisk turns!)
+      const unstableSlide = Math.abs(bodyBeta) > 0.16 || Math.abs(yawErr) > 0.56;
+      if (Math.abs(yawErr) > 0.42 && unstableSlide) {
         this.escActive = true;
-        const escIntensity = Math.min(1.0, (Math.abs(yawErr) - 0.25) * 1.35);
-        const escForce = escIntensity * this.maxBrakeForce * 0.42;
-        const isOversteer = Math.abs(this.yawRate) > Math.abs(targetYaw) + 0.16 || (Math.sign(this.yawRate) !== Math.sign(targetYaw) && Math.abs(this.yawRate) > 0.25);
+        const escIntensity = Math.min(1.0, (Math.abs(yawErr) - 0.42) * 1.15);
+        const escForce = escIntensity * this.maxBrakeForce * 0.22;
+        const isOversteer = Math.abs(this.yawRate) > Math.abs(targetYaw) + 0.22 || (Math.sign(this.yawRate) !== Math.sign(targetYaw) && Math.abs(this.yawRate) > 0.35);
         if (isOversteer) {
-          // Brake outside front wheel to generate counter-yaw moment
-          if (yawErr > 0) escBrakeFR = escForce; // rotating too fast left -> brake FR
-          else escBrakeFL = escForce;            // rotating too fast right -> brake FL
-        } else {
-          // Understeer: micro-brake inside rear wheel to tuck the nose in
-          if (yawErr < 0) escBrakeRL = escForce * 0.72; // pushing wide in left turn -> brake RL
-          else escBrakeRR = escForce * 0.72;            // pushing wide in right turn -> brake RR
+          // Gentle outside-front micro-brake to stabilize spinout without killing cornering speed
+          if (yawErr > 0) escBrakeFR = escForce;
+          else escBrakeFL = escForce;
         }
       }
     }
@@ -2028,11 +2027,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const muEff = this.tireMu * gmu * wetGrip * camberBite * camberPenalty * flatPenalty * driftFrontBoost;
       const Fmax = muEff * FzEff * loadSensitivity;
 
-      // ---- Slip Angle (α) & Balanced Pacejka Curve (softer cornering stiffness in rain for realistic wet breakaway)
+      // ---- Slip Angle (α) & Crisp Pacejka Curve (sharp front turn-in, progressive wet breakaway)
       const slipAngle = Math.atan2(vLat, Math.max(Math.abs(vLong), 2.1));
       W.slip = slipAngle;
       const wetSoft = 1 - this.wetness * 0.18;
-      const pacejkaB = (W.front ? 8.2 : 7.4) * wetSoft;
+      const pacejkaB = (W.front ? 9.4 : 7.8) * wetSoft;
       const pacejkaC = !W.front && Math.abs(slipAngle) > 0.24 ? 1.28 : 1.42;
       const pacejkaE = 0.18;
       const bx = pacejkaB * slipAngle;
@@ -2060,14 +2059,14 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const halfShaftFactor = axDmg > 0.78 ? 0 : Math.max(0.15, 1 - axDmg * 0.88);
         let df = driveForce * 0.5 * halfShaftFactor;
         if (this.tcsEnabled && !hbActiveGlobal && Math.abs(drive) > 0.12) {
-          const tractionCap = Fmax * (Math.abs(slipAngle) > 0.24 ? 0.82 : 0.96);
+          const tractionCap = Fmax * (Math.abs(slipAngle) > 0.24 ? 0.85 : 0.98);
           if (Math.abs(df) > tractionCap) {
             this.tcsActive = true;
             df = Math.sign(df) * tractionCap;
           }
         }
         if (this.escActive && Math.abs(drive) > 0.2) {
-          df *= 0.78;
+          df *= 0.92;
         }
         // Smooth RWD power-slide balance: throttle softens rear lateral grip progressively without snapping
         if (!W.front && !hbActiveGlobal && drive > 0.35 && (!this.tcsEnabled || Math.abs(slipAngle) > 0.18)) {
