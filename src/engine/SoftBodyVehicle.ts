@@ -511,8 +511,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const engZ0 = isMidRear ? P.rearAxleZ + 0.06 : P.cowlZ + 0.12;
       const engZ1 = isMidRear ? P.deckZ - 0.06 : P.frontAxleZ + 0.22;
       const engY0 = P.floorY + 0.08;
-      const engY1 = P.floorY + 0.44;
-      const engHW = 0.26;
+      const engMidZ = (engZ0 + engZ1) * 0.5;
+      const engY1 = isMidRear
+        ? P.floorY + 0.44
+        : Math.max(P.floorY + 0.48, P.beltY(engMidZ) - 0.12);
+      const engHW = 0.28;
       const engM = isMidRear ? 24 : 28;
       const engNodes = [
         addNode(engHW, engY0, engZ0, engM, NODE_ENGINE, Zone.EngineSubframe, 0.09, 0.9),
@@ -2442,11 +2445,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
       }
     }
-    // Zero-GC Hood-vs-Engine Block collision: prevents hood nodes from clipping through the solid engine block
-    if (this.engineNodes.length > 0 && this.parts[0].state !== 'detached') {
+    // Zero-GC Two-Way Hood-vs-Engine Block collision: hood crumples/tents OVER the solid engine block and transfers reaction force into engine nodes
+    if (!this.telemetry.midRearEngine && this.engineNodes.length > 0 && this.parts[0].state !== 'detached') {
       const ox = F[0], oy = F[1], oz = F[2];
       let eMinX = 1e9, eMaxX = -1e9, eTopY = -1e9, eMinZ = 1e9, eMaxZ = -1e9;
-      for (let e = 0; e < this.engineNodes.length; e++) {
+      const engCount = this.engineNodes.length;
+      for (let e = 0; e < engCount; e++) {
         const ei = this.engineNodes[e];
         const dx = px[ei] - ox, dy = py[ei] - oy, dz = pz[ei] - oz;
         const lx = dx * Xx + dy * Xy + dz * Xz;
@@ -2458,9 +2462,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         if (lz < eMinZ) eMinZ = lz;
         if (lz > eMaxZ) eMaxZ = lz;
       }
-      eMinX -= 0.14; eMaxX += 0.14;
-      eMinZ -= 0.14; eMaxZ += 0.14;
-      const minHoodY = eTopY + 0.085;
+      eMinX -= 0.20; eMaxX += 0.20;
+      eMinZ -= 0.16; eMaxZ += 0.18;
+      const minHoodY = eTopY + 0.095;
+      let engReactY = 0;
+      let engReactZ = 0;
       for (let c = 0; c < this.hoodColumns.length; c++) {
         const col = this.hoodColumns[c];
         for (let rIdx = 0; rIdx < col.length; rIdx++) {
@@ -2472,21 +2478,56 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           if (lz < eMinZ || lz > eMaxZ) continue;
           const ly = dx * Yx + dy * Yy + dz * Yz;
           if (ly < minHoodY) {
-            const pen = Math.min(0.12, minHoodY - ly);
-            px[ni] += Yx * pen * 0.65;
-            py[ni] += Yy * pen * 0.65;
-            pz[ni] += Yz * pen * 0.65;
-            const relVy = (vx[ni] - bvx) * Yx + (vy[ni] - bvy) * Yy + (vz[ni] - bvz) * Yz;
-            if (relVy < 0) {
-              vx[ni] -= Yx * relVy * 0.85;
-              vy[ni] -= Yy * relVy * 0.85;
-              vz[ni] -= Yz * relVy * 0.85;
+            const penY = minHoodY - ly;
+            const penFront = eMaxZ - lz;
+            if (penFront < penY * 0.65 && penFront < 0.14) {
+              // Hood front edge slammed rearward into the front face of the engine block -> push hood forward & engine rearward!
+              const pZ = Math.min(0.14, penFront);
+              px[ni] += Zx * pZ * 0.85;
+              py[ni] += Zy * pZ * 0.85;
+              pz[ni] += Zz * pZ * 0.85;
+              const relVz = (vx[ni] - bvx) * Zx + (vy[ni] - bvy) * Zy + (vz[ni] - bvz) * Zz;
+              if (relVz < 0) {
+                vx[ni] -= Zx * relVz * 0.9;
+                vy[ni] -= Zy * relVz * 0.9;
+                vz[ni] -= Zz * relVz * 0.9;
+              }
+              const pushZ = pZ * 12500;
+              fx[ni] += Zx * pushZ;
+              fy[ni] += Zy * pushZ;
+              fz[ni] += Zz * pushZ;
+              engReactZ -= pushZ;
+            } else {
+              // Hood surface pushed down onto top of engine block -> lift hood cleanly over valve covers/intake!
+              const pY = Math.min(0.16, penY);
+              px[ni] += Yx * pY * 0.92;
+              py[ni] += Yy * pY * 0.92;
+              pz[ni] += Yz * pY * 0.92;
+              const relVy = (vx[ni] - bvx) * Yx + (vy[ni] - bvy) * Yy + (vz[ni] - bvz) * Yz;
+              if (relVy < 0) {
+                vx[ni] -= Yx * relVy * 0.92;
+                vy[ni] -= Yy * relVy * 0.92;
+                vz[ni] -= Yz * relVy * 0.92;
+              }
+              const pushY = pY * 14500;
+              fx[ni] += Yx * pushY;
+              fy[ni] += Yy * pushY;
+              fz[ni] += Yz * pushY;
+              engReactY -= pushY;
             }
-            const pushF = pen * 9500;
-            fx[ni] += Yx * pushF;
-            fy[ni] += Yy * pushF;
-            fz[ni] += Yz * pushF;
           }
+        }
+      }
+      // Equal-and-opposite two-way reaction force onto the solid engine block nodes
+      if (engReactY !== 0 || engReactZ !== 0) {
+        const invEng = 1 / engCount;
+        const rY = engReactY * invEng;
+        const rZ = engReactZ * invEng;
+        for (let e = 0; e < engCount; e++) {
+          const ei = this.engineNodes[e];
+          fx[ei] += Yx * rY + Zx * rZ;
+          fy[ei] += Yy * rY + Zy * rZ;
+          fz[ei] += Yz * rY + Zz * rZ;
         }
       }
     }
@@ -3012,6 +3053,51 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
 
     this.settleSheetMetalPanels(dt);
+
+    // Hard post-solve Hood-vs-Engine non-penetration guard: ensures the crumpled hood always drapes OVER the solid engine block
+    if (!this.telemetry.midRearEngine && this.engineNodes.length > 0 && this.parts[0].state !== 'detached') {
+      let eMinX = 1e9, eMaxX = -1e9, eTopY = -1e9, eMinZ = 1e9, eMaxZ = -1e9;
+      for (let e = 0; e < this.engineNodes.length; e++) {
+        const ei = this.engineNodes[e];
+        const dx = px[ei] - ox, dy = py[ei] - oy, dz = pz[ei] - oz;
+        const lx = dx * Xx + dy * Xy + dz * Xz;
+        const ly = dx * Yx + dy * Yy + dz * Yz;
+        const lz = dx * Zx + dy * Zy + dz * Zz;
+        if (lx < eMinX) eMinX = lx;
+        if (lx > eMaxX) eMaxX = lx;
+        if (ly > eTopY) eTopY = ly;
+        if (lz < eMinZ) eMinZ = lz;
+        if (lz > eMaxZ) eMaxZ = lz;
+      }
+      eMinX -= 0.20; eMaxX += 0.20;
+      eMinZ -= 0.16; eMaxZ += 0.18;
+      const minHoodY = eTopY + 0.095;
+      for (let c = 0; c < this.hoodColumns.length; c++) {
+        const col = this.hoodColumns[c];
+        for (let rIdx = 0; rIdx < col.length; rIdx++) {
+          const ni = col[rIdx];
+          if (S.nodeDetached[ni] !== 0) continue;
+          const dx = px[ni] - ox, dy = py[ni] - oy, dz = pz[ni] - oz;
+          const lx = dx * Xx + dy * Xy + dz * Xz;
+          if (lx < eMinX || lx > eMaxX) continue;
+          const lz = dx * Zx + dy * Zy + dz * Zz;
+          if (lz < eMinZ || lz > eMaxZ) continue;
+          const ly = dx * Yx + dy * Yy + dz * Yz;
+          if (ly < minHoodY) {
+            const pen = minHoodY - ly;
+            px[ni] += Yx * pen;
+            py[ni] += Yy * pen;
+            pz[ni] += Yz * pen;
+            const relVy = (vx[ni] - bvx) * Yx + (vy[ni] - bvy) * Yy + (vz[ni] - bvz) * Yz;
+            if (relVy < 0) {
+              vx[ni] -= Yx * relVy;
+              vy[ni] -= Yy * relVy;
+              vz[ni] -= Yz * relVy;
+            }
+          }
+        }
+      }
+    }
   }
 
   /**
