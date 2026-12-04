@@ -11,8 +11,19 @@ import {
   getLastSelectedCarId,
   listSavedCarsMetadata,
   saveCarBufferToDB,
+  saveUploadedCarGLB,
   setLastSelectedCarId,
 } from './engine/SavedCarsDB';
+import {
+  deleteSavedMapGLB,
+  fetchHostedCarMods,
+  fetchHostedMapMods,
+  listSavedMapsMetadata,
+  loadSavedMapBuffer,
+  SavedMapMetadata,
+  saveUploadedMapGLB,
+  validateModFile,
+} from './engine/SavedMapsDB';
 import { GITHUB_CARS } from './engine/ZipGltfLoader';
 import { VehicleDiagnostics } from './components/VehicleDiagnostics';
 import { MotorsportCluster, MotorsportClusterHandle } from './components/MotorsportCluster';
@@ -102,6 +113,12 @@ export function App(): React.ReactElement {
   // Start with NO loading screen on Main Menu — only show after user selects/confirms a car
   const [loadingState, setLoadingState] = useState<LoadingState | null>(null);
   const [draggingFile, setDraggingFile] = useState(false);
+  const [modMaps, setModMaps] = useState<SavedMapMetadata[]>([]);
+  const [activeMapId, setActiveMapId] = useState<string>('stock-proving-ground');
+  const [carModStatus, setCarModStatus] = useState<string | null>(null);
+  const [carModError, setCarModError] = useState<string | null>(null);
+  const [mapModStatus, setMapModStatus] = useState<string | null>(null);
+  const [mapModError, setMapModError] = useState<string | null>(null);
 
   const device = useDeviceProfile();
   const isTouchDevice = device.isTouch;
@@ -742,6 +759,142 @@ export function App(): React.ReactElement {
     }
   };
 
+  useEffect(() => {
+    let alive = true;
+    void (async () => {
+      const [savedMaps, hostedMaps, hostedCars] = await Promise.all([
+        listSavedMapsMetadata(),
+        fetchHostedMapMods(),
+        fetchHostedCarMods(),
+      ]);
+      if (!alive) return;
+      const mapById = new Map<string, SavedMapMetadata>();
+      for (const hm of hostedMaps) mapById.set(hm.id, hm);
+      for (const sm of savedMaps) mapById.set(sm.id, sm);
+      setModMaps(Array.from(mapById.values()));
+
+      if (hostedCars.length > 0) {
+        setCarOptions((prev) => {
+          const existing = new Set(prev.map((c) => c.id));
+          const added: CarOption[] = hostedCars
+            .filter((hc) => !existing.has(hc.id))
+            .map((hc) => ({ id: hc.id, name: hc.name, url: hc.url, bytes: hc.bytes }));
+          return added.length > 0 ? [...prev, ...added] : prev;
+        });
+      }
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  const handleImportCarMod = async (file: File) => {
+    setCarModError(null);
+    const err = validateModFile(file, 'car');
+    if (err) {
+      setCarModError(err);
+      return;
+    }
+    const eng = engineRef.current;
+    if (!eng) return;
+    setCarModStatus(`Importing ${file.name}...`);
+    try {
+      const { meta } = await saveUploadedCarGLB(file);
+      const opt: CarOption = { id: meta.id, name: meta.name, bytes: meta.bytes, savedInDB: true };
+      setCarOptions((prev) => [...prev.filter((c) => c.id !== opt.id), opt]);
+      setCarModStatus(`Building soft-body chassis for ${meta.name}...`);
+      await eng.selectCar(opt, (step, pct) => {
+        setCarModStatus(`${step} (${Math.round(pct)}%)`);
+      });
+      setChosenCarId(opt.id);
+      setLastSelectedCarId(opt.id);
+      captureCarThumb(opt.id);
+      eng.applySettings(settingsRef.current);
+      setStats(eng.collectStats());
+      setCarModStatus(`Loaded car mod: ${meta.name}`);
+      setTimeout(() => setCarModStatus(null), 3200);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Failed to import car mod file.';
+      setCarModStatus(null);
+      setCarModError(msg);
+    }
+  };
+
+  const handleSelectStockMap = () => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    setMapModError(null);
+    setMapModStatus('Restoring stock Proving Ground...');
+    eng.restoreStockMap();
+    setActiveMapId('stock-proving-ground');
+    eng.recenterMap(false);
+    setMapModStatus('Stock Proving Ground active');
+    setTimeout(() => setMapModStatus(null), 2200);
+  };
+
+  const handleSelectModMap = async (map: SavedMapMetadata) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    setMapModError(null);
+    setMapModStatus(`Loading map mod: ${map.name}...`);
+    try {
+      if (map.url) {
+        await eng.loadCustomMapFromUrl(map.id, map.name, map.url, (step, pct) => {
+          setMapModStatus(`${step} (${Math.round(pct)}%)`);
+        });
+      } else {
+        const buf = await loadSavedMapBuffer(map.id);
+        if (!buf) {
+          throw new Error(`Could not read saved map "${map.name}" from browser storage.`);
+        }
+        await eng.loadCustomMapFromBuffer(map.id, map.name, buf, (step, pct) => {
+          setMapModStatus(`${step} (${Math.round(pct)}%)`);
+        });
+      }
+      setActiveMapId(map.id);
+      eng.recenterMap(true);
+      setMapModStatus(`Loaded map mod: ${map.name}`);
+      setTimeout(() => setMapModStatus(null), 2600);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Failed to load custom map mod.';
+      setMapModStatus(null);
+      setMapModError(msg);
+    }
+  };
+
+  const handleImportMapMod = async (file: File) => {
+    setMapModError(null);
+    const err = validateModFile(file, 'map');
+    if (err) {
+      setMapModError(err);
+      return;
+    }
+    const eng = engineRef.current;
+    if (!eng) return;
+    setMapModStatus(`Importing ${file.name}...`);
+    try {
+      const { meta, buffer } = await saveUploadedMapGLB(file);
+      setModMaps((prev) => [...prev.filter((m) => m.id !== meta.id), meta]);
+      await eng.loadCustomMapFromBuffer(meta.id, meta.name, buffer, (step, pct) => {
+        setMapModStatus(`${step} (${Math.round(pct)}%)`);
+      });
+      setActiveMapId(meta.id);
+      eng.recenterMap(true);
+      setMapModStatus(`Loaded map mod: ${meta.name}`);
+      setTimeout(() => setMapModStatus(null), 2800);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : 'Failed to import custom map mod.';
+      setMapModStatus(null);
+      setMapModError(msg);
+    }
+  };
+
+  const handleDeleteModMap = async (map: SavedMapMetadata) => {
+    await deleteSavedMapGLB(map.id);
+    setModMaps((prev) => prev.filter((m) => m.id !== map.id));
+    if (activeMapId === map.id) {
+      handleSelectStockMap();
+    }
+  };
+
   const launchArenaPlay = async (explicitCar?: CarOption) => {
     const eng = engineRef.current;
     const targetCar =
@@ -867,6 +1020,9 @@ export function App(): React.ReactElement {
             eng.setPaintColor(hex, car.id);
           }}
           onDeleteSavedCar={(opt) => void handleDeleteSavedCar(opt)}
+          onImportCarMod={handleImportCarMod}
+          modStatus={carModStatus}
+          modError={carModError}
           confirmLabel={returnScreen === 'paused' ? 'Resume with This Vehicle' : 'Select'}
           onConfirmPlay={(car) => {
             if (returnScreen === 'menu') {
@@ -910,6 +1066,14 @@ export function App(): React.ReactElement {
         <ArenaMapOverlay
           engine={engineRef.current}
           speedUnit={settings.speedUnit}
+          modMaps={modMaps}
+          activeMapId={activeMapId}
+          mapModStatus={mapModStatus}
+          mapModError={mapModError}
+          onSelectStockMap={handleSelectStockMap}
+          onSelectModMap={handleSelectModMap}
+          onImportMapMod={handleImportMapMod}
+          onDeleteModMap={handleDeleteModMap}
           onTeleport={handleTeleportToZone}
           onLaunchCrash={handleLaunchCrashZone}
           onClose={() => setScreen('playing')}

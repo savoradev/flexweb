@@ -9,6 +9,7 @@ import { getSharedGltfLoader } from './SharedGltfLoader';
 import { CrashArena, CrashTestPreset, SKY_COLOR, STUDIO_SHOWROOM_Y } from './CrashArena';
 import { clearOldAssetCaches, getCachedAssetBytes, putCachedAssetBytes, withModelCacheVersion } from './AssetCache';
 import { RainWeatherSystem, WeatherMode } from './RainWeatherSystem';
+import { LoadedModMap, loadModMapFromBuffer, loadModMapFromUrl } from './ModMapLoader';
 import { detectDeviceProfile } from '../utils/DeviceDetector';
 import { FixedTimestepLoop } from './FixedTimestepLoop';
 import { BoundedVehicleTemplateCache, heapUsedMB, isConstrainedDevice, Scratch } from './MemoryGuard';
@@ -136,6 +137,8 @@ export class EngineCore {
   showLattice = false;
   bodyOpacity = 1.0;
   activeCarId = BUILTIN_CARS[0].id;
+  activeMapId = 'stock-proving-ground';
+  private activeModMap: LoadedModMap | null = null;
   lastResetMs = 0.25;
 
   private readonly container: HTMLElement;
@@ -464,6 +467,61 @@ export class EngineCore {
       maxSubstepsPerFrame,
     });
     this.loop.start();
+  }
+
+  // ================================================================ custom map mods
+
+  /** Loads a custom .glb/.gltf map mod from an ArrayBuffer, disposes any previous mod map, and respawns safely. */
+  async loadCustomMapFromBuffer(
+    id: string,
+    name: string,
+    buffer: ArrayBuffer,
+    onProgress?: (step: string, pct: number) => void,
+  ): Promise<void> {
+    const nextMap = await loadModMapFromBuffer(id, name, buffer, onProgress);
+    this.activateModMap(nextMap);
+  }
+
+  /** Loads a hosted custom .glb/.gltf map mod from a URL (e.g. /mods/maps/...), disposes any previous mod map, and respawns safely. */
+  async loadCustomMapFromUrl(
+    id: string,
+    name: string,
+    url: string,
+    onProgress?: (step: string, pct: number) => void,
+  ): Promise<void> {
+    const nextMap = await loadModMapFromUrl(id, name, url, onProgress);
+    this.activateModMap(nextMap);
+  }
+
+  private activateModMap(nextMap: LoadedModMap): void {
+    if (this.activeModMap) {
+      this.scene.remove(this.activeModMap.group);
+      this.activeModMap.dispose();
+      this.activeModMap = null;
+    }
+    this.activeModMap = nextMap;
+    this.activeMapId = nextMap.id;
+    this.arena.setCustomMap(nextMap);
+    this.scene.add(nextMap.group);
+    this.replay.clear();
+    this.vehicle.spawn(nextMap.spawnX, nextMap.spawnZ, 0, 0, false);
+    this.mobileReflBaked = false;
+    this.renderDirty = true;
+  }
+
+  /** Unloads and disposes any active custom map mod and restores the built-in Proving Ground map. */
+  restoreStockMap(): void {
+    if (this.activeModMap) {
+      this.scene.remove(this.activeModMap.group);
+      this.activeModMap.dispose();
+      this.activeModMap = null;
+    }
+    this.activeMapId = 'stock-proving-ground';
+    this.arena.setCustomMap(null);
+    this.replay.clear();
+    this.vehicle.spawn(0, -20, 0, 0, false);
+    this.mobileReflBaked = false;
+    this.renderDirty = true;
   }
 
   // ================================================================ weather & time of day

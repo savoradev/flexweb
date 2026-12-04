@@ -8,6 +8,7 @@ import { BOX_STRIDE, CYL_STRIDE, ROLLER_STRIDE, CollisionWorld, GroundSample, So
 import { getAsphaltTextures, getConcreteTextures, isSharedProceduralTexture } from './ProceduralTextures';
 import { getCachedLambertMaterial, getCachedStandardMaterial } from './MaterialRegistry';
 import { SpatialBoundsItem, SpatialHashGrid } from './SpatialHashGrid';
+import type { LoadedModMap } from './ModMapLoader';
 
 /** Y coordinate of the underground pure-white studio showroom floor (far below the y = 0 map). */
 export const STUDIO_SHOWROOM_Y = -90;
@@ -177,12 +178,17 @@ const CANYON_Z1 = -542;
 const CANYON_FLOOR_Y = 0;
 
 export class CrashArena implements CollisionWorld {
-  readonly boxes: Float32Array;
+  boxes: Float32Array;
   readonly cyls: Float32Array;
   readonly rollers: Float32Array;
   readonly rollerCount = 0;
   boxCount = 0;
   cylCount = 0;
+  private readonly stockBoxes: Float32Array;
+  private readonly stockBoxCount: number;
+  private readonly stockCylCount: number;
+  private stockMapZones: ArenaMapZone[] = [];
+  private customMap: LoadedModMap | null = null;
   readonly ramps: Ramp[] = [];
   readonly bumps: Bump[] = [];
   readonly patches: Patch[] = [];
@@ -203,8 +209,8 @@ export class CrashArena implements CollisionWorld {
     { id: 'suspension', label: 'Endurance Suspension', x: -180, z: -235, yaw: 0, speedKmh: 48, category: 'suspension' },
   ];
 
-  /** 16 numbered stations across all 5 zones on the 2 km × 2 km Overhead Map. */
-  readonly mapZones: ArenaMapZone[] = [
+  /** Numbered stations across all zones on the Overhead Map (swapped dynamically for custom map mods). */
+  mapZones: ArenaMapZone[] = [
     // Zone 1: High-Speed Crash-Test Lab (z = -240 -> +260)
     { num: 1, id: 'wall', label: '1. Full-Width NCAP Wall (500m Runway)', markerX: 0, markerZ: 260, spawnX: 0, spawnZ: 80, teleportX: 0, teleportZ: -180, yaw: 0, defaultSpeedKmh: 120, category: 'crash' },
     { num: 2, id: 'offset', label: '2. 40% Offset Deformable Barrier', markerX: -18, markerZ: 260, spawnX: -16.71, spawnZ: 140, teleportX: -16.71, teleportZ: 185, yaw: 0, defaultSpeedKmh: 95, category: 'crash' },
@@ -826,6 +832,32 @@ export class CrashArena implements CollisionWorld {
       minX: b.x0, maxX: b.x1, minZ: b.z0, maxZ: b.z1,
     }));
     this.bumpGrid = new SpatialHashGrid(bumpBounds, 8, 1152);
+    this.stockBoxes = this.boxes;
+    this.stockBoxCount = this.boxCount;
+    this.stockCylCount = this.cylCount;
+    this.stockMapZones = this.mapZones;
+  }
+
+  /** Switches active collision & visual layout between the stock Proving Ground and a custom Map Mod. */
+  setCustomMap(mod: LoadedModMap | null): void {
+    this.customMap = mod;
+    if (mod) {
+      this.boxes = mod.boxes;
+      this.boxCount = mod.boxCount;
+      this.cylCount = 0;
+      this.mapZones = mod.mapZones;
+      this.group.visible = false;
+    } else {
+      this.boxes = this.stockBoxes;
+      this.boxCount = this.stockBoxCount;
+      this.cylCount = this.stockCylCount;
+      this.mapZones = this.stockMapZones;
+      this.group.visible = true;
+    }
+  }
+
+  getActiveCustomMap(): LoadedModMap | null {
+    return this.customMap;
   }
 
   private addBox(cx: number, cy: number, cz: number, hx: number, hy: number, hz: number, yaw: number, mu: number): void {
@@ -842,10 +874,12 @@ export class CrashArena implements CollisionWorld {
   // ================================================================ O(1) CollisionWorld hooks
 
   isPressBox(boxIdx: number): boolean {
+    if (this.customMap) return false;
     return this.pressBoxSet.has(boxIdx);
   }
 
   getBoxVelocity(boxIdx: number, outVel: Float32Array): boolean {
+    if (this.customMap) return false;
     const pend = this.pendulumByBox.get(boxIdx);
     if (pend) {
       outVel[0] = pend.vx;
@@ -866,6 +900,9 @@ export class CrashArena implements CollisionWorld {
   private readonly gridTmp = new Int32Array(128);
 
   queryBoxes(minX: number, minZ: number, maxX: number, maxZ: number, out: Int32Array, maxOut: number): number {
+    if (this.customMap) {
+      return this.customMap.queryBoxes(minX, minZ, maxX, maxZ, out, maxOut);
+    }
     const statFound = this.staticBoxGrid.queryAABB(minX, minZ, maxX, maxZ, this.gridTmp, Math.min(128, maxOut));
     let count = 0;
     for (let i = 0; i < statFound && count < maxOut; i++) {
@@ -883,6 +920,7 @@ export class CrashArena implements CollisionWorld {
   }
 
   queryCyls(minX: number, minZ: number, maxX: number, maxZ: number, out: Int32Array, maxOut: number): number {
+    if (this.customMap) return 0;
     return this.cylGrid.queryAABB(minX, minZ, maxX, maxZ, out, maxOut);
   }
 
@@ -1413,6 +1451,10 @@ export class CrashArena implements CollisionWorld {
   // ================================================================ O(1) Analytical + Spatial-Hashed Terrain (`groundAt`)
 
   groundAt(x: number, z: number, out: GroundSample, refY?: number): void {
+    if (this.customMap) {
+      this.customMap.groundAt(x, z, out, refY);
+      return;
+    }
     out.h = 0; out.nx = 0; out.ny = 1; out.nz = 0;
     const L = this.asphaltHalf;
     out.mu = x > L || x < -L || z > L || z < -L ? 0.55 : 1.0;
