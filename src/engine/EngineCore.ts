@@ -47,7 +47,7 @@ import {
  * downscaling (<= 1024x1024), and the decoupled FixedTimestepLoop.
  */
 
-export type CameraMode = 'chase' | 'interior' | 'orbit' | 'hood' | 'bumper';
+export type CameraMode = 'chase' | 'interior' | 'orbit' | 'hood' | 'bumper' | 'freecam';
 
 export interface CarOption {
   id: string;
@@ -200,6 +200,15 @@ export class EngineCore {
   private orbitYaw = 0.35;
   private orbitPitch = 0.24;
   private orbitDist = 6.4;
+  private readonly freeCamPos = new Vector3(0, 3, -8);
+  private readonly freeCamVel = new Vector3();
+  private freeCamYaw = 0;
+  private freeCamPitch = -0.18;
+  private freeCamSpeed = 16;
+  private freeCamFwd = 0;
+  private freeCamRight = 0;
+  private freeCamUp = 0;
+  private freeCamFast = false;
   private userDragTimer = 0;
   private isPointerDown = false;
   private lastPtrX = 0;
@@ -1303,6 +1312,39 @@ export class EngineCore {
       return;
     }
 
+    if (this.cameraMode === 'freecam') {
+      const safeDt = Math.min(0.05, Math.max(0.001, dt));
+      const cosP = Math.cos(this.freeCamPitch);
+      const sinP = Math.sin(this.freeCamPitch);
+      const sinY = Math.sin(this.freeCamYaw);
+      const cosY = Math.cos(this.freeCamYaw);
+      const fx = sinY * cosP, fy = sinP, fz = cosY * cosP;
+      const rx = -cosY, rz = sinY;
+      const speed = this.freeCamSpeed * (this.freeCamFast ? 2.6 : 1.0);
+      const tx = (fx * this.freeCamFwd + rx * this.freeCamRight) * speed;
+      const ty = (fy * this.freeCamFwd + this.freeCamUp) * speed;
+      const tz = (fz * this.freeCamFwd + rz * this.freeCamRight) * speed;
+      const damp = 1 - Math.exp(-10.0 * safeDt);
+      this.freeCamVel.x += (tx - this.freeCamVel.x) * damp;
+      this.freeCamVel.y += (ty - this.freeCamVel.y) * damp;
+      this.freeCamVel.z += (tz - this.freeCamVel.z) * damp;
+      this.freeCamPos.x += this.freeCamVel.x * safeDt;
+      this.freeCamPos.y += this.freeCamVel.y * safeDt;
+      this.freeCamPos.z += this.freeCamVel.z * safeDt;
+      this.arena.groundAt(this.freeCamPos.x, this.freeCamPos.z, this.blobGround, this.freeCamPos.y);
+      const minCamY = this.blobGround.h + 0.35;
+      if (this.freeCamPos.y < minCamY) this.freeCamPos.y = minCamY;
+      this.camera.up.set(0, 1, 0);
+      this.camera.position.copy(this.freeCamPos);
+      this.camera.lookAt(
+        this.freeCamPos.x + fx * 10,
+        this.freeCamPos.y + fy * 10,
+        this.freeCamPos.z + fz * 10,
+      );
+      if (this.freeCamVel.lengthSq() > 1e-4) this.renderDirty = true;
+      return;
+    }
+
     const F = this.vehicle.getFrame();
     const ox = F[0], oy = F[1], oz = F[2];
     const Yx = F[6], Yy = F[7], Yz = F[8];
@@ -1596,9 +1638,33 @@ export class EngineCore {
     (this.latticeLines.geometry.getAttribute('color') as BufferAttribute).needsUpdate = true;
   }
 
+  setFreeCamInput(forward: number, right: number, up: number, fast: boolean): void {
+    this.freeCamFwd = forward;
+    this.freeCamRight = right;
+    this.freeCamUp = up;
+    this.freeCamFast = fast;
+    if (forward !== 0 || right !== 0 || up !== 0) this.renderDirty = true;
+  }
+
   setCameraMode(mode: CameraMode): void {
+    if (mode === 'freecam' && this.cameraMode !== 'freecam') {
+      this.freeCamPos.copy(this.camera.position);
+      this.freeCamVel.set(0, 0, 0);
+      const dir = Scratch.v0;
+      this.camera.getWorldDirection(dir);
+      this.freeCamYaw = Math.atan2(dir.x, dir.z);
+      this.freeCamPitch = Math.max(-1.42, Math.min(1.42, Math.asin(Math.max(-1, Math.min(1, dir.y)))));
+    } else if (mode !== 'freecam') {
+      this.freeCamFwd = 0;
+      this.freeCamRight = 0;
+      this.freeCamUp = 0;
+      this.freeCamFast = false;
+    }
     this.cameraMode = mode;
-    writePersistedSettings({ cameraMode: mode });
+    if (mode !== 'freecam') {
+      writePersistedSettings({ cameraMode: mode });
+    }
+    this.renderDirty = true;
   }
 
   setShowLattice(v: boolean): void {
@@ -2416,6 +2482,12 @@ export class EngineCore {
         this.renderDirty = true;
         return;
       }
+      if (this.cameraMode === 'freecam') {
+        this.freeCamYaw -= dx * 0.0045;
+        this.freeCamPitch = Math.max(-1.45, Math.min(1.45, this.freeCamPitch - dy * 0.0045));
+        this.renderDirty = true;
+        return;
+      }
       this.orbitYaw -= dx * 0.007;
       this.orbitPitch = Math.max(0.05, Math.min(1.35, this.orbitPitch + dy * 0.006));
       this.userDragTimer = 3.0;
@@ -2430,6 +2502,11 @@ export class EngineCore {
       e.preventDefault();
       if (this.overheadMapMode) {
         this.mapZoomY = Math.max(140, Math.min(3400, this.mapZoomY + e.deltaY * 1.1));
+        this.renderDirty = true;
+        return;
+      }
+      if (this.cameraMode === 'freecam') {
+        this.freeCamSpeed = Math.max(3, Math.min(80, this.freeCamSpeed * (e.deltaY < 0 ? 1.15 : 0.87)));
         this.renderDirty = true;
         return;
       }

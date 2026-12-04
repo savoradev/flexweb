@@ -56,6 +56,7 @@ const CAMERA_MODES: { id: CameraMode; label: string }[] = [
   { id: 'hood', label: 'Hood' },
   { id: 'orbit', label: 'Orbit' },
   { id: 'bumper', label: 'Bumper' },
+  { id: 'freecam', label: 'Free Cam' },
 ];
 
 type ScreenState = 'menu' | 'maps' | 'cars' | 'mods' | 'settings' | 'playing' | 'paused' | 'mapview';
@@ -240,7 +241,7 @@ export function App(): React.ReactElement {
     };
   }, [isTouchDevice]);
 
-  const keyState = useRef({ up: false, down: false, left: false, right: false, space: false });
+  const keyState = useRef({ up: false, down: false, left: false, right: false, space: false, e: false, q: false, shift: false, ctrl: false });
   const touchState = useRef({ left: false, right: false, throttle: false, brake: false, handbrake: false });
 
   const updateSettings = (next: SimulatorSettings) => {
@@ -264,9 +265,24 @@ export function App(): React.ReactElement {
       eng.vehicle.input.brake = 0;
       eng.vehicle.input.steer = 0;
       eng.vehicle.input.handbrake = 0;
+      eng.setFreeCamInput(0, 0, 0, false);
       return;
     }
     const k = keyState.current;
+    if (eng.cameraMode === 'freecam') {
+      eng.vehicle.input.throttle = 0;
+      eng.vehicle.input.brake = 0;
+      eng.vehicle.input.steer = 0;
+      eng.vehicle.input.handbrake = 0;
+      eng.setFreeCamInput(
+        (k.up ? 1 : 0) - (k.down ? 1 : 0),
+        (k.right ? 1 : 0) - (k.left ? 1 : 0),
+        (k.e || k.space ? 1 : 0) - (k.q || k.ctrl ? 1 : 0),
+        k.shift,
+      );
+      return;
+    }
+    eng.setFreeCamInput(0, 0, 0, false);
     const t = touchState.current;
     const a = analogTouchRef.current;
     const inp = eng.vehicle.input;
@@ -363,7 +379,7 @@ export function App(): React.ReactElement {
       eng.loop.paused = false;
     }
     if (screen !== 'playing') {
-      keyState.current = { up: false, down: false, left: false, right: false, space: false };
+      keyState.current = { up: false, down: false, left: false, right: false, space: false, e: false, q: false, shift: false, ctrl: false };
       syncVehicleInputs();
     }
   }, [screen, returnScreen]);
@@ -632,8 +648,13 @@ export function App(): React.ReactElement {
         case 'KeyB':
           engine.setShowLattice(!engine.showLattice); break;
         case 'KeyC': {
-          const idx = CAMERA_MODES.findIndex((m) => m.id === engine.cameraMode);
-          engine.setCameraMode(CAMERA_MODES[(idx + 1) % CAMERA_MODES.length].id);
+          if (e.shiftKey) {
+            engine.setCameraMode(engine.cameraMode === 'freecam' ? 'chase' : 'freecam');
+          } else {
+            const idx = CAMERA_MODES.findIndex((m) => m.id === engine.cameraMode);
+            engine.setCameraMode(CAMERA_MODES[(idx + 1) % CAMERA_MODES.length].id);
+          }
+          syncVehicleInputs();
           break;
         }
         case 'KeyT': {
@@ -642,9 +663,19 @@ export function App(): React.ReactElement {
           break;
         }
         case 'KeyE':
-          engine.vehicle.shiftUp(); break;
+          if (engine.cameraMode === 'freecam') { k.e = true; syncVehicleInputs(); }
+          else engine.vehicle.shiftUp();
+          break;
         case 'KeyQ':
-          engine.vehicle.shiftDown(); break;
+          if (engine.cameraMode === 'freecam') { k.q = true; syncVehicleInputs(); }
+          else engine.vehicle.shiftDown();
+          break;
+        case 'ShiftLeft':
+        case 'ShiftRight':
+          k.shift = true; syncVehicleInputs(); break;
+        case 'ControlLeft':
+        case 'ControlRight':
+          k.ctrl = true; syncVehicleInputs(); break;
         case 'KeyP':
           setScreen('paused'); break;
         case 'KeyM':
@@ -682,6 +713,16 @@ export function App(): React.ReactElement {
           k.right = false; syncVehicleInputs(); break;
         case 'Space':
           k.space = false; syncVehicleInputs(); break;
+        case 'KeyE':
+          k.e = false; syncVehicleInputs(); break;
+        case 'KeyQ':
+          k.q = false; syncVehicleInputs(); break;
+        case 'ShiftLeft':
+        case 'ShiftRight':
+          k.shift = false; syncVehicleInputs(); break;
+        case 'ControlLeft':
+        case 'ControlRight':
+          k.ctrl = false; syncVehicleInputs(); break;
       }
     };
 
