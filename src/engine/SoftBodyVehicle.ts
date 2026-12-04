@@ -4682,7 +4682,8 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   };
 
   // Separate wheel/disc/hub/suspension meshes from deformable body meshes (matching both node path AND material name)
-  const spinRe = /(?:^|\/)(WHEEL_[LR][FR]|RIM_[LR][FR]|Tyre_[LR][FR]|DISC_[LR][FR]|Brake_Disk_[LR][FR])(?:\/|$)|(?:^|\/|[_-\s])(wheel|tire|tyre|rim|rim_second|alloy|disc|disk|brakedisk|brake_?disk|rotor|pneu|roue|jante|llanta|felge)s?(?:_|\b)/i;
+  const excludeWheelRe = /steering|steer_?wheel|volant|flywheel|spare_?wheel|wheel_?arch|wheel_?well|fender/i;
+  const spinRe = /(?:^|\/)(WHEEL_[LR][FR]|WHEEL_[FR][LR]|RIM_[LR][FR]|RIM_[FR][LR]|Tyre_[LR][FR]|Tire_[FR][LR]|DISC_[LR][FR]|Brake_Disk_[LR][FR])(?:\/|$)|(?:^|\/|[_-\s])(wheel|tire|tyre|rim|rim_second|alloy|disc|disk|brakedisk|brake_?disk|rotor|hubcap|spoke|tread|pneu|roue|jante|llanta|felge|pirelli|michelin|bridgestone|goodyear|dunlop|hankook|yokohama|toyo|bbs)s?(?:_|\b)/i;
   const caliperRe = /(?:^|\/)(SUSP_[LR][FR]|g_Susp_Hub_[LR][FR])(?:\/|$)|caliper|brake_?cal|brembo|pinza|etrier/i;
   const wishboneRe = /g_Susp_ALever/i;
 
@@ -4701,8 +4702,9 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
       : (r.mesh.material?.name || '');
     const fullTag = `${r.path} ${matNames}`;
     const isMultiCorner = s.x > 0.95 || s.z > 1.25;
+    const isExcludedWheel = excludeWheelRe.test(fullTag);
 
-    if (caliperRe.test(fullTag)) {
+    if (!isExcludedWheel && caliperRe.test(fullTag)) {
       if (isMultiCorner) {
         for (const sub of splitByWheelQuadrant(r.geo)) {
           const sc = new Vector3(); sub.boundingBox!.getCenter(sc);
@@ -4712,8 +4714,10 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
         wheelCaliperEntries.push({ geo: r.geo, mat: r.mesh.material, c, box: b });
       }
     } else if (
-      spinRe.test(fullTag) ||
-      (s.y > 0.25 && s.y < 0.88 && s.z > 0.25 && s.z < 0.88 && b.min.y < 0.18 && Math.abs(c.x) > 0.50 && Math.abs(c.z) > 0.75)
+      !isExcludedWheel && (
+        spinRe.test(fullTag) ||
+        (s.y > 0.25 && s.y < 0.92 && s.z > 0.25 && s.z < 0.92 && Math.abs(s.y - s.z) < 0.16 && s.x < s.y * 0.85 && b.min.y < 0.20 && Math.abs(c.x) > 0.45 && Math.abs(c.z) > 0.65)
+      )
     ) {
       if (isMultiCorner) {
         for (const sub of splitByWheelQuadrant(r.geo)) {
@@ -4725,6 +4729,49 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
       }
     } else {
       bodyEntries.push({ geo: r.geo, mat: r.mesh.material, path: r.path, box: b });
+    }
+  }
+
+  // Fallback geometric 4-corner wheel detector for unnamed combined meshes (e.g. Sketchfab / Blender Object_XX)
+  {
+    const quadPresent = [false, false, false, false];
+    for (const w of wheelSpinEntries) quadPresent[(w.c.z >= 0 ? 0 : 2) + (w.c.x >= 0 ? 0 : 1)] = true;
+    if (!quadPresent.every(Boolean)) {
+      const remainingBody: typeof bodyEntries = [];
+      for (const b of bodyEntries) {
+        const bs = new Vector3(); b.box.getSize(bs);
+        const isCombinedWheelCandidate =
+          !excludeWheelRe.test(b.path) &&
+          (bs.x > 1.05 || bs.z > 1.35) &&
+          bs.y > 0.28 && bs.y < 0.94 &&
+          b.box.min.y < 0.22 && b.box.max.y < 0.98;
+        if (isCombinedWheelCandidate) {
+          const subs = splitByWheelQuadrant(b.geo);
+          const allWheelShaped = subs.length === 4 && subs.every((sub) => {
+            const sb = sub.boundingBox!;
+            const ss = new Vector3(); sb.getSize(ss);
+            const sc = new Vector3(); sb.getCenter(sc);
+            return (
+              ss.y > 0.28 && ss.y < 0.94 &&
+              ss.z > 0.28 && ss.z < 0.94 &&
+              Math.abs(ss.y - ss.z) < 0.16 &&
+              ss.x < ss.y * 0.88 &&
+              Math.abs(sc.x) > 0.42 &&
+              Math.abs(sc.z) > 0.62
+            );
+          });
+          if (allWheelShaped) {
+            for (const sub of subs) {
+              const sc = new Vector3(); sub.boundingBox!.getCenter(sc);
+              wheelSpinEntries.push({ geo: sub, mat: b.mat, c: sc, box: sub.boundingBox! });
+            }
+            continue;
+          }
+        }
+        remainingBody.push(b);
+      }
+      bodyEntries.length = 0;
+      for (const b of remainingBody) bodyEntries.push(b);
     }
   }
 
@@ -4969,7 +5016,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
         for (const e of bk) wb.union(e.box);
         const wc = new Vector3(); wb.getCenter(wc);
         const ws = new Vector3(); wb.getSize(ws);
-        const radius = Math.max(0.28, Math.min(0.42, Math.max(ws.y, ws.z) * 0.5));
+        const radius = Math.max(0.24, Math.min(0.46, Math.max(ws.y, ws.z) * 0.5));
         const spinner = new Group();
         let normalizedTireMat: MeshStandardMaterial | null = null;
         for (const e of bk) {
