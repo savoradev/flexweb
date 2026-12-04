@@ -257,6 +257,10 @@ export function App(): React.ReactElement {
   const wheelPtrRef = useRef<{ id: number; startX: number } | null>(null);
   const [analogUI, setAnalogUI] = useState({ steer: 0, throttle: 0, brake: 0 });
 
+  const freeCamTouchRef = useRef({ fwd: 0, right: 0, up: false, down: false, fast: false });
+  const freeCamStickPtrRef = useRef<{ id: number; cx: number; cy: number; maxR: number } | null>(null);
+  const [freeCamTouchUI, setFreeCamTouchUI] = useState({ up: false, down: false, fast: false });
+
   const syncVehicleInputs = () => {
     const eng = engineRef.current;
     if (!eng) return;
@@ -274,12 +278,13 @@ export function App(): React.ReactElement {
       eng.vehicle.input.brake = 0;
       eng.vehicle.input.steer = 0;
       eng.vehicle.input.handbrake = 0;
-      eng.setFreeCamInput(
-        (k.up ? 1 : 0) - (k.down ? 1 : 0),
-        (k.right ? 1 : 0) - (k.left ? 1 : 0),
-        (k.e || k.space ? 1 : 0) - (k.q || k.ctrl ? 1 : 0),
-        k.shift,
-      );
+      const fc = freeCamTouchRef.current;
+      const keyFwd = (k.up ? 1 : 0) - (k.down ? 1 : 0);
+      const keyRight = (k.right ? 1 : 0) - (k.left ? 1 : 0);
+      const fwd = Math.abs(fc.fwd) > 0.02 ? fc.fwd : keyFwd;
+      const right = Math.abs(fc.right) > 0.02 ? fc.right : keyRight;
+      const up = (k.e || k.space || fc.up ? 1 : 0) - (k.q || k.ctrl || fc.down ? 1 : 0);
+      eng.setFreeCamInput(fwd, right, up, k.shift || fc.fast);
       return;
     }
     eng.setFreeCamInput(0, 0, 0, false);
@@ -524,6 +529,59 @@ export function App(): React.ReactElement {
   const gasPctRef = useRef<HTMLSpanElement | null>(null);
   const brakePtrIdRef = useRef<number | null>(null);
   const gasPtrIdRef = useRef<number | null>(null);
+  const freeCamKnobRef = useRef<HTMLDivElement | null>(null);
+
+  const updateFreeCamStick = (clientX: number, clientY: number) => {
+    const ptr = freeCamStickPtrRef.current;
+    if (!ptr) return;
+    let dx = clientX - ptr.cx;
+    let dy = clientY - ptr.cy;
+    const dist = Math.hypot(dx, dy);
+    if (dist > ptr.maxR && dist > 1e-4) {
+      const s = ptr.maxR / dist;
+      dx *= s;
+      dy *= s;
+    }
+    const nx = dx / ptr.maxR;
+    const ny = dy / ptr.maxR;
+    freeCamTouchRef.current.right = Math.abs(nx) < 0.06 ? 0 : nx;
+    freeCamTouchRef.current.fwd = Math.abs(ny) < 0.06 ? 0 : -ny;
+    if (freeCamKnobRef.current) {
+      freeCamKnobRef.current.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+    }
+    syncVehicleInputs();
+  };
+
+  const resetFreeCamStick = () => {
+    freeCamStickPtrRef.current = null;
+    freeCamTouchRef.current.fwd = 0;
+    freeCamTouchRef.current.right = 0;
+    if (freeCamKnobRef.current) {
+      freeCamKnobRef.current.style.transform = 'translate3d(0px, 0px, 0)';
+    }
+    syncVehicleInputs();
+  };
+
+  const setFreeCamBtn = (field: 'up' | 'down' | 'fast', val: boolean) => {
+    freeCamTouchRef.current[field] = val;
+    setFreeCamTouchUI({
+      up: freeCamTouchRef.current.up,
+      down: freeCamTouchRef.current.down,
+      fast: freeCamTouchRef.current.fast,
+    });
+    syncVehicleInputs();
+  };
+
+  useEffect(() => {
+    if (stats?.cameraMode !== 'freecam') {
+      freeCamStickPtrRef.current = null;
+      freeCamTouchRef.current = { fwd: 0, right: 0, up: false, down: false, fast: false };
+      setFreeCamTouchUI({ up: false, down: false, fast: false });
+      if (freeCamKnobRef.current) {
+        freeCamKnobRef.current.style.transform = 'translate3d(0px, 0px, 0)';
+      }
+    }
+  }, [stats?.cameraMode]);
 
   const applyPedalDepress = (el: HTMLDivElement | null, val: number) => {
     if (!el) return;
@@ -1414,8 +1472,133 @@ export function App(): React.ReactElement {
             </aside>
           )}
 
-          {/* Upgraded Touch Controls (hidden during replay playback so user can orbit freely) */}
-          {settings.showHud && touchEnabled && !stats?.replay?.active && (
+          {/* Free Cam Touch Controls (Virtual Joystick + UP/DOWN/FAST) */}
+          {settings.showHud && touchEnabled && !stats?.replay?.active && stats?.cameraMode === 'freecam' && (
+            <div className="touch-layer freecam-touch-layer">
+              {/* Left: 360° Analog Flight Joystick */}
+              <div className="touch-pad-group">
+                <div
+                  id="touch-freecam-joystick"
+                  className="freecam-joystick-base"
+                  role="application"
+                  aria-label="Free Cam Movement Joystick"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    engineRef.current?.unlockAudio();
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    freeCamStickPtrRef.current = {
+                      id: e.pointerId,
+                      cx: rect.left + rect.width * 0.5,
+                      cy: rect.top + rect.height * 0.5,
+                      maxR: Math.max(24, rect.width * 0.36),
+                    };
+                    updateFreeCamStick(e.clientX, e.clientY);
+                  }}
+                  onPointerMove={(e) => {
+                    if (!freeCamStickPtrRef.current || freeCamStickPtrRef.current.id !== e.pointerId) return;
+                    e.stopPropagation();
+                    updateFreeCamStick(e.clientX, e.clientY);
+                  }}
+                  onPointerUp={(e) => {
+                    if (!freeCamStickPtrRef.current || freeCamStickPtrRef.current.id !== e.pointerId) return;
+                    e.stopPropagation();
+                    resetFreeCamStick();
+                  }}
+                  onPointerCancel={(e) => {
+                    if (!freeCamStickPtrRef.current || freeCamStickPtrRef.current.id !== e.pointerId) return;
+                    e.stopPropagation();
+                    resetFreeCamStick();
+                  }}
+                  onLostPointerCapture={() => {
+                    if (freeCamStickPtrRef.current) resetFreeCamStick();
+                  }}
+                >
+                  <div className="freecam-joystick-ring" />
+                  <span className="freecam-joy-dir n">▲</span>
+                  <span className="freecam-joy-dir s">▼</span>
+                  <span className="freecam-joy-dir w">◀</span>
+                  <span className="freecam-joy-dir e">▶</span>
+                  <div ref={freeCamKnobRef} className="freecam-joystick-knob" />
+                </div>
+              </div>
+
+              {/* Right: Altitude (UP / DOWN) & Speed Boost (FAST) */}
+              <div className="freecam-vpad">
+                <button
+                  id="touch-freecam-fast"
+                  type="button"
+                  aria-label="Fast Speed"
+                  className={`freecam-vbtn boost ${freeCamTouchUI.fast ? 'pressed' : ''}`}
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    e.currentTarget.setPointerCapture(e.pointerId);
+                    setFreeCamBtn('fast', true);
+                  }}
+                  onPointerUp={(e) => {
+                    e.stopPropagation();
+                    setFreeCamBtn('fast', false);
+                  }}
+                  onPointerCancel={(e) => {
+                    e.stopPropagation();
+                    setFreeCamBtn('fast', false);
+                  }}
+                  onLostPointerCapture={() => setFreeCamBtn('fast', false)}
+                >
+                  FAST
+                </button>
+                <div className="freecam-alt-col">
+                  <button
+                    id="touch-freecam-up"
+                    type="button"
+                    aria-label="Move Up"
+                    className={`freecam-vbtn ${freeCamTouchUI.up ? 'pressed' : ''}`}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      setFreeCamBtn('up', true);
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      setFreeCamBtn('up', false);
+                    }}
+                    onPointerCancel={(e) => {
+                      e.stopPropagation();
+                      setFreeCamBtn('up', false);
+                    }}
+                    onLostPointerCapture={() => setFreeCamBtn('up', false)}
+                  >
+                    ▲ UP
+                  </button>
+                  <button
+                    id="touch-freecam-down"
+                    type="button"
+                    aria-label="Move Down"
+                    className={`freecam-vbtn ${freeCamTouchUI.down ? 'pressed' : ''}`}
+                    onPointerDown={(e) => {
+                      e.stopPropagation();
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      setFreeCamBtn('down', true);
+                    }}
+                    onPointerUp={(e) => {
+                      e.stopPropagation();
+                      setFreeCamBtn('down', false);
+                    }}
+                    onPointerCancel={(e) => {
+                      e.stopPropagation();
+                      setFreeCamBtn('down', false);
+                    }}
+                    onLostPointerCapture={() => setFreeCamBtn('down', false)}
+                  >
+                    ▼ DOWN
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Upgraded Touch Controls (hidden during replay playback or Free Cam) */}
+          {settings.showHud && touchEnabled && !stats?.replay?.active && stats?.cameraMode !== 'freecam' && (
             <div className="touch-layer">
               {/* Left: Steering Wheel OR Left/Right Arrows */}
               <div className="touch-pad-group">
