@@ -1036,10 +1036,10 @@ export class FluidLeakSystem {
         wy + 0.09,
         wz,
         isWet ? COLOR_WET_SPRAY : COLOR_TIRE_SMOKE,
-        (isWet ? 0.19 : 0.28) * k,
-        (isWet ? 0.36 : 0.44) + k * 0.28,
-        (isWet ? 0.42 : 0.62) + k * 0.35,
-        (isWet ? 0.62 : 0.95) + k * 0.45,
+        (isWet ? 0.19 : 0.34) * k,
+        (isWet ? 0.36 : 0.54) + k * 0.42,
+        (isWet ? 0.42 : 0.78) + k * 0.48,
+        (isWet ? 0.62 : 1.05) + k * 0.55,
       );
     }
   }

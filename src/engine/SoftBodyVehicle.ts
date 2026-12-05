@@ -68,6 +68,35 @@ export interface CustomWheelAssembly {
   radius: number;
 }
 
+export type AnimatedPartKind =
+  | 'steeringWheel'
+  | 'gasPedal'
+  | 'brakePedal'
+  | 'signalStalk'
+  | 'needleTacho'
+  | 'needleSpeedo'
+  | 'needleTemp'
+  | 'needleFuel'
+  | 'strut'
+  | 'controlArm'
+  | 'tieRod'
+  | 'frontHub'
+  | 'swayBar'
+  | 'driveshaft'
+  | 'halfShaft'
+  | 'exhaust';
+
+export interface AnimatedMechanicalPart {
+  kind: AnimatedPartKind;
+  group: Object3D;
+  innerGroup?: Object3D;
+  wheelIndex?: number; // 0: FL, 1: FR, 2: RL, 3: RR
+  sideSign?: 1 | -1;   // +1: Left (+X), -1: Right (-X)
+  pivot: [number, number, number];
+  axis: [number, number, number];
+  span: number;
+}
+
 export interface VehicleVisualSource {
   name: string;
   profile: CarProfile;
@@ -76,6 +105,10 @@ export interface VehicleVisualSource {
   rigidMeshes?: Mesh[];
   /** Optional 3D engine block meshes that physically push back, tilt, and deform on frontal/engine impact. */
   engineMeshes?: Mesh[];
+  /** Optional car-local pivot [x, y, z] for engineMeshes (so torque rock & idle vibration pivot around engine center). */
+  enginePivot?: [number, number, number];
+  /** Optional animated suspension, drivetrain, steering & cockpit gauge sub-assemblies (e.g. BMW M4 F82). */
+  animatedParts?: AnimatedMechanicalPart[];
   /** Optional active rear spoiler / wing meshes animated by speed and airbrake braking. */
   spoilerMeshes?: Mesh[];
   /** Car-local pivot [x, y, z] for the active rear spoiler. */
@@ -139,29 +172,29 @@ export interface VehicleHandlingConfig {
 }
 
 export const DEFAULT_HANDLING_CONFIG: VehicleHandlingConfig = {
-  frontLateralGrip: 1.12,
-  rearLateralGrip: 1.01,
-  driftRearGripMultiplier: 0.78,
-  handbrakeRearGripMultiplier: 0.52,
-  weightTransferFactor: 0.48,
-  frontCorneringStiffness: 9.2,
-  rearCorneringStiffness: 7.8,
-  lateralShapeC: 1.22,
+  frontLateralGrip: 1.24,
+  rearLateralGrip: 0.96,
+  driftRearGripMultiplier: 0.58,
+  handbrakeRearGripMultiplier: 0.34,
+  weightTransferFactor: 0.44,
+  frontCorneringStiffness: 9.8,
+  rearCorneringStiffness: 7.4,
+  lateralShapeC: 1.20,
   longitudinalStiffness: 11.5,
-  longitudinalPeakFactor: 1.06,
-  counterSteerAssist: 0.56,
-  maxCounterSteerRad: 0.58,
-  maxSteerLowSpeedRad: 0.62,
-  steerSpeedDecayMs: 16.5,
-  driftExtraLockRad: 0.36,
-  steerTurnInRate: 7.4,
-  steerCenteringRate: 11.2,
-  yawDamping: 2.35,
-  overRotationDamping: 6.8,
-  maxYawRate: 2.15,
-  controllableDriftAngleRad: 0.66,
+  longitudinalPeakFactor: 1.08,
+  counterSteerAssist: 0.52,
+  maxCounterSteerRad: 0.74,
+  maxSteerLowSpeedRad: 0.68,
+  steerSpeedDecayMs: 24.0,
+  driftExtraLockRad: 0.50,
+  steerTurnInRate: 9.2,
+  steerCenteringRate: 13.0,
+  yawDamping: 0.90,
+  overRotationDamping: 5.4,
+  maxYawRate: 3.1,
+  controllableDriftAngleRad: 0.82,
   rigidFrameBlend: 0.86,
-  chassisBackboneForceShare: 0.46,
+  chassisBackboneForceShare: 0.62,
   suspensionFilterRate: 42.0,
 };
 
@@ -429,7 +462,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   readonly handling: VehicleHandlingConfig = { ...DEFAULT_HANDLING_CONFIG };
 
   // Zero-GC dynamic weight transfer, yaw-rate & per-wheel substep scratch buffers
+  readonly chassisVel = new Float32Array(3);
+  private readonly bodyCgX: number;
   private readonly bodyCgZ: number;
+  private readonly bodyMassSum: number;
   private readonly bodyYawInertia: number;
   private prevBvx = 0;
   private prevBvy = 0;
@@ -442,6 +478,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   private bodyBetaFilt = 0;
   private handbrakeFilt = 0;
   private tireSmokeTimer = 0;
+  private readonly animatedParts: AnimatedMechanicalPart[];
+  private readonly enginePivot: [number, number, number];
+  private readonly wDispY = new Float32Array(4);
+  private readonly animAxis = new Vector3();
+  private driveshaftSpin = 0;
+  private engineVibPhase = 0;
+  private engineTorqueRoll = 0;
   private readonly wFs = new Float32Array(4);
   private readonly wComp = new Float32Array(4);
   private readonly wSVelFilt = new Float32Array(4);
@@ -567,8 +610,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const by = P.beltY(z) - 0.03;
       const bw = P.sideHalfW(z, by) - 0.045;
       const lanes = new Array<number>(9).fill(-1);
-      // Front-heavy mass bias (~55% front / ~45% rear on front-engine cars) so nose naturally pitches forward during jumps & drops
-      const massBias = isMidRear ? (z < 0 ? 1.08 : 0.92) : (z > 0 ? 1.16 : 0.86);
+      // Balanced front/rear chassis mass distribution (~53/47 with front engine block) for neutral turn-in & tail rotation
+      const massBias = isMidRear ? (z < 0 ? 1.08 : 0.92) : (z > 0 ? 1.04 : 0.96);
       // Inner structural core (floor pan, central tunnel, longerons, and cabin roll-cage) -> DeformGroup.Body
       lanes[0] = addNode(fw, fy, z, 20 * massBias, NODE_BODY, zone);
       lanes[1] = addNode(0, fy, z, 13 * massBias, NODE_BODY, zone);
@@ -1010,26 +1053,26 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
     const isCoreBody = (i: number) => nodes[i].group === NODE_BODY;
 
-    // 1. Hood: hinged at LEFT & RIGHT cowl corners (Zone.Hinge, shears only on > 210 km/h extreme crash), front latches (Zone.Latch) pop open on medium crashes
+    // 1. Hood: hinged at LEFT & RIGHT cowl corners (Zone.Hinge), front latches (Zone.Latch) pop open on medium crashes
     const hood: PartState = { name: 'hood', label: 'Hood', group: DeformGroup.Hood, beams: [], hingeBeams: [], latchBeams: [], state: 'attached' };
-    attach(hood, hoodGrid[0][0], 3, Zone.Hinge, 'hinge', 0, 1.55, 1.8, 2.2, isCoreBody, 1.65);
-    attach(hood, hoodGrid[0][hoodCols - 1], 3, Zone.Hinge, 'hinge', 0, 1.55, 1.8, 2.2, isCoreBody, 1.65);
+    attach(hood, hoodGrid[0][0], 3, Zone.Hinge, 'hinge', 0, 1.55, 1.8, 2.2, isCoreBody, 1.05);
+    attach(hood, hoodGrid[0][hoodCols - 1], 3, Zone.Hinge, 'hinge', 0, 1.55, 1.8, 2.2, isCoreBody, 1.05);
     for (let c = 0; c < hoodCols; c++) {
-      attach(hood, hoodGrid[hoodRows - 1][c], 2, Zone.Latch, 'latch', 0, 1.0, 1.4, 1.0, isCoreBody, 1.0);
+      attach(hood, hoodGrid[hoodRows - 1][c], 2, Zone.Latch, 'latch', 0, 1.0, 1.4, 1.0, isCoreBody, 0.95);
     }
     for (let r = 1; r < hoodRows - 1; r++) {
-      attach(hood, hoodGrid[r][0], 1, Zone.Latch, 'latch', 0, 0.75, 1.4, 1.0, isCoreBody, 1.0);
-      attach(hood, hoodGrid[r][hoodCols - 1], 1, Zone.Latch, 'latch', 0, 0.75, 1.4, 1.0, isCoreBody, 1.0);
+      attach(hood, hoodGrid[r][0], 1, Zone.Latch, 'latch', 0, 0.75, 1.4, 1.0, isCoreBody, 0.95);
+      attach(hood, hoodGrid[r][hoodCols - 1], 1, Zone.Latch, 'latch', 0, 0.75, 1.4, 1.0, isCoreBody, 0.95);
     }
 
     // 2. Trunk: hinged at front deck (Zone.Hinge), latched at rear tail (Zone.Latch)
     const trunk: PartState = { name: 'trunk', label: 'Trunk', group: DeformGroup.Trunk, beams: [], hingeBeams: [], latchBeams: [], state: 'attached' };
     for (let c = 0; c < 3; c++) {
-      attach(trunk, trunkGrid[0][c], 3, Zone.Hinge, 'hinge', 0, 1.5, 2.2, 2.2, isCoreBody, 1.55);
+      attach(trunk, trunkGrid[0][c], 3, Zone.Hinge, 'hinge', 0, 1.5, 2.2, 2.2, isCoreBody, 1.00);
     }
     for (let r = 1; r < 3; r++) {
       for (let c = 0; c < 3; c++) {
-        attach(trunk, trunkGrid[r][c], 3, Zone.Latch, 'latch', 0, 1.35, 2.2, 1.8, isCoreBody, 1.35);
+        attach(trunk, trunkGrid[r][c], 3, Zone.Latch, 'latch', 0, 1.35, 2.2, 1.8, isCoreBody, 0.92);
       }
     }
 
@@ -1077,20 +1120,20 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const wireDoorAttachments = (part: PartState, door: { low: number[]; high: number[] }, sideGrp: DeformGroup, sideSign: 1 | -1) => {
       const isSideNode = (i: number) => nodes[i].group === sideGrp;
       const isInnerCabinFloor = (i: number) => nodes[i].group === NODE_BODY && nodes[i].y < P.floorY + 0.25 && nodes[i].x * sideSign >= -0.05;
-      // Front A-pillar hinge column (c = 0) — welded solid (non-opening doors)
-      attach(part, door.low[0], 2, Zone.Hinge, 'hinge', BEAM_UNBREAKABLE, 1.05, 1.5, 0.95, isSideNode, 1.35);
-      attach(part, door.high[0], 2, Zone.Hinge, 'hinge', BEAM_UNBREAKABLE, 1.05, 1.5, 0.95, isSideNode, 1.35);
-      attach(part, door.low[0], 2, Zone.Hinge, 'hinge', BEAM_UNBREAKABLE, 0.75, 1.5, 0.95, isInnerCabinFloor, 1.35);
-      attach(part, door.high[0], 2, Zone.Hinge, 'hinge', BEAM_UNBREAKABLE, 0.70, 1.5, 0.95, isInnerCabinFloor, 1.35);
-      // Rear B-pillar latch column (c = 3) — welded solid
-      attach(part, door.low[doorCols - 1], 2, Zone.Latch, 'latch', BEAM_UNBREAKABLE, 0.95, 1.4, 0.85, isSideNode, 1.15);
-      attach(part, door.high[doorCols - 1], 2, Zone.Latch, 'latch', BEAM_UNBREAKABLE, 0.95, 1.4, 0.85, isSideNode, 1.15);
-      attach(part, door.low[doorCols - 1], 2, Zone.Latch, 'latch', BEAM_UNBREAKABLE, 0.55, 1.4, 0.85, isInnerCabinFloor, 1.15);
-      // Middle door columns (c = 1, 2) — welded solid
+      // Front A-pillar hinge column (c = 0) — breakable on heavy T-bone / door snag impacts
+      attach(part, door.low[0], 2, Zone.Hinge, 'hinge', 0, 1.05, 1.5, 1.15, isSideNode, 1.15);
+      attach(part, door.high[0], 2, Zone.Hinge, 'hinge', 0, 1.05, 1.5, 1.15, isSideNode, 1.15);
+      attach(part, door.low[0], 2, Zone.Hinge, 'hinge', 0, 0.75, 1.5, 1.15, isInnerCabinFloor, 1.15);
+      attach(part, door.high[0], 2, Zone.Hinge, 'hinge', 0, 0.70, 1.5, 1.15, isInnerCabinFloor, 1.15);
+      // Rear B-pillar latch column (c = 3) — pops on medium side/offset crash so door swings open
+      attach(part, door.low[doorCols - 1], 2, Zone.Latch, 'latch', 0, 0.95, 1.4, 0.95, isSideNode, 0.88);
+      attach(part, door.high[doorCols - 1], 2, Zone.Latch, 'latch', 0, 0.95, 1.4, 0.95, isSideNode, 0.88);
+      attach(part, door.low[doorCols - 1], 2, Zone.Latch, 'latch', 0, 0.55, 1.4, 0.95, isInnerCabinFloor, 0.88);
+      // Middle door columns (c = 1, 2) — breakable striker & bolster links
       for (let c = 1; c < doorCols - 1; c++) {
-        attach(part, door.low[c], 2, Zone.Latch, 'latch', BEAM_COLLIDE | BEAM_UNBREAKABLE, 0.75, 1.35, 0.80, isSideNode, 1.25);
-        attach(part, door.high[c], 2, Zone.Latch, 'latch', BEAM_COLLIDE | BEAM_UNBREAKABLE, 0.75, 1.35, 0.80, isSideNode, 1.25);
-        attach(part, door.low[c], 2, Zone.Latch, 'latch', BEAM_UNBREAKABLE, 0.42, 1.5, 0.80, isInnerCabinFloor, 1.25);
+        attach(part, door.low[c], 2, Zone.Latch, 'latch', BEAM_COLLIDE, 0.75, 1.35, 0.90, isSideNode, 0.92);
+        attach(part, door.high[c], 2, Zone.Latch, 'latch', BEAM_COLLIDE, 0.75, 1.35, 0.90, isSideNode, 0.92);
+        attach(part, door.low[c], 2, Zone.Latch, 'latch', 0, 0.42, 1.5, 0.90, isInnerCabinFloor, 0.92);
       }
     };
     const dl: PartState = { name: 'doorL', label: 'Left door', group: DeformGroup.DoorL, beams: [], hingeBeams: [], latchBeams: [], state: 'attached' };
@@ -1175,21 +1218,25 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
     for (const r of this.refNodes) for (let k = 0; k < 3; k++) this.refRestCentroid[k] += this.restLocal[r * 3 + k] / 4;
     this.bodyNodeList = new Uint16Array(coreBodyIdx);
-    let massZSum = 0, massSum = 0;
+    let massXSum = 0, massZSum = 0, massSum = 0;
     for (let k = 0; k < this.bodyNodeList.length; k++) {
       const i = this.bodyNodeList[k];
       const m = this.solver.mass[i];
+      massXSum += m * this.restLocal[i * 3];
       massZSum += m * this.restLocal[i * 3 + 2];
       massSum += m;
     }
+    this.bodyMassSum = Math.max(100, massSum);
+    this.bodyCgX = massSum > 1 ? massXSum / massSum : 0;
     this.bodyCgZ = massSum > 1 ? massZSum / massSum : 0;
     let izSum = 0;
     for (let k = 0; k < this.bodyNodeList.length; k++) {
       const i = this.bodyNodeList[k];
+      const dx = this.restLocal[i * 3] - this.bodyCgX;
       const dz = this.restLocal[i * 3 + 2] - this.bodyCgZ;
-      izSum += this.solver.mass[i] * dz * dz;
+      izSum += this.solver.mass[i] * (dx * dx + dz * dz);
     }
-    this.bodyYawInertia = Math.max(400, izSum);
+    this.bodyYawInertia = Math.max(500, izSum);
     const engIdx: number[] = [];
     for (let i = 0; i < n; i++) if (nodes[i].group === NODE_ENGINE) engIdx.push(i);
     this.engineNodes = new Uint16Array(engIdx);
@@ -1270,13 +1317,19 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         this.root.add(rm);
       }
     }
+    this.enginePivot = src.enginePivot ? [src.enginePivot[0], src.enginePivot[1], src.enginePivot[2]] : [0, 0, 0];
     this.engineMount.name = 'engineMount';
+    this.engineMount.position.set(this.enginePivot[0], this.enginePivot[1], this.enginePivot[2]);
     if (src.engineMeshes && src.engineMeshes.length > 0) {
       for (const em of src.engineMeshes) {
         this.engineMount.add(em);
       }
     }
     this.root.add(this.engineMount);
+    this.animatedParts = src.animatedParts ?? [];
+    for (let i = 0; i < this.animatedParts.length; i++) {
+      this.root.add(this.animatedParts[i].group);
+    }
     if (src.spoilerMeshes && src.spoilerMeshes.length > 0 && src.spoilerPivot) {
       this.spoilerPivot = [src.spoilerPivot[0], src.spoilerPivot[1], src.spoilerPivot[2]];
       this.spoilerGroup = new Group();
@@ -1479,9 +1532,21 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.replayBrakeOverride = -1;
     this.absActive = false;
     this.absPhase = 0;
-    this.engineMount.position.set(0, 0, 0);
+    this.engineMount.position.set(this.enginePivot[0], this.enginePivot[1], this.enginePivot[2]);
     this.engineMount.rotation.set(0, 0, 0);
     this.engineMount.scale.set(1, 1, 1);
+    this.driveshaftSpin = 0;
+    this.engineVibPhase = 0;
+    this.engineTorqueRoll = 0;
+    this.wDispY.fill(0);
+    for (let i = 0; i < this.animatedParts.length; i++) {
+      const ap = this.animatedParts[i];
+      ap.group.visible = true;
+      ap.group.position.set(ap.pivot[0], ap.pivot[1], ap.pivot[2]);
+      ap.group.rotation.set(0, 0, 0);
+      ap.group.scale.set(1, 1, 1);
+      if (ap.innerGroup) ap.innerGroup.rotation.set(0, 0, 0);
+    }
     const initOmega = lateral ? 0 : safeSpeed / Math.max(0.25, this.profile.wheelRadius);
     for (const w of this.wheels) {
       w.s = this.suspTop; w.sPrev = this.suspTop; w.spin = 0; w.omega = initOmega; w.steer = 0; w.contact = false;
@@ -1493,6 +1558,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       w.knuckle.rotation.set(0, 0, 0);
       w.knuckle.scale.set(1, 1, 1);
     }
+    this.chassisVel[0] = vx;
+    this.chassisVel[1] = 0;
+    this.chassisVel[2] = vz;
     this.prevBvx = vx;
     this.prevBvy = 0;
     this.prevBvz = vz;
@@ -1616,6 +1684,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       if (Number.isFinite(vz[r])) bvz += vz[r];
     }
     bvx *= 0.25; bvy *= 0.25; bvz *= 0.25;
+    this.chassisVel[0] = bvx;
+    this.chassisVel[1] = bvy;
+    this.chassisVel[2] = bvz;
     const vForward = bvx * Zx + bvy * Zy + bvz * Zz;
     const vBodyLat = bvx * Xx + bvy * Xy + bvz * Xz;
     const vBodyUp = bvx * Yx + bvy * Yy + bvz * Yz;
@@ -1740,29 +1811,42 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const bodyBeta = this.bodyBetaFilt;
     const absBeta = Math.abs(bodyBeta);
     const baseMaxSteer = H.maxSteerLowSpeedRad / (1 + Math.pow(vSteer / H.steerSpeedDecayMs, 1.32));
-    const driftBonusLock = Math.min(H.driftExtraLockRad, absBeta * 0.65);
-    const maxSteer = Math.min(H.maxSteerLowSpeedRad + H.driftExtraLockRad * 0.5, Math.max(0.085, baseMaxSteer + driftBonusLock)) * rackEfficiency;
+    const driftBonusLock = Math.min(H.driftExtraLockRad, absBeta * 0.88);
+    const maxSteer = Math.min(0.98, Math.max(0.09, baseMaxSteer + driftBonusLock)) * rackEfficiency;
 
     let satAssist = 0;
-    if (autopilotSteerTarget === null && !this.steeringLocked && !this.lateralSledActive && vForward > 3.0) {
-      const slideActivation = absBeta > 0.02 ? Math.min(1, (absBeta - 0.02) / 0.12) : 0;
+    let driftHoldBlend = 0;
+    let driftHoldTarget = 0;
+    const hbPreActive = this.handbrakeFilt > 0.05 && vAbs > 2.0;
+    if (autopilotSteerTarget === null && !this.steeringLocked && !this.lateralSledActive && vAbs > 3.5 && vForward > 1.2) {
+      const slideActivation = absBeta > 0.08 ? Math.min(1, (absBeta - 0.08) / 0.15) : 0;
       if (slideActivation > 0) {
-        const satSpeedGain = Math.min(1.0, (vForward - 3.0) / 9.0);
+        const satSpeedGain = Math.min(1.0, (vAbs - 3.5) / 8.0);
         // Kinematic beta rate prediction (d(beta)/dt ≈ -yawRate): anticipates outward swing while damping snapback
-        const betaRateWeight = this.yawRate * bodyBeta < 0 ? 0.075 : 0.035;
+        const betaRateWeight = this.yawRate * bodyBeta < 0 ? 0.055 : 0.015;
         const betaPred = bodyBeta - this.yawRate * betaRateWeight;
         const steerVsSlide = -inp.steer * (bodyBeta >= 0 ? 1 : -1); // +1 countering, 0 neutral, -1 initiating into corner
-        const satWeight = steerVsSlide >= 0
-          ? H.counterSteerAssist * (1 - 0.45 * steerVsSlide)
-          : H.counterSteerAssist * Math.max(0.22, 1 + 0.78 * steerVsSlide);
-        const maxSat = Math.min(H.maxCounterSteerRad, maxSteer * 0.90);
-        satAssist = Math.max(-maxSat, Math.min(maxSat, betaPred * slideActivation * satSpeedGain * satWeight));
+        if (steerVsSlide >= 0) {
+          const satWeight = H.counterSteerAssist * (1 - 0.45 * steerVsSlide);
+          const maxSat = Math.min(H.maxCounterSteerRad, maxSteer * 0.90);
+          satAssist = Math.max(-maxSat, Math.min(maxSat, betaPred * slideActivation * satSpeedGain * satWeight));
+        } else {
+          // Once drift angle builds past initiation (~25° normal, ~31° handbrake), front wheels smoothly
+          // self-align toward the slide vector (pneumatic/caster trail) instead of snowplowing into a 90° spin.
+          const driftHoldGate = hbPreActive ? 0.54 : 0.44;
+          if (absBeta > driftHoldGate) {
+            driftHoldBlend = Math.min(1, (absBeta - driftHoldGate) / 0.34) * satSpeedGain;
+            driftHoldTarget = Math.max(-maxSteer * 0.92, Math.min(maxSteer * 0.92, betaPred * 0.88));
+          }
+        }
       }
     }
 
+    const rawDriverSteer = -inp.steer * maxSteer;
+    const blendedSteer = rawDriverSteer * (1 - driftHoldBlend) + driftHoldTarget * driftHoldBlend;
     const driverTarget = autopilotSteerTarget !== null
       ? autopilotSteerTarget
-      : (-inp.steer * maxSteer + satAssist + this.steeringBias);
+      : (blendedSteer + satAssist + this.steeringBias);
     const rawTarget = Math.max(-maxSteer, Math.min(maxSteer, driverTarget));
     if (this.steeringLocked) {
       // Steering rack jammed solid — player input can barely flex the bent column (±0.035 rad)
@@ -1778,14 +1862,14 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
     if (!Number.isFinite(this.steerAngle)) this.steerAngle = 0;
 
-    // True Ackermann geometry: inner front wheel turns tighter than outer wheel, capped to avoid fender clipping
+    // True Ackermann geometry: inner front wheel turns tighter than outer wheel, unlocked for deep drift angles
     const wheelbase = Math.max(2.0, this.profile.frontAxleZ - this.profile.rearAxleZ);
     const trackHalf = this.profile.trackHalf;
     const trackWidth = Math.max(1.2, trackHalf * 2);
     let steerFL = 0, steerFR = 0;
     if (Math.abs(this.steerAngle) > 1e-4) {
       const turnR = wheelbase / Math.tan(Math.abs(this.steerAngle));
-      const inner = Math.min(0.72, Math.atan(wheelbase / Math.max(0.68, turnR - trackHalf)));
+      const inner = Math.min(0.98, Math.atan(wheelbase / Math.max(0.68, turnR - trackHalf)));
       const outer = Math.atan(wheelbase / (turnR + trackHalf));
       if (this.steerAngle > 0) {
         steerFL = inner;
@@ -2139,14 +2223,15 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.tcsActive = false;
     let escBrakeFL = 0, escBrakeFR = 0, escBrakeRL = 0, escBrakeRR = 0;
     const hbActiveGlobal = this.handbrakeFilt > 0.05 && Math.abs(vForward) > 2.0;
-    if (this.escEnabled && !hbActiveGlobal && this.autopilotSpeed === 0 && !this.lateralSledActive && vForward > 8.0 && groundedCount >= 3) {
+    const intentionalDrift = hbActiveGlobal || (drive > 0.42 && Math.abs(inp.steer) > 0.30 && absBeta < 0.68);
+    if (this.escEnabled && !intentionalDrift && this.autopilotSpeed === 0 && !this.lateralSledActive && vForward > 8.0 && groundedCount >= 3) {
       const physMaxYaw = (this.tireMu * (1 - this.wetness * 0.30) * 9.81) / Math.max(8.0, vForward);
       const targetYaw = Math.max(-physMaxYaw, Math.min(physMaxYaw, (vForward * Math.tan(this.steerAngle)) / wheelbase));
       const yawErr = this.yawRate - targetYaw;
-      const unstableSlide = absBeta > 0.22 || Math.abs(yawErr) > 0.62;
-      if (Math.abs(yawErr) > 0.48 && unstableSlide) {
+      const unstableSlide = absBeta > 0.46 || Math.abs(yawErr) > 0.80;
+      if (Math.abs(yawErr) > 0.64 && unstableSlide) {
         this.escActive = true;
-        const escIntensity = Math.min(1.0, (Math.abs(yawErr) - 0.48) * 1.1);
+        const escIntensity = Math.min(1.0, (Math.abs(yawErr) - 0.64) * 1.1);
         const escForce = escIntensity * this.maxBrakeForce * 0.22;
         const isOversteer = Math.abs(this.yawRate) > Math.abs(targetYaw) + 0.24 || (Math.sign(this.yawRate) !== Math.sign(targetYaw) && Math.abs(this.yawRate) > 0.38);
         if (isOversteer) {
@@ -2156,9 +2241,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
     }
 
-    // ---- PASS 2: Distinct Lateral & Longitudinal Tire Curves + Weight Transfer + Decoupled Backbone Transfer
+    // ---- PASS 2: Distinct Lateral & Longitudinal Tire Curves + Weight Transfer + Exact Axle-Offset Yaw Torque Transfer
     let totalLongForce = 0;
     let totalLatForce = 0;
+    let bbFx = 0;
+    let bbFy = 0;
+    let bbFz = 0;
+    let bbTauYaw = 0;
     const hydroLoss = this.wetness > 0.25 ? Math.min(0.24, Math.max(0, (Math.abs(vForward) - 26.0) * 0.0085) * this.wetness) : 0;
     const wetGrip = Math.max(0.46, (1 - this.wetness * 0.36) * (1 - hydroLoss));
     const wheelInertia = 1.35;
@@ -2200,7 +2289,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const camberPenalty = 1 - Math.min(0.32, Math.abs(W.bentCamber) * 0.75);
       const flatPenalty = 1 - W.tyreFlat * 0.44;
       const axleGripBias = W.front ? H.frontLateralGrip : H.rearLateralGrip;
-      const driftFrontBoost = (W.front && (hbActiveGlobal || absBeta > 0.12)) ? 1.06 : 1.0;
+      const driftFrontBoost = (W.front && (hbActiveGlobal || absBeta > 0.08 || (drive > 0.22 && Math.abs(inp.steer) > 0.22))) ? 1.09 : 1.0;
 
       const slipAngle = Math.atan2(vLat, Math.max(Math.abs(vLong), 2.1));
       W.slip = slipAngle;
@@ -2211,12 +2300,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           ? (1 - this.handbrakeFilt * (1 - H.handbrakeRearGripMultiplier))
           : 1.0;
         let throttleLatScale = 1.0;
-        if (drive > 0.12) {
-          const throttleMag = Math.max(0, Math.min(1, (Math.abs(drive) - 0.12) / 0.88));
-          const slideBias = this.tcsEnabled
-            ? Math.max(0, Math.min(1, (Math.max(absBeta, Math.abs(slipAngle)) - 0.10) / 0.18 + Math.max(0, Math.abs(inp.steer) - 0.35) * 0.9))
-            : 1.0;
-          throttleLatScale = 1 - throttleMag * slideBias * (1 - H.driftRearGripMultiplier);
+        if (drive > 0.14) {
+          const throttleMag = Math.max(0, Math.min(1, (Math.abs(drive) - 0.14) / 0.86));
+          const steerTrig = Math.max(0, Math.min(1, (Math.abs(inp.steer) - 0.18) / 0.52));
+          const slideTrig = Math.max(0, Math.min(1, (Math.max(absBeta, Math.abs(slipAngle)) - 0.06) / 0.18));
+          const driftTrigger = Math.max(steerTrig, slideTrig);
+          const tcsScale = this.tcsEnabled ? 0.78 : 1.0;
+          throttleLatScale = 1 - throttleMag * driftTrigger * tcsScale * (1 - H.driftRearGripMultiplier);
         }
         rearGripScale = Math.min(hbLatScale, throttleLatScale);
       }
@@ -2254,8 +2344,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const halfShaftFactor = axDmg > 0.78 ? 0 : Math.max(0.15, 1 - axDmg * 0.88);
         df = driveForce * 0.5 * halfShaftFactor;
         if (this.tcsEnabled && !hbActiveGlobal && Math.abs(drive) > 0.12) {
-          const inDriftSlide = absBeta > 0.16 || Math.abs(inp.steer) > 0.50;
-          const tractionCap = FxPeak * (inDriftSlide ? 1.08 : 0.96);
+          const inDriftSlide = absBeta > 0.10 || Math.abs(inp.steer) > 0.25;
+          const tractionCap = FxPeak * (inDriftSlide ? 1.28 : 0.98);
           if (Math.abs(df) > tractionCap) {
             this.tcsActive = true;
             df = Math.sign(df) * tractionCap;
@@ -2331,16 +2421,19 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
       W.slipRatio = kappa;
 
-      // ---- Combined-Slip Friction Ellipse: retains >= 78% lateral authority under throttle for smooth drifts
+      // ---- Combined-Slip Friction Ellipse: front retains crisp lateral bite; rear wheelspin frees tail smoothly
       const FmaxLong = Math.max(FxPeak, 1);
-      const FmaxLat = Math.max(FmaxLatBase * (1 - Math.min(0.22, Math.abs(kappa) * 0.22)), 1);
+      const longLatDrop = W.front ? 0.18 : 0.36;
+      const FmaxLat = Math.max(FmaxLatBase * (1 - Math.min(longLatDrop, Math.abs(kappa) * longLatDrop)), 1);
       if (FmaxLong > 1 && FmaxLat > 1) {
         const nx = Fx / FmaxLong;
         const ny = Fy / FmaxLat;
         const ellip = Math.sqrt(nx * nx + ny * ny);
         if (ellip > 1.0) {
           const invE = 1.0 / ellip;
+          const fxDriftFloor = (W.driven && drive > 0.35 && absBeta > 0.20) ? Fx * 0.72 : 0;
           Fx *= invE;
+          if (Math.abs(fxDriftFloor) > Math.abs(Fx)) Fx = fxDriftFloor;
           Fy *= invE;
         }
       } else {
@@ -2356,8 +2449,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       totalLongForce += Fx * cs - Fy * sn;
       totalLatForce += Fy * cs + Fx * sn;
 
-      // Split horizontal tire force between structural floor longerons and the cross-braced survival cell
-      // to eliminate high-frequency single-node cornering oscillation without distorting yaw torque.
+      // Apply local suspension share to floor longerons and accumulate exact rigid-chassis wrench
+      // at real axle hardpoints (r_wheel × F_wheel) so front cornering & rear slip generate full yaw torque.
       const wn = W.nodes, ww = W.weights;
       const floorSum = (ww[0] + ww[2]) || 1;
       const wf0 = ww[0] / floorSum;
@@ -2377,12 +2470,14 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       fy[i2] += Fhy * wf2 * locShare + Fvy * wf2 * 0.85;
       fz[i2] += Fhz * wf2 * locShare + Fvz * wf2 * 0.85;
 
-      const bbA = W.front ? (W.left ? r0 : r1) : (W.left ? r2 : r3);
-      const bbB = W.front ? (W.left ? r1 : r0) : (W.left ? r3 : r2);
-      const bbWA = bbShare * 0.70;
-      const bbWB = bbShare * 0.30;
-      fx[bbA] += Fhx * bbWA; fy[bbA] += Fhy * bbWA; fz[bbA] += Fhz * bbWA;
-      fx[bbB] += Fhx * bbWB; fy[bbB] += Fhy * bbWB; fz[bbB] += Fhz * bbWB;
+      const fLocX = Fhx * Xx + Fhy * Xy + Fhz * Xz;
+      const fLocZ = Fhx * Zx + Fhy * Zy + Fhz * Zz;
+      const rxArm = W.hardLocal[0] - this.bodyCgX;
+      const rzArm = W.hardLocal[2] - this.bodyCgZ;
+      bbFx += Fhx * bbShare;
+      bbFy += Fhy * bbShare;
+      bbFz += Fhz * bbShare;
+      bbTauYaw += bbShare * (rzArm * fLocX - rxArm * fLocZ);
 
       const midSum = (ww[1] + ww[3]) || 1;
       const wm1 = (ww[1] / midSum) * 0.15;
@@ -2391,10 +2486,28 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       fx[i3] += Fvx * wm3; fy[i3] += Fvy * wm3; fz[i3] += Fvz * wm3;
     }
 
-    // ---- Anti-Dive & Anti-Squat Pitch/Roll Suspension Couple (realistic dive/squat without bumper-to-asphalt clipping)
+    if (groundedCount > 0) {
+      const invBodyMass = 1 / this.bodyMassSum;
+      const alphaYawBB = bbTauYaw / this.bodyYawInertia;
+      const list = this.bodyNodeList;
+      for (let k = 0; k < list.length; k++) {
+        const i = list[k];
+        const m = S.mass[i];
+        const mShare = m * invBodyMass;
+        const dx = R[i * 3] - this.bodyCgX;
+        const dz = R[i * 3 + 2] - this.bodyCgZ;
+        const rotLat = alphaYawBB * m * dz;
+        const rotLong = -alphaYawBB * m * dx;
+        fx[i] += bbFx * mShare + Xx * rotLat + Zx * rotLong;
+        fy[i] += bbFy * mShare + Xy * rotLat + Zy * rotLong;
+        fz[i] += bbFz * mShare + Xz * rotLat + Zz * rotLong;
+      }
+    }
+
+    // ---- Anti-Dive & Anti-Squat Pitch/Roll Suspension Couple (realistic dive/squat & crisp drift body roll)
     if (groundedCount >= 2 && Yy > 0.72 && !this.lateralSledActive) {
       const pitchCouple = Math.max(-440, Math.min(1650, (totalLongForce * cgH) / wheelbase));
-      const rollCouple = Math.max(-1150, Math.min(1150, totalLatForce * 0.12));
+      const rollCouple = Math.max(-1650, Math.min(1650, totalLatForce * 0.16));
       if (Math.abs(pitchCouple) > 25 || Math.abs(rollCouple) > 25) {
         for (let w = 0; w < 4; w++) {
           const W = this.wheels[w];
@@ -2417,17 +2530,20 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
     // ---- Continuous Driving Yaw-Rate Damping & Over-Rotation Spin Prevention (zero-GC)
     if (groundedCount >= 2 && Yy > 0.72 && !this.lateralSledActive && S.lastImpact < 3.5 && this.autopilotSpeed === 0) {
-      const straightCruise = Math.abs(inp.steer) < 0.08 && absBeta < 0.08;
-      const baseDampRate = straightCruise ? H.yawDamping : H.yawDamping * 0.22;
-      let tauYaw = -baseDampRate * 320 * this.yawRate;
+      const straightCruise = Math.abs(inp.steer) < 0.08 && absBeta < 0.08 && !hbActiveGlobal;
+      const baseDampRate = straightCruise ? H.yawDamping : H.yawDamping * 0.08;
+      let tauYaw = -baseDampRate * 260 * this.yawRate;
 
-      const driftGate = H.controllableDriftAngleRad * 0.55;
+      const driftGate = H.controllableDriftAngleRad * 0.65;
       if (absBeta > driftGate && this.yawRate * bodyBeta < 0) {
-        const overRatio = (absBeta - driftGate) / Math.max(0.1, H.controllableDriftAngleRad * 0.45);
-        tauYaw -= Math.min(4.0, overRatio * overRatio) * H.overRotationDamping * 680 * this.yawRate;
-        if (absBeta > H.controllableDriftAngleRad) {
-          const excessBeta = Math.min(1.0, (absBeta - H.controllableDriftAngleRad) / 0.35);
-          tauYaw += Math.sign(bodyBeta) * excessBeta * 6500;
+        const overRatio = (absBeta - driftGate) / Math.max(0.12, H.controllableDriftAngleRad * 0.32);
+        tauYaw -= Math.min(4.2, overRatio * overRatio) * H.overRotationDamping * 580 * this.yawRate;
+      }
+      if (absBeta > H.controllableDriftAngleRad && vSteer > 4.0) {
+        const excessBeta = Math.min(1.0, (absBeta - H.controllableDriftAngleRad) / 0.24);
+        const recoveringFast = this.yawRate * Math.sign(bodyBeta) > 0.75;
+        if (!recoveringFast) {
+          tauYaw += Math.sign(bodyBeta) * excessBeta * 12500;
         }
       }
 
@@ -2436,23 +2552,28 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const torqueScale = tauYaw / this.bodyYawInertia;
         for (let k = 0; k < list.length; k++) {
           const i = list[k];
-          const fLat = torqueScale * S.mass[i] * (R[i * 3 + 2] - this.bodyCgZ);
-          fx[i] += Xx * fLat;
-          fy[i] += Xy * fLat;
-          fz[i] += Xz * fLat;
+          const m = S.mass[i];
+          const dx = R[i * 3] - this.bodyCgX;
+          const dz = R[i * 3 + 2] - this.bodyCgZ;
+          const rotLat = torqueScale * m * dz;
+          const rotLong = -torqueScale * m * dx;
+          fx[i] += Xx * rotLat + Zx * rotLong;
+          fy[i] += Xy * rotLat + Zy * rotLong;
+          fz[i] += Xz * rotLat + Zz * rotLong;
         }
       }
 
       const maxYawAllowed = vSteer < 5.0 ? H.maxYawRate * 1.25 : H.maxYawRate;
       if (Math.abs(this.yawRate) > maxYawAllowed) {
         const excessW = this.yawRate - Math.sign(this.yawRate) * maxYawAllowed;
-        const clampStep = excessW * Math.min(0.65, h * 48);
+        const clampStep = excessW * Math.min(0.45, h * 36);
         for (let k = 0; k < list.length; k++) {
           const i = list[k];
-          const lz = R[i * 3 + 2] - this.bodyCgZ;
-          vx[i] -= Xx * clampStep * lz;
-          vy[i] -= Xy * clampStep * lz;
-          vz[i] -= Xz * clampStep * lz;
+          const dx = R[i * 3] - this.bodyCgX;
+          const dz = R[i * 3 + 2] - this.bodyCgZ;
+          vx[i] -= (Xx * dz - Zx * dx) * clampStep;
+          vy[i] -= (Xy * dz - Zy * dx) * clampStep;
+          vz[i] -= (Xz * dz - Zz * dx) * clampStep;
         }
         this.yawRate -= clampStep;
       }
@@ -2471,13 +2592,14 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
     }
 
-    // Zero-allocation anti-jelly sheet-metal & bumper settling damper (hood vibrates only during active impact, then settles cleanly!)
+    // Zero-allocation anti-jelly sheet-metal & bumper settling damper (preserves rigid omega x r rotation!)
     {
       const hoodDetached = this.parts[0].state === 'detached';
       const bfDetached = this.parts[2].state === 'detached';
       const brDetached = this.parts[3].state === 'detached';
       const activeImpact = S.lastImpact > 1.8;
       const grp = S.group;
+      const refCx = this.refRestCentroid[0], refCz = this.refRestCentroid[2];
       for (let i = 0; i < S.nodeCount; i++) {
         const g = grp[i];
         let kDamp = 0;
@@ -2489,14 +2611,22 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           kDamp = activeImpact ? 12.5 : 24.0;
         }
         if (kDamp > 0) {
-          const rvx = vx[i] - bvx;
-          const rvy = vy[i] - bvy;
-          const rvz = vz[i] - bvz;
+          const rxN = R[i * 3] - refCx;
+          const rzN = R[i * 3 + 2] - refCz;
+          const vLocX = vBodyLat + this.yawRate * rzN;
+          const vLocY = vBodyUp + this.pitchRate * rzN + this.rollRate * rxN;
+          const vLocZ = vForward - this.yawRate * rxN;
+          const tvx = Xx * vLocX + Yx * vLocY + Zx * vLocZ;
+          const tvy = Xy * vLocX + Yy * vLocY + Zy * vLocZ;
+          const tvz = Xz * vLocX + Yz * vLocY + Zz * vLocZ;
+          const rvx = vx[i] - tvx;
+          const rvy = vy[i] - tvy;
+          const rvz = vz[i] - tvz;
           if (!activeImpact && g === DeformGroup.Hood && rvx * rvx + rvy * rvy + rvz * rvz < 0.04) {
-            // Crisp micro-vibration deadband once impact ends so hood rests completely still
-            vx[i] = bvx + rvx * 0.55;
-            vy[i] = bvy + rvy * 0.55;
-            vz[i] = bvz + rvz * 0.55;
+            // Crisp micro-vibration deadband once impact ends so hood rests still relative to turning chassis
+            vx[i] = tvx + rvx * 0.55;
+            vy[i] = tvy + rvy * 0.55;
+            vz[i] = tvz + rvz * 0.55;
           } else {
             const m = S.mass[i] * kDamp;
             fx[i] -= m * rvx;
@@ -2507,7 +2637,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
     }
 
-    // Post-crash stability fixes (tail-up settling & yaw-rate damping)
+    // Post-crash stability fixes (tail-up settling & post-wreck yaw-rate settling)
     if (S.peakImpact > 2.0 && !this.lateralSledActive) {
       const R = this.restLocal;
       const list = this.bodyNodeList;
@@ -2523,7 +2653,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           }
         }
       }
-      if (Math.abs(inp.steer) < 0.12) {
+      if ((S.lastImpact > 4.5 || this.engineBroken || vHoriz < 4.5) && Math.abs(inp.steer) < 0.12 && !hbActiveGlobal && absBeta < 0.18) {
         const rFL = this.refNodes[0], rFR = this.refNodes[1], rRL = this.refNodes[2], rRR = this.refNodes[3];
         const fvx = (vx[rFL] + vx[rFR]) * 0.5, fvz = (vz[rFL] + vz[rFR]) * 0.5;
         const rvx = (vx[rRL] + vx[rRR]) * 0.5, rvz = (vz[rRL] + vz[rRR]) * 0.5;
@@ -2544,10 +2674,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
     }
 
-    // Anti-wiggle panel seat stabilization & momentum-conserving reaction
+    // Anti-wiggle panel seat stabilization & momentum-conserving reaction (preserves rigid omega x r velocity!)
     {
       const ox = F[0], oy = F[1], oz = F[2];
       const R = this.restLocal;
+      const refCx = this.refRestCentroid[0], refCz = this.refRestCentroid[2];
       if (!this.frontImpacted && S.lastImpact > 2.2) {
         const frontZoneZ = this.profile.frontAxleZ + 0.15;
         for (let i = 0; i < S.nodeCount; i++) {
@@ -2587,21 +2718,29 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         let sumFx = 0, sumFy = 0, sumFz = 0;
         for (let i = 0; i < S.nodeCount; i++) {
           if (S.group[i] !== grp) continue;
+          const lx = R[i * 3], ly = R[i * 3 + 1], lz = R[i * 3 + 2];
+          const rxN = lx - refCx;
+          const rzN = lz - refCz;
+          const vLocX = vBodyLat + this.yawRate * rzN;
+          const vLocY = vBodyUp + this.pitchRate * rzN + this.rollRate * rxN;
+          const vLocZ = vForward - this.yawRate * rxN;
+          const tvx = Xx * vLocX + Yx * vLocY + Zx * vLocZ;
+          const tvy = Xy * vLocX + Yy * vLocY + Zy * vLocZ;
+          const tvz = Xz * vLocX + Yz * vLocY + Zz * vLocZ;
           if (hasCrashed) {
-            const dfx = -(vx[i] - bvx) * cSeat;
-            const dfy = -(vy[i] - bvy) * cSeat;
-            const dfz = -(vz[i] - bvz) * cSeat;
+            const dfx = -(vx[i] - tvx) * cSeat;
+            const dfy = -(vy[i] - tvy) * cSeat;
+            const dfz = -(vz[i] - tvz) * cSeat;
             fx[i] += dfx; fy[i] += dfy; fz[i] += dfz;
             sumFx += dfx; sumFy += dfy; sumFz += dfz;
             continue;
           }
-          const lx = R[i * 3], ly = R[i * 3 + 1], lz = R[i * 3 + 2];
           const tx = ox + Xx * lx + Yx * ly + Zx * lz;
           const ty = oy + Xy * lx + Yy * ly + Zy * lz;
           const tz = oz + Xz * lx + Yz * ly + Zz * lz;
-          const dfx = (tx - px[i]) * kSeat - (vx[i] - bvx) * cSeat;
-          const dfy = (ty - py[i]) * kSeat - (vy[i] - bvy) * cSeat;
-          const dfz = (tz - pz[i]) * kSeat - (vz[i] - bvz) * cSeat;
+          const dfx = (tx - px[i]) * kSeat - (vx[i] - tvx) * cSeat;
+          const dfy = (ty - py[i]) * kSeat - (vy[i] - tvy) * cSeat;
+          const dfz = (tz - pz[i]) * kSeat - (vz[i] - tvz) * cSeat;
           fx[i] += dfx; fy[i] += dfy; fz[i] += dfz;
           sumFx += dfx; sumFy += dfy; sumFz += dfz;
         }
@@ -3134,6 +3273,19 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       bvx += vx[r]; bvy += vy[r]; bvz += vz[r];
     }
     bvx *= 0.25; bvy *= 0.25; bvz *= 0.25;
+    const vForward = bvx * Zx + bvy * Zy + bvz * Zz;
+    const vBodyLat = bvx * Xx + bvy * Xy + bvz * Xz;
+    const vBodyUp = bvx * Yx + bvy * Yy + bvz * Yz;
+    const r0 = this.refNodes[0], r1 = this.refNodes[1], r2 = this.refNodes[2], r3 = this.refNodes[3];
+    const refWb = Math.max(0.8, 0.5 * (R[r0 * 3 + 2] + R[r1 * 3 + 2]) - 0.5 * (R[r2 * 3 + 2] + R[r3 * 3 + 2]));
+    const refTrack = Math.max(0.6, 0.5 * (R[r0 * 3] + R[r2 * 3]) - 0.5 * (R[r1 * 3] + R[r3 * 3]));
+    const yawR = (0.5 * ((vx[r0] + vx[r1]) * Xx + (vy[r0] + vy[r1]) * Xy + (vz[r0] + vz[r1]) * Xz) -
+      0.5 * ((vx[r2] + vx[r3]) * Xx + (vy[r2] + vy[r3]) * Xy + (vz[r2] + vz[r3]) * Xz)) / refWb;
+    const pitchR = (0.5 * ((vx[r0] + vx[r1]) * Yx + (vy[r0] + vy[r1]) * Yy + (vz[r0] + vz[r1]) * Yz) -
+      0.5 * ((vx[r2] + vx[r3]) * Yx + (vy[r2] + vy[r3]) * Yy + (vz[r2] + vz[r3]) * Yz)) / refWb;
+    const rollR = (0.5 * ((vx[r0] + vx[r2]) * Yx + (vy[r0] + vy[r2]) * Yy + (vz[r0] + vz[r2]) * Yz) -
+      0.5 * ((vx[r1] + vx[r3]) * Yx + (vy[r1] + vy[r3]) * Yy + (vz[r1] + vz[r3]) * Yz)) / refTrack;
+    const refCx = this.refRestCentroid[0], refCz = this.refRestCentroid[2];
 
     const frontZoneZ = this.profile.frontAxleZ - 0.15;
     const rearZoneZ = this.profile.rearAxleZ + 0.15;
@@ -3184,9 +3336,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         px[i] += (tx - px[i]) * 0.92;
         py[i] += (ty - py[i]) * 0.92;
         pz[i] += (tz - pz[i]) * 0.92;
-        vx[i] += (bvx - vx[i]) * 0.65;
-        vy[i] += (bvy - vy[i]) * 0.65;
-        vz[i] += (bvz - vz[i]) * 0.65;
+        const rxN = lx - refCx, rzN = lz - refCz;
+        const vLocX = vBodyLat + yawR * rzN;
+        const vLocY = vBodyUp + pitchR * rzN + rollR * rxN;
+        const vLocZ = vForward - yawR * rxN;
+        const tvx = Xx * vLocX + Yx * vLocY + Zx * vLocZ;
+        const tvy = Xy * vLocX + Yy * vLocY + Zy * vLocZ;
+        const tvz = Xz * vLocX + Yz * vLocY + Zz * vLocZ;
+        vx[i] += (tvx - vx[i]) * 0.65;
+        vy[i] += (tvy - vy[i]) * 0.65;
+        vz[i] += (tvz - vz[i]) * 0.65;
       }
       if (isHood && S.zoneDamage[Zone.Hood] > 0) {
         S.zoneDamage[Zone.Hood] = 0;
@@ -3243,9 +3402,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             px[ni] += (tx - px[ni]) * blend;
             py[ni] += (ty - py[ni]) * blend;
             pz[ni] += (tz - pz[ni]) * blend;
-            vx[ni] += (bvx - vx[ni]) * 0.85;
-            vy[ni] += (bvy - vy[ni]) * 0.85;
-            vz[ni] += (bvz - vz[ni]) * 0.85;
+            const rxN = targetLx - refCx, rzN = rz - refCz;
+            const vLocX = vBodyLat + yawR * rzN;
+            const vLocY = vBodyUp + pitchR * rzN + rollR * rxN;
+            const vLocZ = vForward - yawR * rxN;
+            const tvx = Xx * vLocX + Yx * vLocY + Zx * vLocZ;
+            const tvy = Xy * vLocX + Yy * vLocY + Zy * vLocZ;
+            const tvz = Xz * vLocX + Yz * vLocY + Zz * vLocZ;
+            vx[ni] += (tvx - vx[ni]) * 0.85;
+            vy[ni] += (tvy - vy[ni]) * 0.85;
+            vz[ni] += (tvz - vz[ni]) * 0.85;
           }
         }
         continue;
@@ -3304,9 +3470,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           px[ni] += (tx - px[ni]) * blend;
           py[ni] += (ty - py[ni]) * blend;
           pz[ni] += (tz - pz[ni]) * blend;
-          vx[ni] += (bvx - vx[ni]) * 0.80;
-          vy[ni] += (bvy - vy[ni]) * 0.88;
-          vz[ni] += (bvz - vz[ni]) * 0.80;
+          const rxN = targetLx - refCx, rzN = targetLz - refCz;
+          const vLocX = vBodyLat + yawR * rzN;
+          const vLocY = vBodyUp + pitchR * rzN + rollR * rxN;
+          const vLocZ = vForward - yawR * rxN;
+          const tvx = Xx * vLocX + Yx * vLocY + Zx * vLocZ;
+          const tvy = Xy * vLocX + Yy * vLocY + Zy * vLocZ;
+          const tvz = Xz * vLocX + Yz * vLocY + Zz * vLocZ;
+          vx[ni] += (tvx - vx[ni]) * 0.80;
+          vy[ni] += (tvy - vy[ni]) * 0.88;
+          vz[ni] += (tvz - vz[ni]) * 0.80;
         }
       }
     }
@@ -3575,7 +3748,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       for (let k = 0; k < sb.length; k++) {
         if (flags[sb[k]] & BEAM_BROKEN) brokenSusp++;
       }
-      if (brokenSusp >= 3 || (S.cObstacle[W.hubNode] && S.lastImpact > 32.0)) {
+      if (brokenSusp >= 2 || (S.cObstacle[W.hubNode] && S.lastImpact > 21.0)) {
         for (let k = 0; k < sb.length; k++) flags[sb[k]] |= BEAM_BROKEN;
         W.detached = true;
         const hn = W.hubNode;
@@ -3626,7 +3799,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
         let hingeBroken = 0;
         for (let k = 0; k < p.hingeBeams.length; k++) if (flags[p.hingeBeams[k]] & BEAM_BROKEN) hingeBroken++;
-        if (p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.65)) {
+        const hoodSevereDetach =
+          (p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.5)) ||
+          (this.frontContactNow && S.lastImpact > 22.0) ||
+          (p.state === 'unlatched' && S.lastImpact > 17.5 && S.zoneDamageRatio(Zone.Crumple) > 0.18);
+        if (hoodSevereDetach) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
           this.detachPartToPool(pIdx);
@@ -3678,7 +3855,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             }
           }
         }
-        if ((p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.65)) || S.lastImpact > 24.5) {
+        if ((p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.5)) || S.lastImpact > 18.5) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
           this.detachPartToPool(pIdx);
@@ -3697,7 +3874,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             }
           }
         }
-        if (latchBroken > 0 || (p.state === 'attached' && S.lastImpact > 11.5)) {
+        if (latchBroken > 0 || (p.state === 'attached' && S.lastImpact > 9.5)) {
           const wasAttached = p.state === 'attached';
           for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
           p.state = 'unlatched';
@@ -3716,14 +3893,36 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           continue;
         }
         let hingeBroken = 0;
-        for (let k = 0; k < p.hingeBeams.length; k++) if (flags[p.hingeBeams[k]] & BEAM_BROKEN) hingeBroken++;
+        for (let k = 0; k < p.hingeBeams.length; k++) {
+          const b = p.hingeBeams[k];
+          if (flags[b] & BEAM_BROKEN) {
+            hingeBroken++;
+          } else {
+            const r0 = rest0[b] || 1;
+            if (Math.abs(rest[b] - r0) / r0 > 0.055) {
+              flags[b] |= BEAM_BROKEN;
+              hingeBroken++;
+            }
+          }
+        }
         let latchBroken = 0;
-        for (let k = 0; k < p.latchBeams.length; k++) if (flags[p.latchBeams[k]] & BEAM_BROKEN) latchBroken++;
-        if (p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.65)) {
+        for (let k = 0; k < p.latchBeams.length; k++) {
+          const b = p.latchBeams[k];
+          if (flags[b] & BEAM_BROKEN) {
+            latchBroken++;
+          } else {
+            const r0 = rest0[b] || 1;
+            if (Math.abs(rest[b] - r0) / r0 > 0.028) {
+              flags[b] |= BEAM_BROKEN;
+              latchBroken++;
+            }
+          }
+        }
+        if ((p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.5)) || S.lastImpact > 19.5) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
           this.detachPartToPool(pIdx);
-        } else if (latchBroken >= 2) {
+        } else if (latchBroken > 0 || (p.state === 'attached' && S.lastImpact > 10.5)) {
           for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
           p.state = 'unlatched';
         }
@@ -3740,6 +3939,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         continue;
       }
       if (p.group === DeformGroup.BumperF || p.group === DeformGroup.BumperR) {
+        let directHit = false;
+        for (let i = 0; i < S.nodeCount; i++) {
+          if (S.group[i] === p.group && S.cObstacle[i]) { directHit = true; break; }
+        }
         for (let k = 0; k < p.beams.length; k++) {
           const b = p.beams[k];
           if (flags[b] & BEAM_BROKEN) continue;
@@ -3756,7 +3959,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         if (p.rightBeams) {
           for (let k = 0; k < p.rightBeams.length; k++) if (!(flags[p.rightBeams[k]] & BEAM_BROKEN)) rightIntact++;
         }
-        if (intact === 0 || (leftIntact === 0 && rightIntact === 0) || intact <= Math.max(1, Math.floor(p.beams.length * 0.22))) {
+        if (intact === 0 || (leftIntact === 0 && rightIntact === 0) || intact <= Math.max(1, Math.floor(p.beams.length * 0.28)) || (directHit && S.lastImpact > 17.5)) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
           this.detachPartToPool(pIdx);
@@ -4181,14 +4384,30 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.deformer.update(L);
     this.glass.update(safeDt, S.world);
 
-    // Engine stays anchored in place (no pushback into cabin) while visibly bending, tilting & crumpling on impact
+    // Realistic engine block torque rock, idle/high-RPM vibration & crash deformation around enginePivot
     const engD = this.engineDmg;
+    const effThrottleNow = this.replayBrakeOverride >= 0 ? 0 : this.input.throttle;
+    const targetTorqueRoll = this.engineStalled
+      ? 0
+      : -effThrottleNow * 0.055 * (this.gear === -1 ? -1 : 1) * (0.4 + 0.6 * Math.min(1, this.engineRpm / 7500));
+    this.engineTorqueRoll += (targetTorqueRoll - this.engineTorqueRoll) * Math.min(1, safeDt * 14);
+    const rpmNormVib = Math.max(0, Math.min(1, (this.engineRpm - 800) / 6800));
+    this.engineVibPhase += safeDt * (38 + rpmNormVib * 85);
+    const vibRoll = this.engineStalled
+      ? 0
+      : Math.sin(this.engineVibPhase) * (0.0045 + rpmNormVib * 0.0035 + engD * 0.012);
+    const tiltDir = this.telemetry.midRearEngine ? 1 : -1;
+    const asym = this.axleDmg[0] - this.axleDmg[1];
+    this.engineMount.position.set(this.enginePivot[0], this.enginePivot[1], this.enginePivot[2]);
+    this.engineMount.rotation.set(
+      tiltDir * engD * 0.16,
+      asym * 0.12,
+      asym * 0.18 + this.engineTorqueRoll + vibRoll,
+    );
     if (engD > 0.01) {
-      const tiltDir = this.telemetry.midRearEngine ? 1 : -1;
-      const asym = this.axleDmg[0] - this.axleDmg[1];
-      this.engineMount.position.set(0, 0, 0);
-      this.engineMount.rotation.set(tiltDir * engD * 0.16, asym * 0.12, asym * 0.18);
       this.engineMount.scale.set(1 + engD * 0.06, 1 + engD * 0.08, Math.max(0.70, 1 - engD * 0.28));
+    } else {
+      this.engineMount.scale.set(1, 1, 1);
     }
 
     // Emit 3D fluid streams, falling droplets, easeOut puddles/trails & steam/vapor from exact deformed ruptured nodes (zero GC)
@@ -4268,18 +4487,18 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const speedAbsNow = Math.abs(this.speed);
     const allowSlipFX = this.replayBrakeOverride < 0;
     const assistCalm = this.tcsEnabled && this.escEnabled && this.input.handbrake === 0;
-    // When TCS + ESC are active (and handbrake is off), normal cornering slip (8°–15°) stays clean with zero skid marks;
-    // skid marks & smoke only trigger on genuine high-angle slides (> ~19°), hard lockups, or handbrake drifts.
-    const slipThresh = assistCalm ? 1.24 : 0.62;
-    const minSlideSpeed = assistCalm ? 4.8 : 2.4;
+    // When TCS + ESC are active (and handbrake is off), normal mild cornering stays clean;
+    // drifts above ~12.5° slip or wheelspin emit dense smoke clouds and twin rubber skidmarks.
+    const slipThresh = assistCalm ? 0.85 : 0.55;
+    const minSlideSpeed = assistCalm ? 3.5 : 2.0;
     for (let w = 0; w < 4; w++) {
       const Wh = this.wheels[w];
       if (!allowSlipFX) {
         Wh.hasPrevSkid = false;
         continue;
       }
-      const isBurnoutSpin = (!this.tcsEnabled || this.input.handbrake > 0) && Wh.driven && Math.abs(Wh.slipRatio) > 0.42 && Math.abs(Wh.omega) > 8.0;
-      const isHardSlide = Wh.combinedSlip > slipThresh && speedAbsNow > minSlideSpeed && (!assistCalm || Math.abs(Wh.slip) > 0.32 || Math.abs(Wh.slipRatio) > 0.45);
+      const isBurnoutSpin = (!this.tcsEnabled || this.input.handbrake > 0) && Wh.driven && Math.abs(Wh.slipRatio) > 0.36 && Math.abs(Wh.omega) > 6.5;
+      const isHardSlide = Wh.combinedSlip > slipThresh && speedAbsNow > minSlideSpeed && (!assistCalm || Math.abs(Wh.slip) > 0.22 || Math.abs(Wh.slipRatio) > 0.35);
       const isSliding = Wh.contact && !Wh.detached && (isHardSlide || isBurnoutSpin);
       if (!isSliding) {
         Wh.hasPrevSkid = false;
@@ -4324,7 +4543,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
       }
     }
-    if (emittedSmoke) this.tireSmokeTimer = 0.055;
+    if (emittedSmoke) this.tireSmokeTimer = 0.032;
 
     fe.coolantSeverity = this.coolantSeverity;
     fe.oilSeverity = this.oilSeverity;
@@ -4342,6 +4561,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       Wh.spinner.rotation.x = Wh.spin;
 
       if (Wh.detached) {
+        this.wDispY[w] = -0.14;
         // Transform world-space detached wheel coordinates into `this.root` local space (zero scene-graph churn!)
         const dx = Wh.detX - ox, dy = Wh.detY - oy, dz = Wh.detZ - oz;
         Wh.knuckle.position.set(
@@ -4369,6 +4589,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
       const s = Wh.sPrev + (Wh.s - Wh.sPrev) * safeAlpha;
       const flatDrop = Wh.tyreFlat * Wh.radius * 0.14;
+      this.wDispY[w] = this.suspTop - s - flatDrop;
       Wh.knuckle.position.set(
         Wh.hardLocal[0] * rb + (fxLocal + Wh.hardLocal[0] - rxF) * lb,
         (Wh.hardLocal[1] * rb + (fyLocal + Wh.hardLocal[1] - ryF) * lb) - s - flatDrop,
@@ -4385,6 +4606,107 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const flatWobble = Wh.tyreFlat > 0.12 ? Math.sin(Wh.spin * 2) * Wh.tyreFlat * 0.055 : 0;
       const wobble = axleWobble + flatWobble;
       Wh.knuckle.rotation.set(0, Wh.steer + wobble * 0.65, (Wh.left ? -Wh.bentCamber : Wh.bentCamber) + Wh.camberDyn + wobble);
+    }
+    if (this.animatedParts.length > 0) {
+      if (this.replayBrakeOverride < 0) {
+        this.driveshaftSpin += 0.5 * (this.wheels[2].omega + this.wheels[3].omega) * 3.15 * safeDt;
+        if (this.driveshaftSpin > 1e4 || this.driveshaftSpin < -1e4 || !Number.isFinite(this.driveshaftSpin)) this.driveshaftSpin = 0;
+      }
+      const effThrPedal = this.replayBrakeOverride >= 0 ? 0 : this.input.throttle;
+      const effBrkPedal = this.replayBrakeOverride >= 0 ? this.replayBrakeOverride : this.input.brake;
+      const rpmFrac = Math.max(0, Math.min(1, this.engineRpm / 8000));
+      const spdFrac = Math.max(0, Math.min(1, (Math.abs(this.speed) * 3.6) / 300));
+      const tempFrac = Math.max(0, Math.min(1, (this.engineTemp - 50) / 80));
+      const fuelFrac = Math.max(0, Math.min(1, this.fuelLevel));
+      for (let i = 0; i < this.animatedParts.length; i++) {
+        const p = this.animatedParts[i];
+        switch (p.kind) {
+          case 'steeringWheel':
+            this.animAxis.set(p.axis[0], p.axis[1], p.axis[2]);
+            p.group.setRotationFromAxisAngle(this.animAxis, this.steerAngle * 6.8);
+            break;
+          case 'signalStalk':
+            this.animAxis.set(p.axis[0], p.axis[1], p.axis[2]);
+            p.group.setRotationFromAxisAngle(this.animAxis, Math.max(-0.18, Math.min(0.18, -this.steerAngle * 0.22)));
+            break;
+          case 'gasPedal':
+            p.group.rotation.x = effThrPedal * 0.22;
+            break;
+          case 'brakePedal':
+            p.group.rotation.x = -effBrkPedal * 0.24;
+            break;
+          case 'needleTacho':
+            this.animAxis.set(p.axis[0], p.axis[1], p.axis[2]);
+            p.group.setRotationFromAxisAngle(this.animAxis, 2.15 - rpmFrac * 4.30);
+            break;
+          case 'needleSpeedo':
+            this.animAxis.set(p.axis[0], p.axis[1], p.axis[2]);
+            p.group.setRotationFromAxisAngle(this.animAxis, 2.15 - spdFrac * 4.30);
+            break;
+          case 'needleTemp':
+            this.animAxis.set(p.axis[0], p.axis[1], p.axis[2]);
+            p.group.setRotationFromAxisAngle(this.animAxis, 0.85 - tempFrac * 1.70);
+            break;
+          case 'needleFuel':
+            this.animAxis.set(p.axis[0], p.axis[1], p.axis[2]);
+            p.group.setRotationFromAxisAngle(this.animAxis, 0.85 - fuelFrac * 1.70);
+            break;
+          case 'strut': {
+            const wIdx = p.wheelIndex ?? 0;
+            const dy = this.wDispY[wIdx];
+            const span = Math.max(0.08, p.span);
+            p.group.scale.set(1, Math.max(0.45, Math.min(1.45, (span - dy) / span)), 1);
+            if (wIdx < 2) p.group.rotation.y = this.wheels[wIdx].steer * 0.65;
+            break;
+          }
+          case 'controlArm': {
+            const wIdx = p.wheelIndex ?? 0;
+            const sgn = p.sideSign ?? 1;
+            p.group.rotation.z = sgn * Math.atan2(this.wDispY[wIdx], Math.max(0.08, p.span));
+            break;
+          }
+          case 'tieRod': {
+            const wIdx = p.wheelIndex ?? 0;
+            const sgn = p.sideSign ?? 1;
+            const Wh = this.wheels[wIdx];
+            p.group.position.set(p.pivot[0] + Wh.steer * p.axis[2], p.pivot[1], p.pivot[2]);
+            p.group.rotation.z = sgn * Math.atan2(this.wDispY[wIdx], Math.max(0.08, p.span));
+            break;
+          }
+          case 'frontHub': {
+            const wIdx = p.wheelIndex ?? 0;
+            const Wh = this.wheels[wIdx];
+            p.group.visible = !Wh.detached;
+            p.group.position.set(p.pivot[0], p.pivot[1] + this.wDispY[wIdx], p.pivot[2]);
+            p.group.rotation.set(0, Wh.steer, (Wh.left ? -Wh.bentCamber : Wh.bentCamber) + Wh.camberDyn);
+            break;
+          }
+          case 'swayBar': {
+            const dyL = this.wDispY[0], dyR = this.wDispY[1];
+            p.group.position.set(p.pivot[0], p.pivot[1] + 0.5 * (dyL + dyR) * 0.35, p.pivot[2]);
+            p.group.rotation.z = Math.atan2(dyL - dyR, Math.max(0.4, p.span)) * 0.85;
+            break;
+          }
+          case 'driveshaft':
+            p.group.rotation.z = this.driveshaftSpin;
+            break;
+          case 'halfShaft': {
+            const wIdx = p.wheelIndex ?? 2;
+            const Wh = this.wheels[wIdx];
+            const sgn = p.sideSign ?? 1;
+            p.group.visible = !Wh.detached;
+            p.group.rotation.z = sgn * Math.atan2(this.wDispY[wIdx], Math.max(0.10, p.span));
+            if (p.innerGroup) p.innerGroup.rotation.x = Wh.spin;
+            break;
+          }
+          case 'exhaust': {
+            const vibY = this.engineStalled ? 0 : Math.sin(this.engineVibPhase * 1.3) * (0.0022 + rpmNormVib * 0.0025);
+            p.group.position.set(p.pivot[0], p.pivot[1] + vibY, p.pivot[2]);
+            p.group.rotation.z = this.engineTorqueRoll * 0.28 + vibRoll * 1.35;
+            break;
+          }
+        }
+      }
     }
     if (this.spoilerGroup) {
       const speedKmh = Math.abs(this.speed) * 3.6;
@@ -4798,7 +5120,7 @@ export function createProceduralVehicleSource(
  */
 export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?: number, overridePaint?: number): VehicleVisualSource {
   root.updateMatrixWorld(true);
-  const rawMeshes: { mesh: Mesh; geo: BufferGeometry; path: string }[] = [];
+  const rawMeshes: { mesh: Mesh; geo: BufferGeometry; path: string; pivot: Vector3; axisY: Vector3; axisZ: Vector3 }[] = [];
   root.traverse((obj) => {
     const m = obj as Mesh;
     if (!m.isMesh || !m.geometry) return;
@@ -4810,6 +5132,17 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
       cur = cur.parent;
     }
     const path = names.reverse().join('/');
+    // Pick the semantic GLTF node (stepping up to multi-primitive parent when mesh is a child primitive)
+    const baseName = m.name.replace(/_\d+$/, '');
+    let semNode: Object3D = m;
+    if (m.parent && m.parent !== root) {
+      if (m.parent.name === baseName || (!/^ARm4_/i.test(m.name) && /^ARm4_/i.test(m.parent.name))) {
+        semNode = m.parent;
+      }
+    }
+    const pivot = new Vector3().setFromMatrixPosition(semNode.matrixWorld);
+    const axisY = new Vector3().setFromMatrixColumn(semNode.matrixWorld, 1).normalize();
+    const axisZ = new Vector3().setFromMatrixColumn(semNode.matrixWorld, 2).normalize();
 
     const g = m.geometry.clone();
     ensurePlainAttributes(g);
@@ -4836,7 +5169,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
       }
       g.computeVertexNormals();
     }
-    rawMeshes.push({ mesh: m, geo: g, path });
+    rawMeshes.push({ mesh: m, geo: g, path, pivot, axisY, axisZ });
   });
   if (rawMeshes.length === 0) return createProceduralVehicleSource(name, paintColor ?? 0x8a9299);
 
@@ -4881,10 +5214,14 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     .makeScale(scaleX, scaleY, scaleZ)
     .multiply(new Matrix4().makeRotationY(rotY))
     .multiply(new Matrix4().makeTranslation(-center.x, -totalBox.min.y, -center.z));
+  const normRot = new Matrix4().makeRotationY(rotY);
 
   for (const r of rawMeshes) {
     r.geo.applyMatrix4(normMat);
     r.geo.computeBoundingBox();
+    r.pivot.applyMatrix4(normMat);
+    r.axisY.applyMatrix4(normRot).normalize();
+    r.axisZ.applyMatrix4(normRot).normalize();
   }
 
   // Check whether the nose is at -Z (front hood lower than rear deck/cabin)
@@ -4900,7 +5237,13 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   }
   if (maxYFront > maxYRear + 0.14) {
     const flip = new Matrix4().makeRotationY(Math.PI);
-    for (const r of rawMeshes) { r.geo.applyMatrix4(flip); r.geo.computeBoundingBox(); }
+    for (const r of rawMeshes) {
+      r.geo.applyMatrix4(flip);
+      r.geo.computeBoundingBox();
+      r.pivot.applyMatrix4(flip);
+      r.axisY.applyMatrix4(flip).normalize();
+      r.axisZ.applyMatrix4(flip).normalize();
+    }
   }
 
   // Helper: split a combined multi-wheel mesh (e.g. Dodge Demon tire/rim/brakedisk spanning all 4 corners)
@@ -4972,7 +5315,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
 
   const wheelSpinEntries: { geo: BufferGeometry; mat: Material | Material[]; c: Vector3; box: Box3 }[] = [];
   const wheelCaliperEntries: { geo: BufferGeometry; mat: Material | Material[]; c: Vector3; box: Box3 }[] = [];
-  const bodyEntries: { geo: BufferGeometry; mat: Material | Material[]; path: string; box: Box3 }[] = [];
+  const bodyEntries: { geo: BufferGeometry; mat: Material | Material[]; path: string; box: Box3; pivot: Vector3; axisY: Vector3; axisZ: Vector3 }[] = [];
 
   for (const r of rawMeshes) {
     if (wishboneRe.test(r.path)) continue; // internal suspension wishbones hidden inside wheel wells
@@ -5011,7 +5354,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
         wheelSpinEntries.push({ geo: r.geo, mat: r.mesh.material, c, box: b });
       }
     } else {
-      bodyEntries.push({ geo: r.geo, mat: r.mesh.material, path: r.path, box: b });
+      bodyEntries.push({ geo: r.geo, mat: r.mesh.material, path: r.path, box: b, pivot: r.pivot, axisY: r.axisY, axisZ: r.axisZ });
     }
   }
 
@@ -5065,7 +5408,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     const shiftY = new Matrix4().makeTranslation(0, -wheelMinY, 0);
     for (const w of wheelSpinEntries) { w.geo.applyMatrix4(shiftY); w.geo.computeBoundingBox(); w.box.getCenter(w.c); }
     for (const w of wheelCaliperEntries) { w.geo.applyMatrix4(shiftY); w.geo.computeBoundingBox(); w.box.getCenter(w.c); }
-    for (const b of bodyEntries) { b.geo.applyMatrix4(shiftY); b.geo.computeBoundingBox(); }
+    for (const b of bodyEntries) { b.geo.applyMatrix4(shiftY); b.geo.computeBoundingBox(); b.pivot.applyMatrix4(shiftY); }
   }
 
   // Recompute overall bounds
@@ -5222,7 +5565,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
         const ws = new Vector3(); wb.getSize(ws);
         return { c: wc, r: Math.max(0.28, Math.min(0.44, Math.max(ws.y, ws.z) * 0.5)) };
       });
-      const skipCaliperRe = /paint|cars\b|glass|window|light|mirror|door|hood|capot|trunk|bumper|spoiler|wing|interior|seat|dash/i;
+      const skipCaliperRe = /paint|cars\b|glass|window|light|mirror|door|hood|capot|trunk|bumper|spoiler|wing|interior|seat|dash|lowerarm|upperarm|tierod|halfshaft|strut|spring|shock|swaybar|hub_F|driveshaft|steeringbox|subframe|diff|exhaust|engine|header|transmission|transfercase/i;
       const keptBody: typeof bodyEntries = [];
       for (const b of bodyEntries) {
         const matNames = Array.isArray(b.mat) ? b.mat.map((m) => m?.name || '').join(' ') : (b.mat?.name || '');
@@ -5392,8 +5735,8 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     }
   }
   if (!wheels) {
-    for (const w of wheelSpinEntries) bodyEntries.push({ geo: w.geo, mat: w.mat, path: 'body_part', box: w.box });
-    for (const c of wheelCaliperEntries) bodyEntries.push({ geo: c.geo, mat: c.mat, path: 'body_part', box: c.box });
+    for (const w of wheelSpinEntries) bodyEntries.push({ geo: w.geo, mat: w.mat, path: 'body_part', box: w.box, pivot: w.c.clone(), axisY: new Vector3(0, 1, 0), axisZ: new Vector3(0, 0, 1) });
+    for (const c of wheelCaliperEntries) bodyEntries.push({ geo: c.geo, mat: c.mat, path: 'body_part', box: c.box, pivot: c.c.clone(), axisY: new Vector3(0, 1, 0), axisZ: new Vector3(0, 0, 1) });
   }
 
   // Ensure every GLB material is visible, properly lit (envMapIntensity), and opaque unless glass/alpha-blended
@@ -5724,28 +6067,32 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
 
   const hasExplicitFrontBumper = detectedFactoryFrontBumper || bodyEntries.some((e) => /(?:^|\/)(FRONT_BUMPER|g_Bumper_F|ARm4_bumper_F)(?:[/_.]|$)|(bumper|splitter).*(front|f\b)/i.test(e.path));
   const hasExplicitRearBumper = detectedFactoryRearBumper || bodyEntries.some((e) => /(?:^|\/)(REAR_BUMPER|g_Diffuser|ARm4_bumper_R)(?:[/_.]|$)|(bumper|diffuser|valance).*(rear|back|r\b)/i.test(e.path));
-  const hasExplicitHood = detectedFactoryHood || bodyEntries.some((e) => /(?:^|\/)(HOOD|GEO_HOOD|bonnet|frunk|ARm4_hood)(?:[/_.]|$)/i.test(e.path));
+  const hasExplicitHood = detectedFactoryHood || bodyEntries.some((e) => /(?:^|\/)(HOOD|GEO_HOOD|bonnet|capot|frunk|ARm4_hood)(?:[/_.]|$)/i.test(e.path));
   const hasExplicitTrunk = detectedFactoryTrunk || bodyEntries.some((e) => /(?:^|\/)(MOTORHOOD|trunk|boot|tailgate|decklid|ARm4_trunk)(?:[/_.]|$)/i.test(e.path));
 
   const classifyPath = (p: string): DeformGroup | null => {
     // BMW M4 (F82) exact factory panel seams / shutlines (ARm4_*)
     if (/(?:^|\/)ARm4_hood(?:[/_.]|$)/i.test(p)) return DeformGroup.Hood;
-    if (/(?:^|\/)(ARm4_trunk|ARm4_lip_carbon|ARm4_trunklight)(?:[/_.]|$)/i.test(p)) return DeformGroup.Trunk;
-    if (/(?:^|\/)(ARm4_bumper_F|ARm4_grille_carbon|ARm4_splitter_street|ARm4_canards_carbon)(?:[/_.]|$)/i.test(p)) return DeformGroup.BumperF;
+    if (/(?:^|\/)(ARm4_trunk|ARm4_lip_carbon|ARm4_trunklight|ARm4_R_logo_M|ARm4_m4_badge)(?:[/_.]|$)/i.test(p)) return DeformGroup.Trunk;
+    if (/(?:^|\/)(ARm4_bumper_F|ARm4_grille_carbon|ARm4_splitter_street|ARm4_canards_carbon|ARm4_F_logo_M)(?:[/_.]|$)/i.test(p)) return DeformGroup.BumperF;
     if (/(?:^|\/)(ARm4_bumper_R|ARm4_bumper_Support|ARm4_rear_diffuser|ARm4_mudflaps_R)(?:[/_.]|$)/i.test(p)) return DeformGroup.BumperR;
-    if (/(?:^|\/)(ARm4_door_L|ARm4_doorpanel_L|ARm4_doorglass_L|ARm4_mirror_L|ARm4_fender_L|ARm4_dender_trim_L|ARm4_fender_trim_L|ARm4_mudflaps_F_L)(?:[/_.]|$)/i.test(p)) return DeformGroup.SideL;
-    if (/(?:^|\/)(ARm4_door_R|ARm4_doorpanel_R|ARm4_doorglass_R|ARm4_mirror_R|ARm4_fender_R|ARm4_fender_trim_R|ARm4_mudflaps_F_R)(?:[/_.]|$)/i.test(p)) return DeformGroup.SideR;
-    if (/(?:^|\/)(ARm4_roof|ARm4_ariel|ARm4_body|ARm4_interior|ARm4_gts_pad|ARm4_windshield|ARm4_backlight|ARm4_sideglass|ARm4_taillight|ARm4_headlight|ARm4_underbody|ARm4_exhaust|ARm4_subframe_R|ARm4_diff|ARm4_driveshaft|ARm4_halfshaft|ARm4_lowerarm|ARm4_upperarm|ARm4_spring_R|ARm4_shock_R|ARm4_hub_F|ARm4_tierod_F|ARm4_transfercase)(?:[/_.]|$)/i.test(p)) return DeformGroup.Body;
+    if (/(?:^|\/)(ARm4_door_L|ARm4_doorpanel_L|ARm4_doorglass_L|ARm4_mirror_L)(?:[/_.]|$)/i.test(p)) return DeformGroup.DoorL;
+    if (/(?:^|\/)(ARm4_door_R|ARm4_doorpanel_R|ARm4_doorglass_R|ARm4_mirror_R)(?:[/_.]|$)/i.test(p)) return DeformGroup.DoorR;
+    if (/(?:^|\/)(ARm4_fender_L|ARm4_dender_trim_L|ARm4_fender_trim_L|ARm4_mudflaps_F_L)(?:[/_.]|$)/i.test(p)) return DeformGroup.SideL;
+    if (/(?:^|\/)(ARm4_fender_R|ARm4_fender_trim_R|ARm4_mudflaps_F_R)(?:[/_.]|$)/i.test(p)) return DeformGroup.SideR;
+    if (/(?:^|\/)(ARm4_roof|ARm4_ariel|ARm4_body|ARm4_interior|ARm4_gts_pad|ARm4_windshield|ARm4_backlight|ARm4_sideglass|ARm4_taillight|ARm4_headlight|ARm4_underbody|ARm4_exhaust|ARm4_subframe_R|ARm4_subframe_F|ARm4_diff|ARm4_diff_F|ARm4_driveshaft|ARm4_halfshaft|ARm4_lowerarm|ARm4_upperarm|ARm4_spring_R|ARm4_shock_R|ARm4_hub_F|ARm4_tierod_F|ARm4_transfercase|ARm4_steeringbox|ARm4_transmission|ARm4_heatshield|ARm4_enginebay)(?:[/_.]|$)/i.test(p)) return DeformGroup.Body;
 
-    if (/(?:^|\/)(HOOD|GEO_HOOD|bonnet|frunk)(?:\/|$)/i.test(p)) return DeformGroup.Hood;
+    if (/(?:^|\/)(HOOD|GEO_HOOD|bonnet|capot|frunk)(?:\/|$)/i.test(p)) return DeformGroup.Hood;
     if (/(?:^|\/)(MOTORHOOD|trunk|boot|tailgate|decklid)(?:\/|$)/i.test(p)) return DeformGroup.Trunk;
     if (/(?:^|\/)(FRONT_BUMPER|g_Bumper_F)(?:\/|$)|(bumper|grille|splitter|lip).*(front|f\b)|(front|f\b).*(bumper|grille|splitter)/i.test(p)) return DeformGroup.BumperF;
     if (/(?:^|\/)(REAR_BUMPER|g_Diffuser)(?:\/|$)|(bumper|diffuser|valance).*(rear|back|r\b)|(rear|back|r\b).*(bumper|diffuser)/i.test(p)) return DeformGroup.BumperR;
-    // Doors are welded seamlessly into SideL/SideR (non-opening doors)
-    if (/DOOR_L1\/GEO_DOOR_RR/i.test(p)) return DeformGroup.SideR;
-    if (/DOOR_R1\/polymsh5/i.test(p)) return DeformGroup.SideL;
-    if (/(?:^|\/)(DOOR_L1|DOOR_L|GEO_DOOR_L|door_left|porte_g|GEO_frontFender_L|fender_l|quarter_l|side_l|sill_l)(?:\/|$)/i.test(p)) return DeformGroup.SideL;
-    if (/(?:^|\/)(DOOR_R1|DOOR_R|GEO_DOOR_R1|door_right|porte_d|GEO_frontFender_R|fender_r|quarter_r|side_r|sill_r)(?:\/|$)/i.test(p)) return DeformGroup.SideR;
+    // Detachable left/right doors & door-mounted assemblies
+    if (/DOOR_L1\/GEO_DOOR_RR/i.test(p)) return DeformGroup.DoorR;
+    if (/DOOR_R1\/polymsh5/i.test(p)) return DeformGroup.DoorL;
+    if (/(?:^|\/)(DOOR_L1|DOOR_L|GEO_DOOR_L|door_left|porte_g)(?:\/|$)/i.test(p)) return DeformGroup.DoorL;
+    if (/(?:^|\/)(DOOR_R1|DOOR_R|GEO_DOOR_R1|door_right|porte_d)(?:\/|$)/i.test(p)) return DeformGroup.DoorR;
+    if (/(?:^|\/)(GEO_frontFender_L|fender_l|quarter_l|side_l|sill_l)(?:\/|$)/i.test(p)) return DeformGroup.SideL;
+    if (/(?:^|\/)(GEO_frontFender_R|fender_r|quarter_r|side_r|sill_r)(?:\/|$)/i.test(p)) return DeformGroup.SideR;
     return null;
   };
   const classifyPoint = (x: number, y: number, z: number): DeformGroup => {
@@ -5773,6 +6120,278 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   const rawSpoilerParts: CarPart[] = [];
   const spoilerBox = new Box3();
 
+  // Extract articulated mechanical, suspension, drivetrain & BMW M4 cockpit assemblies for live real-time animation
+  const splitLeftRightByX = (geo: BufferGeometry): { left: BufferGeometry | null; right: BufferGeometry | null } => {
+    const pos = geo.getAttribute('position') as BufferAttribute;
+    if (!pos || pos.count < 3) return { left: null, right: null };
+    const norm = geo.getAttribute('normal') as BufferAttribute | undefined;
+    const uv = geo.getAttribute('uv') as BufferAttribute | undefined;
+    const index = geo.getIndex();
+    const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+    const lPos: number[] = [], rPos: number[] = [];
+    const lNorm: number[] = [], rNorm: number[] = [];
+    const lUv: number[] = [], rUv: number[] = [];
+    for (let t = 0; t < triCount; t++) {
+      const i0 = index ? index.getX(t * 3) : t * 3;
+      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+      const cx = (pos.getX(i0) + pos.getX(i1) + pos.getX(i2)) / 3;
+      const pDst = cx >= 0 ? lPos : rPos;
+      pDst.push(
+        pos.getX(i0), pos.getY(i0), pos.getZ(i0),
+        pos.getX(i1), pos.getY(i1), pos.getZ(i1),
+        pos.getX(i2), pos.getY(i2), pos.getZ(i2),
+      );
+      if (norm) {
+        const nDst = cx >= 0 ? lNorm : rNorm;
+        nDst.push(
+          norm.getX(i0), norm.getY(i0), norm.getZ(i0),
+          norm.getX(i1), norm.getY(i1), norm.getZ(i1),
+          norm.getX(i2), norm.getY(i2), norm.getZ(i2),
+        );
+      }
+      if (uv) {
+        const uDst = cx >= 0 ? lUv : rUv;
+        uDst.push(uv.getX(i0), uv.getY(i0), uv.getX(i1), uv.getY(i1), uv.getX(i2), uv.getY(i2));
+      }
+    }
+    const build = (pArr: number[], nArr: number[], uArr: number[]): BufferGeometry | null => {
+      if (pArr.length < 9) return null;
+      const g = new BufferGeometry();
+      g.setAttribute('position', new BufferAttribute(new Float32Array(pArr), 3));
+      if (nArr.length === pArr.length) g.setAttribute('normal', new BufferAttribute(new Float32Array(nArr), 3));
+      else g.computeVertexNormals();
+      if (uArr.length === (pArr.length / 3) * 2) g.setAttribute('uv', new BufferAttribute(new Float32Array(uArr), 2));
+      g.computeBoundingBox();
+      return g;
+    };
+    return { left: build(lPos, lNorm, lUv), right: build(rPos, rNorm, rUv) };
+  };
+
+  const buildAnimatedGroup = (
+    entries: { geo: BufferGeometry; mat: Material | Material[] }[],
+    pivot: [number, number, number],
+    partName: string,
+    wrapInner = false,
+  ): { group: Group; innerGroup?: Group } => {
+    const group = new Group();
+    group.name = partName;
+    group.position.set(pivot[0], pivot[1], pivot[2]);
+    const innerGroup = wrapInner ? new Group() : undefined;
+    if (innerGroup) {
+      innerGroup.name = `${partName}_spin`;
+      group.add(innerGroup);
+    }
+    const targetParent = innerGroup ?? group;
+    for (let i = 0; i < entries.length; i++) {
+      const g = entries[i].geo.clone();
+      g.translate(-pivot[0], -pivot[1], -pivot[2]);
+      if (!g.getAttribute('normal')) g.computeVertexNormals();
+      g.computeBoundingBox();
+      g.computeBoundingSphere();
+      if (g.boundingSphere) g.boundingSphere.radius += 0.6;
+      const mesh = new Mesh(g, entries[i].mat);
+      mesh.name = `${partName}_${i}`;
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+      mesh.frustumCulled = true;
+      targetParent.add(mesh);
+    }
+    return { group, innerGroup };
+  };
+
+  const animatedParts: AnimatedMechanicalPart[] = [];
+  const consumedAnimatedIdx = new Set<number>();
+  type EntryType = (typeof bodyEntries)[number];
+  const steerBucket: EntryType[] = [];
+  const stalkBucket: EntryType[] = [];
+  const gasBucket: EntryType[] = [];
+  const brakeBucket: EntryType[] = [];
+  const exhaustBucket: EntryType[] = [];
+  const needleBuckets: { kind: 'needleTacho' | 'needleSpeedo' | 'needleTemp' | 'needleFuel'; entries: EntryType[] }[] = [
+    { kind: 'needleTacho', entries: [] },
+    { kind: 'needleSpeedo', entries: [] },
+    { kind: 'needleTemp', entries: [] },
+    { kind: 'needleFuel', entries: [] },
+  ];
+  const rawPreEngineEntries: { geo: BufferGeometry; mat: Material | Material[]; path: string }[] = [];
+  const preEngineBox = new Box3();
+
+  for (let idx = 0; idx < bodyEntries.length; idx++) {
+    const e = bodyEntries[idx];
+    const p = e.path;
+    if (/(?:^|\/)(ARm4_steer_carbon|ARm4_steer_stick_msport)(?:[/_.]|$)/i.test(p)) {
+      consumedAnimatedIdx.add(idx);
+      steerBucket.push(e);
+      continue;
+    }
+    if (/(?:^|\/)ARm4_signalstalk(?:[/_.]|$)/i.test(p)) {
+      consumedAnimatedIdx.add(idx);
+      stalkBucket.push(e);
+      continue;
+    }
+    if (/(?:^|\/)ARm4_gaspedal(?:[/_.]|$)/i.test(p)) {
+      consumedAnimatedIdx.add(idx);
+      gasBucket.push(e);
+      continue;
+    }
+    if (/(?:^|\/)ARm4_brakepedal(?:[/_.]|$)/i.test(p)) {
+      consumedAnimatedIdx.add(idx);
+      brakeBucket.push(e);
+      continue;
+    }
+    if (/(?:^|\/)ARm4_needle_tacho(?:[/_.]|$)/i.test(p)) {
+      consumedAnimatedIdx.add(idx);
+      needleBuckets[0].entries.push(e);
+      continue;
+    }
+    if (/(?:^|\/)ARm4_needle_speedo(?:[/_.]|$)/i.test(p)) {
+      consumedAnimatedIdx.add(idx);
+      needleBuckets[1].entries.push(e);
+      continue;
+    }
+    if (/(?:^|\/)ARm4_needle_temp(?:[/_.]|$)/i.test(p)) {
+      consumedAnimatedIdx.add(idx);
+      needleBuckets[2].entries.push(e);
+      continue;
+    }
+    if (/(?:^|\/)ARm4_needle_fuel(?:[/_.]|$)/i.test(p)) {
+      consumedAnimatedIdx.add(idx);
+      needleBuckets[3].entries.push(e);
+      continue;
+    }
+    if (/(?:^|\/)(ARm4_exhaust_L)(?:[/_.]|$)/i.test(p)) {
+      consumedAnimatedIdx.add(idx);
+      exhaustBucket.push(e);
+      continue;
+    }
+    if (/(?:^|\/)(ARm4_engine_i6|ARm4_engine|ARm4_header_i6|ARm4_header_i6_turbo)(?:[/_.]|$)/i.test(p)) {
+      consumedAnimatedIdx.add(idx);
+      preEngineBox.union(e.box);
+      rawPreEngineEntries.push({ geo: e.geo, mat: e.mat, path: p });
+      continue;
+    }
+    if (/(?:^|\/)ARm4_swaybar_F(?:[/_.]|$)/i.test(p)) {
+      consumedAnimatedIdx.add(idx);
+      const b = e.box;
+      const c = new Vector3(); b.getCenter(c);
+      const pivot: [number, number, number] = [c.x, c.y, c.z];
+      const { group } = buildAnimatedGroup([{ geo: e.geo, mat: e.mat }], pivot, 'anim_swaybar_F');
+      animatedParts.push({ kind: 'swayBar', group, pivot, axis: [0, 0, 1], span: Math.max(0.6, b.max.x - b.min.x) });
+      continue;
+    }
+    if (/(?:^|\/)ARm4_driveshaft(?:[/_.]|$)/i.test(p)) {
+      consumedAnimatedIdx.add(idx);
+      const c = new Vector3(); e.box.getCenter(c);
+      const useNodePivot = e.pivot.lengthSq() > 1e-4;
+      const pivot: [number, number, number] = useNodePivot ? [e.pivot.x, e.pivot.y, e.pivot.z] : [c.x, c.y, c.z];
+      const { group } = buildAnimatedGroup([{ geo: e.geo, mat: e.mat }], pivot, 'anim_driveshaft');
+      animatedParts.push({ kind: 'driveshaft', group, pivot, axis: [0, 0, 1], span: Math.max(0.5, e.box.max.z - e.box.min.z) });
+      continue;
+    }
+    // Split symmetric L/R suspension & steering linkage meshes at X = 0
+    const isStrutF = /(?:^|\/)ARm4_strut_F(?:[/_.]|$)/i.test(p);
+    const isSpringShockR = /(?:^|\/)(ARm4_spring_R|ARm4_shock_R)(?:[/_.]|$)/i.test(p);
+    const isArmF = /(?:^|\/)(ARm4_lowerarm_F_a|ARm4_lowerarm_F_b)(?:[/_.]|$)/i.test(p);
+    const isArmR = /(?:^|\/)(ARm4_lowerarm_R|ARm4_upperarm_R)(?:[/_.]|$)/i.test(p);
+    const isTieRodF = /(?:^|\/)ARm4_tierod_F(?:[/_.]|$)/i.test(p);
+    const isHubF = /(?:^|\/)ARm4_hub_F(?:[/_.]|$)/i.test(p);
+    const isHalfF = /(?:^|\/)ARm4_halfshaft_F(?:[/_.]|$)/i.test(p);
+    const isHalfR = /(?:^|\/)ARm4_halfshaft_R(?:[/_.]|$)/i.test(p);
+    if (isStrutF || isSpringShockR || isArmF || isArmR || isTieRodF || isHubF || isHalfF || isHalfR) {
+      consumedAnimatedIdx.add(idx);
+      const { left, right } = splitLeftRightByX(e.geo);
+      const isRear = isSpringShockR || isArmR || isHalfR;
+      const sides: { geo: BufferGeometry | null; isLeft: boolean }[] = [
+        { geo: left, isLeft: true },
+        { geo: right, isLeft: false },
+      ];
+      for (const sd of sides) {
+        if (!sd.geo || !sd.geo.boundingBox) continue;
+        const b = sd.geo.boundingBox;
+        const c = new Vector3(); b.getCenter(c);
+        const sideSign: 1 | -1 = sd.isLeft ? 1 : -1;
+        const wheelIndex = (isRear ? 2 : 0) + (sd.isLeft ? 0 : 1);
+        const sideTag = sd.isLeft ? 'L' : 'R';
+        if (isStrutF || isSpringShockR) {
+          const pivot: [number, number, number] = [c.x, b.max.y, c.z];
+          const span = Math.max(0.12, b.max.y - b.min.y);
+          const { group } = buildAnimatedGroup([{ geo: sd.geo, mat: e.mat }], pivot, `anim_strut_${p.slice(-10)}_${sideTag}`);
+          animatedParts.push({ kind: 'strut', group, wheelIndex, sideSign, pivot, axis: [0, 1, 0], span });
+        } else if (isArmF || isArmR) {
+          const px = sd.isLeft ? b.min.x : b.max.x;
+          const pivot: [number, number, number] = [px, c.y, c.z];
+          const span = Math.max(0.14, b.max.x - b.min.x);
+          const { group } = buildAnimatedGroup([{ geo: sd.geo, mat: e.mat }], pivot, `anim_arm_${idx}_${sideTag}`);
+          animatedParts.push({ kind: 'controlArm', group, wheelIndex, sideSign, pivot, axis: [0, 0, 1], span });
+        } else if (isTieRodF) {
+          const px = sd.isLeft ? b.min.x : b.max.x;
+          const pivot: [number, number, number] = [px, c.y, c.z];
+          const span = Math.max(0.14, b.max.x - b.min.x);
+          const rackStroke = c.z >= profile.frontAxleZ ? 0.06 : -0.06;
+          const { group } = buildAnimatedGroup([{ geo: sd.geo, mat: e.mat }], pivot, `anim_tierod_${sideTag}`);
+          animatedParts.push({ kind: 'tieRod', group, wheelIndex, sideSign, pivot, axis: [0, 0, rackStroke], span });
+        } else if (isHubF) {
+          const pivot: [number, number, number] = [c.x, c.y, c.z];
+          const { group } = buildAnimatedGroup([{ geo: sd.geo, mat: e.mat }], pivot, `anim_hub_F_${sideTag}`);
+          animatedParts.push({ kind: 'frontHub', group, wheelIndex, sideSign, pivot, axis: [0, 1, 0], span: Math.max(0.12, b.max.y - b.min.y) });
+        } else if (isHalfF || isHalfR) {
+          const px = sd.isLeft ? b.min.x : b.max.x;
+          const pivot: [number, number, number] = [px, c.y, c.z];
+          const span = Math.max(0.16, b.max.x - b.min.x);
+          const { group, innerGroup } = buildAnimatedGroup([{ geo: sd.geo, mat: e.mat }], pivot, `anim_halfshaft_${isRear ? 'R' : 'F'}_${sideTag}`, true);
+          animatedParts.push({ kind: 'halfShaft', group, innerGroup, wheelIndex, sideSign, pivot, axis: [1, 0, 0], span });
+        }
+      }
+    }
+  }
+
+  if (steerBucket.length > 0) {
+    const refEntry = steerBucket.find((s) => /ARm4_steer_carbon/i.test(s.path)) ?? steerBucket[0];
+    const pivot: [number, number, number] = [refEntry.pivot.x, refEntry.pivot.y, refEntry.pivot.z];
+    const { group } = buildAnimatedGroup(steerBucket, pivot, 'anim_steeringWheel');
+    animatedParts.push({
+      kind: 'steeringWheel',
+      group,
+      pivot,
+      axis: [refEntry.axisY.x, refEntry.axisY.y, refEntry.axisY.z],
+      span: 0.35,
+    });
+  }
+  if (stalkBucket.length > 0) {
+    const ref = stalkBucket[0];
+    const pivot: [number, number, number] = [ref.pivot.x, ref.pivot.y, ref.pivot.z];
+    const { group } = buildAnimatedGroup(stalkBucket, pivot, 'anim_signalStalk');
+    animatedParts.push({ kind: 'signalStalk', group, pivot, axis: [ref.axisY.x, ref.axisY.y, ref.axisY.z], span: 0.14 });
+  }
+  if (gasBucket.length > 0) {
+    const ref = gasBucket[0];
+    const pivot: [number, number, number] = [ref.pivot.x, ref.pivot.y, ref.pivot.z];
+    const { group } = buildAnimatedGroup(gasBucket, pivot, 'anim_gasPedal');
+    animatedParts.push({ kind: 'gasPedal', group, pivot, axis: [1, 0, 0], span: 0.18 });
+  }
+  if (brakeBucket.length > 0) {
+    const ref = brakeBucket[0];
+    const pivot: [number, number, number] = [ref.pivot.x, ref.pivot.y, ref.pivot.z];
+    const { group } = buildAnimatedGroup(brakeBucket, pivot, 'anim_brakePedal');
+    animatedParts.push({ kind: 'brakePedal', group, pivot, axis: [1, 0, 0], span: 0.18 });
+  }
+  for (const nb of needleBuckets) {
+    if (nb.entries.length === 0) continue;
+    const ref = nb.entries[0];
+    const pivot: [number, number, number] = [ref.pivot.x, ref.pivot.y, ref.pivot.z];
+    const { group } = buildAnimatedGroup(nb.entries, pivot, `anim_${nb.kind}`);
+    animatedParts.push({ kind: nb.kind, group, pivot, axis: [ref.axisZ.x, ref.axisZ.y, ref.axisZ.z], span: 0.04 });
+  }
+  if (exhaustBucket.length > 0) {
+    const exBox = new Box3();
+    for (const ex of exhaustBucket) exBox.union(ex.box);
+    const ec = new Vector3(); exBox.getCenter(ec);
+    const pivot: [number, number, number] = [ec.x, ec.y, ec.z];
+    const { group } = buildAnimatedGroup(exhaustBucket, pivot, 'anim_exhaust');
+    animatedParts.push({ kind: 'exhaust', group, pivot, axis: [0, 0, 1], span: Math.max(1.0, exBox.max.z - exBox.min.z) });
+  }
+
   // Only keep small non-structural cabin fixtures (steering wheel, seats, displays, belts, pedals) rigid.
   // Structural carbon monocoque/cage, full-length interior tubs (ARm4_interior), chassis mechanicals, rear diffuser, and door panels MUST deform with the soft-body lattice!
   const isRigidInteriorEntry = (e: { mat: Material | Material[]; path: string; box: Box3 }): boolean => {
@@ -5790,6 +6409,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   };
 
   const isFrontHeadlightEntry = (e: { mat: Material | Material[]; path: string; box: Box3 }, c: Vector3): boolean => {
+    if (/(?:^|\/)(ARm4_bumper_F|ARm4_F_logo_M|ARm4_grille|ARm4_hood)(?:[/_.]|$)/i.test(e.path)) return false;
     if (/(?:^|\/)(FRONT_LIGHT|REAR_LIGHT)(?:\/|$)/i.test(e.path)) return true;
     if (c.z < profile.halfL - 0.72) return false;
     const m = Array.isArray(e.mat) ? e.mat[0] : e.mat;
@@ -5804,6 +6424,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   };
 
   for (let idx = 0; idx < bodyEntries.length; idx++) {
+    if (consumedAnimatedIdx.has(idx)) continue;
     const e = bodyEntries[idx];
     if (isActiveSpoilerEntry(e.path)) {
       spoilerBox.union(e.box);
@@ -5823,12 +6444,10 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     } else if (byName !== null) {
       rawParts.push(makePart(e.geo, e.mat, e.path || `part_${idx}`, byName));
     } else if (byFactory === 'DOOR_LR') {
-      // Welded seamlessly into SideL/SideR flanks (non-opening doors)
-      const split = splitGeometryByRegion(e.geo, (x) => (x >= 0 ? DeformGroup.SideL : DeformGroup.SideR));
-      for (const [grp, geo] of split) rawParts.push(makePart(geo, e.mat, `${e.path || 'side'}_${grp}`, grp));
+      const split = splitGeometryByRegion(e.geo, (x) => (x >= 0 ? DeformGroup.DoorL : DeformGroup.DoorR));
+      for (const [grp, geo] of split) rawParts.push(makePart(geo, e.mat, `${e.path || 'door'}_${grp}`, grp));
     } else if (byFactory !== undefined) {
-      const mapped = byFactory === DeformGroup.DoorL ? DeformGroup.SideL : byFactory === DeformGroup.DoorR ? DeformGroup.SideR : byFactory;
-      rawParts.push(makePart(e.geo, e.mat, e.path || `factory_${idx}`, mapped));
+      rawParts.push(makePart(e.geo, e.mat, e.path || `factory_${idx}`, byFactory));
     } else if ((s.z > profile.length * 0.35 || s.x > profile.width * 0.65) && !/COCKPIT|WIPER|Windows|g_Wing_Guide/i.test(e.path)) {
       const split = splitGeometryByRegion(e.geo, classifyPoint);
       for (const [grp, geo] of split) rawParts.push(makePart(geo, e.mat, `${e.path || 'body'}_${grp}`, grp));
@@ -5866,13 +6485,33 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
       });
   }
 
-  // Only mount our procedural 3D engine block if the GLB does NOT already include its own pre-modeled 3D engine (e.g., BMW M4 F82 S55)!
+  // Mount pre-modeled 3D engine (e.g., BMW M4 F82 S55 block + headers) around its centroid pivot for live torque rocking,
+  // or build our procedural detailed 3D engine block if the GLB lacks one.
   const isMidRearEngine = /mclaren|p1|ferrari|lamborghini|mid.?engine/i.test(name);
-  const hasPreModeledEngine = bodyEntries.some((e) =>
+  const hasPreModeledEngine = rawPreEngineEntries.length > 0 || bodyEntries.some((e) =>
     /(?:^|\/)(?:ARm4_)?(engine_i6|enginebay|header_i6|engine_block|motor)(?:[/_.]|$)/i.test(e.path),
   );
   const engineMeshes: Mesh[] = [];
-  if (!hasPreModeledEngine) {
+  let enginePivot: [number, number, number] | undefined;
+  if (rawPreEngineEntries.length > 0 && !preEngineBox.isEmpty()) {
+    const ec = new Vector3();
+    preEngineBox.getCenter(ec);
+    enginePivot = [ec.x, ec.y, ec.z];
+    for (let i = 0; i < rawPreEngineEntries.length; i++) {
+      const re = rawPreEngineEntries[i];
+      const g = re.geo.clone();
+      g.translate(-enginePivot[0], -enginePivot[1], -enginePivot[2]);
+      if (!g.getAttribute('normal')) g.computeVertexNormals();
+      g.computeBoundingBox();
+      g.computeBoundingSphere();
+      const em = new Mesh(g, re.mat);
+      em.name = re.path || `s55_engine_${i}`;
+      em.castShadow = false;
+      em.receiveShadow = true;
+      em.frustumCulled = true;
+      engineMeshes.push(em);
+    }
+  } else if (!hasPreModeledEngine) {
     const engineAssembly = buildDetailedEngineAssembly(profile, isMidRearEngine ? 'rear' : 'front', materials);
     for (const em of engineAssembly.rigid) {
       const g = em.geometry;
@@ -5895,7 +6534,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     }
   }
 
-  if (parts.length === 0 && rigidMeshes.length === 0) {
+  if (parts.length === 0 && rigidMeshes.length === 0 && engineMeshes.length === 0 && animatedParts.length === 0) {
     throw new Error(`No renderable meshes produced from GLB model "${name}"`);
   }
 
@@ -5925,6 +6564,8 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     parts,
     rigidMeshes,
     engineMeshes,
+    enginePivot,
+    animatedParts: animatedParts.length > 0 ? animatedParts : undefined,
     spoilerMeshes,
     spoilerPivot,
     wheels,

@@ -1435,13 +1435,32 @@ export class EngineCore {
       this.camera.updateProjectionMatrix();
     }
 
-    // Closer, lower spring chase camera for authentic road speed sensation
+    // Closer, lower spring chase camera with smooth drift velocity-heading lead
     const chaseDist = 4.85 + speedRatio * 0.55;
     const chaseHeight = 1.58 + speedRatio * 0.14;
+    let camDirX = Zx;
+    let camDirZ = Zz;
+    if (!this.replay.active && Yy > 0.72) {
+      const cv = this.vehicle.chassisVel;
+      const vDotZ = cv[0] * Zx + cv[2] * Zz;
+      const vHoriz = Math.hypot(cv[0], cv[2]);
+      if (vDotZ > 5.0 && vHoriz > 5.5) {
+        const driftBlend = Math.min(0.40, ((vDotZ - 5.0) / 14.0) * 0.40);
+        const vxDir = cv[0] / vHoriz;
+        const vzDir = cv[2] / vHoriz;
+        camDirX = Zx + (vxDir - Zx) * driftBlend;
+        camDirZ = Zz + (vzDir - Zz) * driftBlend;
+        const dLen = Math.hypot(camDirX, camDirZ);
+        if (dLen > 1e-4) {
+          camDirX /= dLen;
+          camDirZ /= dLen;
+        }
+      }
+    }
     const desired = Scratch.v1.set(
-      ox - Zx * chaseDist,
+      ox - camDirX * chaseDist,
       Math.max(0.55, oy + chaseHeight),
-      oz - Zz * chaseDist,
+      oz - camDirZ * chaseDist,
     );
     const stiffness = 13;
     const damping = 7.2;
