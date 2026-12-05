@@ -18,8 +18,8 @@ import { FluidEmitFrame, FluidLeakSystem } from './FluidLeakSystem';
 import { REPLAY_WHEEL_STRIDE } from './ReplayRecorder';
 
 const GEAR_RATIOS = [3.55, 2.42, 1.78, 1.36, 1.08, 0.88, 0.72] as const;
-/** Front-latch release threshold (normal impact speed in m/s on a front node, ~38 km/h). Below this the hood stays locked flat. */
-const HOOD_LATCH_BREAK_IMPULSE = 10.5;
+/** Front-latch release threshold (normal impact speed in m/s on a front node, ~48 km/h). Below this the hood stays locked flat. */
+const HOOD_LATCH_BREAK_IMPULSE = 13.5;
 
 let sharedTailGlowTex: CanvasTexture | null = null;
 function getSharedTaillightGlowTexture(): CanvasTexture {
@@ -1056,24 +1056,24 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
     // 1. Hood: hinged at LEFT & RIGHT cowl corners (Zone.Hinge), front latches (Zone.Latch) pop open on medium crashes
     const hood: PartState = { name: 'hood', label: 'Hood', group: DeformGroup.Hood, beams: [], hingeBeams: [], latchBeams: [], state: 'attached' };
-    attach(hood, hoodGrid[0][0], 3, Zone.Hinge, 'hinge', 0, 1.55, 1.8, 2.2, isCoreBody, 1.05);
-    attach(hood, hoodGrid[0][hoodCols - 1], 3, Zone.Hinge, 'hinge', 0, 1.55, 1.8, 2.2, isCoreBody, 1.05);
+    attach(hood, hoodGrid[0][0], 3, Zone.Hinge, 'hinge', 0, 1.55, 1.8, 2.2, isCoreBody, 2.60);
+    attach(hood, hoodGrid[0][hoodCols - 1], 3, Zone.Hinge, 'hinge', 0, 1.55, 1.8, 2.2, isCoreBody, 2.60);
     for (let c = 0; c < hoodCols; c++) {
-      attach(hood, hoodGrid[hoodRows - 1][c], 2, Zone.Latch, 'latch', 0, 1.0, 1.4, 1.0, isCoreBody, 0.95);
+      attach(hood, hoodGrid[hoodRows - 1][c], 2, Zone.Latch, 'latch', 0, 1.0, 1.4, 1.0, isCoreBody, 1.15);
     }
     for (let r = 1; r < hoodRows - 1; r++) {
-      attach(hood, hoodGrid[r][0], 1, Zone.Latch, 'latch', 0, 0.75, 1.4, 1.0, isCoreBody, 0.95);
-      attach(hood, hoodGrid[r][hoodCols - 1], 1, Zone.Latch, 'latch', 0, 0.75, 1.4, 1.0, isCoreBody, 0.95);
+      attach(hood, hoodGrid[r][0], 1, Zone.Latch, 'latch', 0, 0.75, 1.4, 1.0, isCoreBody, 1.15);
+      attach(hood, hoodGrid[r][hoodCols - 1], 1, Zone.Latch, 'latch', 0, 0.75, 1.4, 1.0, isCoreBody, 1.15);
     }
 
     // 2. Trunk: hinged at front deck (Zone.Hinge), latched at rear tail (Zone.Latch)
     const trunk: PartState = { name: 'trunk', label: 'Trunk', group: DeformGroup.Trunk, beams: [], hingeBeams: [], latchBeams: [], state: 'attached' };
     for (let c = 0; c < 3; c++) {
-      attach(trunk, trunkGrid[0][c], 3, Zone.Hinge, 'hinge', 0, 1.5, 2.2, 2.2, isCoreBody, 1.00);
+      attach(trunk, trunkGrid[0][c], 3, Zone.Hinge, 'hinge', 0, 1.5, 2.2, 2.2, isCoreBody, 2.20);
     }
     for (let r = 1; r < 3; r++) {
       for (let c = 0; c < 3; c++) {
-        attach(trunk, trunkGrid[r][c], 3, Zone.Latch, 'latch', 0, 1.35, 2.2, 1.8, isCoreBody, 0.92);
+        attach(trunk, trunkGrid[r][c], 3, Zone.Latch, 'latch', 0, 1.35, 2.2, 1.8, isCoreBody, 1.20);
       }
     }
 
@@ -1121,20 +1121,20 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const wireDoorAttachments = (part: PartState, door: { low: number[]; high: number[] }, sideGrp: DeformGroup, sideSign: 1 | -1) => {
       const isSideNode = (i: number) => nodes[i].group === sideGrp;
       const isInnerCabinFloor = (i: number) => nodes[i].group === NODE_BODY && nodes[i].y < P.floorY + 0.25 && nodes[i].x * sideSign >= -0.05;
-      // Front A-pillar hinge column (c = 0) — breakable on heavy T-bone / door snag impacts
-      attach(part, door.low[0], 2, Zone.Hinge, 'hinge', 0, 1.05, 1.5, 1.15, isSideNode, 1.15);
-      attach(part, door.high[0], 2, Zone.Hinge, 'hinge', 0, 1.05, 1.5, 1.15, isSideNode, 1.15);
-      attach(part, door.low[0], 2, Zone.Hinge, 'hinge', 0, 0.75, 1.5, 1.15, isInnerCabinFloor, 1.15);
-      attach(part, door.high[0], 2, Zone.Hinge, 'hinge', 0, 0.70, 1.5, 1.15, isInnerCabinFloor, 1.15);
-      // Rear B-pillar latch column (c = 3) — pops on medium side/offset crash so door swings open
-      attach(part, door.low[doorCols - 1], 2, Zone.Latch, 'latch', 0, 0.95, 1.4, 0.95, isSideNode, 0.88);
-      attach(part, door.high[doorCols - 1], 2, Zone.Latch, 'latch', 0, 0.95, 1.4, 0.95, isSideNode, 0.88);
-      attach(part, door.low[doorCols - 1], 2, Zone.Latch, 'latch', 0, 0.55, 1.4, 0.95, isInnerCabinFloor, 0.88);
+      // Front A-pillar hinge column (c = 0) — strong steel hinge bolts resist tearing except on extreme T-bone
+      attach(part, door.low[0], 2, Zone.Hinge, 'hinge', 0, 1.05, 1.5, 1.15, isSideNode, 2.40);
+      attach(part, door.high[0], 2, Zone.Hinge, 'hinge', 0, 1.05, 1.5, 1.15, isSideNode, 2.40);
+      attach(part, door.low[0], 2, Zone.Hinge, 'hinge', 0, 0.75, 1.5, 1.15, isInnerCabinFloor, 2.40);
+      attach(part, door.high[0], 2, Zone.Hinge, 'hinge', 0, 0.70, 1.5, 1.15, isInnerCabinFloor, 2.40);
+      // Rear B-pillar latch column (c = 3) — pops on medium side/frontal crash so door swings open
+      attach(part, door.low[doorCols - 1], 2, Zone.Latch, 'latch', 0, 0.95, 1.4, 0.95, isSideNode, 1.25);
+      attach(part, door.high[doorCols - 1], 2, Zone.Latch, 'latch', 0, 0.95, 1.4, 0.95, isSideNode, 1.25);
+      attach(part, door.low[doorCols - 1], 2, Zone.Latch, 'latch', 0, 0.55, 1.4, 0.95, isInnerCabinFloor, 1.25);
       // Middle door columns (c = 1, 2) — breakable striker & bolster links
       for (let c = 1; c < doorCols - 1; c++) {
-        attach(part, door.low[c], 2, Zone.Latch, 'latch', BEAM_COLLIDE, 0.75, 1.35, 0.90, isSideNode, 0.92);
-        attach(part, door.high[c], 2, Zone.Latch, 'latch', BEAM_COLLIDE, 0.75, 1.35, 0.90, isSideNode, 0.92);
-        attach(part, door.low[c], 2, Zone.Latch, 'latch', 0, 0.42, 1.5, 0.90, isInnerCabinFloor, 0.92);
+        attach(part, door.low[c], 2, Zone.Latch, 'latch', BEAM_COLLIDE, 0.75, 1.35, 0.90, isSideNode, 1.20);
+        attach(part, door.high[c], 2, Zone.Latch, 'latch', BEAM_COLLIDE, 0.75, 1.35, 0.90, isSideNode, 1.20);
+        attach(part, door.low[c], 2, Zone.Latch, 'latch', 0, 0.42, 1.5, 0.90, isInnerCabinFloor, 1.20);
       }
     };
     const dl: PartState = { name: 'doorL', label: 'Left door', group: DeformGroup.DoorL, beams: [], hingeBeams: [], latchBeams: [], state: 'attached' };
@@ -2265,9 +2265,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const rawFzEff = Fs + wArbLoad[w] * 0.25 + dFzLong * H.weightTransferFactor + dFzLat * (H.weightTransferFactor * 0.72);
       const FzEff = Math.max(Fs * 0.45, Math.min(Fs * 1.55, rawFzEff));
       W.load = FzEff;
+      const FzTire = Math.min(nomWheelLoad * 2.4, FzEff);
 
       // Realistic tire load sensitivity (diminishing grip returns under heavy load)
-      const loadRatio = FzEff / Math.max(500, nomWheelLoad);
+      const loadRatio = FzTire / Math.max(500, nomWheelLoad);
       const loadSensitivity = Math.max(0.84, Math.min(1.08, 1 / (1 + 0.025 * (loadRatio - 1))));
 
       // Wheel heading projected onto ground plane
@@ -2310,7 +2311,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
 
       const muEffBase = this.tireMu * gmu * wetGrip * camberBite * camberPenalty * flatPenalty;
-      const Fmax = muEffBase * FzEff * loadSensitivity;
+      const Fmax = muEffBase * FzTire * loadSensitivity;
       const FmaxLatBase = Fmax * axleGripBias * rearGripScale;
 
       // ---- Lateral Slip-Angle Pacejka Curve (front pushes/understeers past ~10 deg slip angle)
@@ -2452,9 +2453,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const floorSum = (ww[0] + ww[2]) || 1;
       const wf0 = ww[0] / floorSum;
       const wf2 = ww[2] / floorSum;
-      const Fhx = fwx * Fx + lx * Fy;
-      const Fhy = fwy * Fx + ly * Fy;
-      const Fhz = fwz * Fx + lz * Fy;
+      const impactTireScale = S.lastImpact > 4.0 ? Math.max(0.25, 1 - (S.lastImpact - 4.0) * 0.08) : 1.0;
+      const Fhx = (fwx * Fx + lx * Fy) * impactTireScale;
+      const Fhy = (fwy * Fx + ly * Fy) * impactTireScale;
+      const Fhz = (fwz * Fx + lz * Fy) * impactTireScale;
       const Fvx = gnx * Fs, Fvy = gny * Fs, Fvz = gnz * Fs;
 
       const bbShare = H.chassisBackboneForceShare;
@@ -2474,7 +2476,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       bbFx += Fhx * bbShare;
       bbFy += Fhy * bbShare;
       bbFz += Fhz * bbShare;
-      const bbYawShare = bbShare + (this.yawInertiaComp - 1.0);
+      const cleanDriving = S.lastImpact < 2.2 && Yy > 0.78 && groundedCount >= 3;
+      const bbYawShare = cleanDriving ? (bbShare + (this.yawInertiaComp - 1.0)) : bbShare * 0.55;
       bbTauYaw += bbYawShare * (rzArm * fLocX - rxArm * fLocZ);
 
       const midSum = (ww[1] + ww[3]) || 1;
@@ -2486,7 +2489,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
     if (groundedCount > 0) {
       const invBodyMass = 1 / this.bodyMassSum;
-      const alphaYawBB = bbTauYaw / this.bodyYawInertia;
+      const alphaYawBB = Math.max(-14, Math.min(14, bbTauYaw / this.bodyYawInertia));
       const list = this.bodyNodeList;
       for (let k = 0; k < list.length; k++) {
         const i = list[k];
@@ -2642,7 +2645,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           }
         }
       }
-      if ((S.lastImpact > 4.5 || this.engineBroken || vHoriz < 4.5) && Math.abs(inp.steer) < 0.12 && !hbActiveGlobal && absBeta < 0.18) {
+      const heavyImpactNow = S.lastImpact > 4.5;
+      const calmStabilize = (this.engineBroken || vHoriz < 4.5) && Math.abs(inp.steer) < 0.12 && !hbActiveGlobal && absBeta < 0.18;
+      if (heavyImpactNow || calmStabilize) {
         const rFL = this.refNodes[0], rFR = this.refNodes[1], rRL = this.refNodes[2], rRR = this.refNodes[3];
         const fvx = (vx[rFL] + vx[rFR]) * 0.5, fvz = (vz[rFL] + vz[rFR]) * 0.5;
         const rvx = (vx[rRL] + vx[rRR]) * 0.5, rvz = (vz[rRL] + vz[rRR]) * 0.5;
@@ -2650,7 +2655,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const vLatRear = rvx * Xx + rvz * Xz;
         const wb = Math.max(1.8, this.profile.frontAxleZ - this.profile.rearAxleZ);
         const yawRate = (vLatFront - vLatRear) / wb;
-        if (Math.abs(yawRate) > 0.25) {
+        if ((heavyImpactNow && Math.abs(yawRate) > 1.6) || (calmStabilize && Math.abs(yawRate) > 0.25)) {
           const dampK = Math.min(6.5, 2.8 + Math.abs(yawRate) * 1.4);
           for (let k = 0; k < list.length; k++) {
             const i = list[k];
@@ -3737,7 +3742,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       for (let k = 0; k < sb.length; k++) {
         if (flags[sb[k]] & BEAM_BROKEN) brokenSusp++;
       }
-      if (brokenSusp >= 2 || (S.cObstacle[W.hubNode] && S.lastImpact > 21.0)) {
+      if (brokenSusp >= 4 || (S.cObstacle[W.hubNode] && S.lastImpact > 34.0 && brokenSusp >= 2)) {
         for (let k = 0; k < sb.length; k++) flags[sb[k]] |= BEAM_BROKEN;
         W.detached = true;
         const hn = W.hubNode;
@@ -3780,7 +3785,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const p = this.parts[pIdx];
       if (p.state === 'detached') continue;
 
-      // Hood: V-folds, pops front latches -> lifts in wind ('unlatched'), or tears off if cowl hinges shear ('detached')
+      // Hood: V-folds, pops front latches -> lifts in wind ('unlatched'), tears off only on extreme catastrophic cowl hinge shear
       if (p.group === DeformGroup.Hood) {
         if (!this.frontImpacted) {
           p.state = 'attached';
@@ -3789,9 +3794,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         let hingeBroken = 0;
         for (let k = 0; k < p.hingeBeams.length; k++) if (flags[p.hingeBeams[k]] & BEAM_BROKEN) hingeBroken++;
         const hoodSevereDetach =
-          (p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.5)) ||
-          (this.frontContactNow && S.lastImpact > 22.0) ||
-          (p.state === 'unlatched' && S.lastImpact > 17.5 && S.zoneDamageRatio(Zone.Crumple) > 0.18);
+          (p.hingeBeams.length > 0 && hingeBroken >= p.hingeBeams.length) ||
+          (this.frontContactNow && S.lastImpact > 46.0 && S.zoneDamageRatio(Zone.Crumple) > 0.65);
         if (hoodSevereDetach) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
@@ -3800,9 +3804,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
         let latchBroken = 0;
         for (let k = 0; k < p.latchBeams.length; k++) if (flags[p.latchBeams[k]] & BEAM_BROKEN) latchBroken++;
-        // Crisp latch release: below the threshold the hood stays locked flat (no partial / floating latch state)
         const latchImpulseHit = p.state === 'attached' && this.frontContactNow && S.lastImpact > HOOD_LATCH_BREAK_IMPULSE;
-        if (latchBroken > 0 || latchImpulseHit) {
+        if (latchBroken >= 2 || latchImpulseHit) {
           const wasAttached = p.state === 'attached';
           for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
           p.state = 'unlatched';
@@ -3823,28 +3826,39 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         continue;
       }
 
-      // Doors: Two-stage realistic failure (Stage 1 = latch pops -> A-pillar hinge swing; Stage 2 = hinges shear -> full rigid-body detach)
+      // Doors: Stage 1 = latch pops on frontal/side crash -> A-pillar hinge swing ('unlatched'); Stage 2 = hinges shear ONLY on severe direct door T-bone
       if (p.group === DeformGroup.DoorL || p.group === DeformGroup.DoorR) {
         const isLeft = p.group === DeformGroup.DoorL;
         const sideHit = isLeft ? this.leftImpacted : this.rightImpacted;
-        if (!sideHit) {
+        if (!sideHit && !this.frontImpacted && p.state === 'attached') {
           p.state = 'attached';
           continue;
+        }
+        let directDoorHit = false;
+        for (let i = 0; i < S.nodeCount; i++) {
+          if (S.group[i] === p.group && S.cObstacle[i] !== 0) {
+            directDoorHit = true;
+            break;
+          }
         }
         let hingeBroken = 0;
         for (let k = 0; k < p.hingeBeams.length; k++) {
           const b = p.hingeBeams[k];
           if (flags[b] & BEAM_BROKEN) {
             hingeBroken++;
-          } else {
+          } else if (directDoorHit && sideHit) {
             const r0 = rest0[b] || 1;
-            if (Math.abs(rest[b] - r0) / r0 > 0.055) {
+            if (Math.abs(rest[b] - r0) / r0 > 0.12) {
               flags[b] |= BEAM_BROKEN;
               hingeBroken++;
             }
           }
         }
-        if ((p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.5)) || S.lastImpact > 18.5) {
+        if (
+          sideHit &&
+          directDoorHit &&
+          ((p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.5)) || S.lastImpact > 29.0)
+        ) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
           this.detachPartToPool(pIdx);
@@ -3857,19 +3871,22 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             latchBroken++;
           } else {
             const r0 = rest0[b] || 1;
-            if (Math.abs(rest[b] - r0) / r0 > 0.028) {
+            if (Math.abs(rest[b] - r0) / r0 > 0.08) {
               flags[b] |= BEAM_BROKEN;
               latchBroken++;
             }
           }
         }
-        if (latchBroken > 0 || (p.state === 'attached' && S.lastImpact > 9.5)) {
+        const doorPopOpen =
+          latchBroken >= 2 ||
+          (p.state === 'attached' && ((directDoorHit && S.lastImpact > 12.0) || (this.frontImpacted && S.lastImpact > 14.5)));
+        if (doorPopOpen) {
           const wasAttached = p.state === 'attached';
           for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
           p.state = 'unlatched';
           if (wasAttached) {
             const dSide = isLeft ? 0 : 1;
-            this.doorAngVel[dSide] = Math.max(this.doorAngVel[dSide], 2.4);
+            this.doorAngVel[dSide] = Math.max(this.doorAngVel[dSide], this.frontImpacted && !directDoorHit ? 1.8 : 2.2);
           }
         }
         continue;
@@ -3881,6 +3898,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           p.state = 'attached';
           continue;
         }
+        let directTrunkHit = false;
+        for (let i = 0; i < S.nodeCount; i++) {
+          if (S.group[i] === DeformGroup.Trunk && S.cObstacle[i] !== 0) {
+            directTrunkHit = true;
+            break;
+          }
+        }
         let hingeBroken = 0;
         for (let k = 0; k < p.hingeBeams.length; k++) {
           const b = p.hingeBeams[k];
@@ -3888,7 +3912,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             hingeBroken++;
           } else {
             const r0 = rest0[b] || 1;
-            if (Math.abs(rest[b] - r0) / r0 > 0.055) {
+            if (Math.abs(rest[b] - r0) / r0 > 0.22) {
               flags[b] |= BEAM_BROKEN;
               hingeBroken++;
             }
@@ -3901,17 +3925,17 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             latchBroken++;
           } else {
             const r0 = rest0[b] || 1;
-            if (Math.abs(rest[b] - r0) / r0 > 0.028) {
+            if (Math.abs(rest[b] - r0) / r0 > 0.08) {
               flags[b] |= BEAM_BROKEN;
               latchBroken++;
             }
           }
         }
-        if ((p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.5)) || S.lastImpact > 19.5) {
+        if ((p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.75)) || (directTrunkHit && S.lastImpact > 36.0)) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
           this.detachPartToPool(pIdx);
-        } else if (latchBroken > 0 || (p.state === 'attached' && S.lastImpact > 10.5)) {
+        } else if (latchBroken >= 2 || (p.state === 'attached' && this.rearImpacted && S.lastImpact > 13.5)) {
           for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
           p.state = 'unlatched';
         }
@@ -3937,7 +3961,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           if (flags[b] & BEAM_BROKEN) continue;
           const r0 = rest0[b] || 1;
           const pDef = Math.abs(rest[b] - r0) / r0;
-          const shearLimit = this.isLatchBeam[b] ? 0.024 : 0.048;
+          const shearLimit = this.isLatchBeam[b] ? 0.085 : 0.16;
           if (pDef > shearLimit) flags[b] |= BEAM_BROKEN;
         }
         let intact = 0, leftIntact = 0, rightIntact = 0;
@@ -3948,11 +3972,18 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         if (p.rightBeams) {
           for (let k = 0; k < p.rightBeams.length; k++) if (!(flags[p.rightBeams[k]] & BEAM_BROKEN)) rightIntact++;
         }
-        if (intact === 0 || (leftIntact === 0 && rightIntact === 0) || intact <= Math.max(1, Math.floor(p.beams.length * 0.28)) || (directHit && S.lastImpact > 17.5)) {
+        const anyCornerBroken = leftIntact === 0 || rightIntact === 0;
+        const activeFrontHeavy = p.group === DeformGroup.BumperF && this.frontContactNow && S.peakImpact > 22.5;
+        const heavyBumperImpact = S.lastImpact > 21.5 || activeFrontHeavy;
+        if (
+          intact <= 1 ||
+          (leftIntact === 0 && rightIntact === 0) ||
+          (heavyBumperImpact && (directHit || anyCornerBroken) && (anyCornerBroken || intact <= Math.floor(p.beams.length * 0.80)))
+        ) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
           this.detachPartToPool(pIdx);
-        } else if (leftIntact === 0 || rightIntact === 0 || intact < p.beams.length) {
+        } else if (anyCornerBroken || intact <= Math.floor(p.beams.length * 0.80)) {
           p.state = 'unlatched';
         }
       }
@@ -5957,16 +5988,21 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     const e = bodyEntries[idx];
     const b = e.box;
     const xSpan = b.max.x - b.min.x;
+    const ySpan = b.max.y - b.min.y;
     const zSpan = b.max.z - b.min.z;
     const maxAbsX = Math.max(Math.abs(b.min.x), Math.abs(b.max.x));
     const isOneSideDoor = (b.min.x > halfW * 0.35 || b.max.x < -halfW * 0.35);
     const isMirroredLR = b.min.x < -halfW * 0.72 && b.max.x > halfW * 0.72 && hasHollowCenter(e.geo, halfW * 0.42);
+    const isSkirtOrTrim = /skirt|sill|rocker|trim|molding|strip|badge|decal|fender|mudflap/i.test(e.path);
 
-    // 1. Dedicated factory door panel mesh (single side or mirrored L+R with hollow center)
+    // 1. Dedicated factory door panel mesh (tall side door only; excludes flat lower skirts/rockers)
     if (
+      !isSkirtOrTrim &&
       b.min.z > -profile.halfL * 0.42 &&
       b.max.z < profile.halfL * 0.48 &&
       zSpan > profile.halfL * 0.28 &&
+      ySpan > 0.34 * yS &&
+      b.max.y > 0.54 * yS &&
       b.min.y > 0.12 * yS &&
       b.max.y < 0.80 * yS &&
       maxAbsX > halfW * 0.72 &&
@@ -6037,6 +6073,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     for (let idx = 0; idx < bodyEntries.length; idx++) {
       if (factoryGroupByIdx.has(idx)) continue;
       const e = bodyEntries[idx];
+      if (/skirt|sill|rocker|fender|mudflap|trim/i.test(e.path)) continue;
       const b = e.box;
       const zSpan = b.max.z - b.min.z;
       const maxAbsX = Math.max(Math.abs(b.min.x), Math.abs(b.max.x));
@@ -6044,6 +6081,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
         zSpan < profile.halfL * 0.38 &&
         b.min.z >= factoryDoorMinZ - 0.10 &&
         b.max.z <= factoryDoorMaxZ + 0.10 &&
+        b.min.y > 0.35 * yS &&
         b.min.y >= factoryDoorMinY - 0.04 &&
         b.max.y <= factoryDoorMaxY + 0.22 &&
         maxAbsX > halfW * 0.78 &&
@@ -6429,7 +6467,10 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     const byFactory = factoryGroupByIdx.get(idx);
     const s = new Vector3(); e.box.getSize(s);
     const c = new Vector3(); e.box.getCenter(c);
-    if (isFrontHeadlightEntry(e, c)) {
+    if (/(?:^|\/)(ARm4_skirt|side_?skirt|rocker)(?:[/_.]|$)/i.test(e.path)) {
+      const split = splitGeometryByRegion(e.geo, (x) => (x >= 0 ? DeformGroup.SideL : DeformGroup.SideR));
+      for (const [grp, geo] of split) rawParts.push(makePart(geo, e.mat, `${e.path || 'skirt'}_${grp}`, grp));
+    } else if (isFrontHeadlightEntry(e, c)) {
       rawParts.push(makePart(e.geo, e.mat, e.path || `headlight_${idx}`, DeformGroup.Body));
     } else if (byName !== null) {
       rawParts.push(makePart(e.geo, e.mat, e.path || `part_${idx}`, byName));
