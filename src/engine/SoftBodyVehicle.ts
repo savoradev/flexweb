@@ -15,6 +15,7 @@ import {
 } from './SoftBodySolver';
 import { GlassShatterSystem } from './GlassShatterSystem';
 import { FluidEmitFrame, FluidLeakSystem } from './FluidLeakSystem';
+import { REPLAY_WHEEL_STRIDE } from './ReplayRecorder';
 
 const GEAR_RATIOS = [3.55, 2.42, 1.78, 1.36, 1.08, 0.88, 0.72] as const;
 /** Front-latch release threshold (normal impact speed in m/s on a front node, ~38 km/h). Below this the hood stays locked flat. */
@@ -4586,11 +4587,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
   }
 
-  /** Zero-GC replay wheel state capture (stride 8 per wheel). */
+  /** Zero-GC replay wheel state capture (stride 11 per wheel). */
   writeReplayWheels(out: Float32Array, offset: number): void {
     for (let w = 0; w < 4; w++) {
       const W = this.wheels[w];
-      const o = offset + w * 8;
+      const o = offset + w * REPLAY_WHEEL_STRIDE;
       out[o] = W.s;
       out[o + 1] = W.spin;
       out[o + 2] = W.steer;
@@ -4599,6 +4600,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       out[o + 5] = W.detY;
       out[o + 6] = W.detZ;
       out[o + 7] = W.detYaw;
+      out[o + 8] = W.tyreFlat;
+      out[o + 9] = W.bentCamber;
+      out[o + 10] = this.axleDmg[w];
     }
   }
 
@@ -4606,12 +4610,15 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   applyReplayWheels(buf: Float32Array, offset: number): void {
     for (let w = 0; w < 4; w++) {
       const W = this.wheels[w];
-      const o = offset + w * 8;
+      const o = offset + w * REPLAY_WHEEL_STRIDE;
       W.s = buf[o]; W.sPrev = buf[o];
       W.spin = buf[o + 1];
       W.steer = buf[o + 2];
       W.detached = buf[o + 3] > 0.5;
       W.detX = buf[o + 4]; W.detY = buf[o + 5]; W.detZ = buf[o + 6]; W.detYaw = buf[o + 7];
+      W.tyreFlat = Number.isFinite(buf[o + 8]) ? buf[o + 8] : 0;
+      W.bentCamber = Number.isFinite(buf[o + 9]) ? buf[o + 9] : 0;
+      this.axleDmg[w] = Number.isFinite(buf[o + 10]) ? buf[o + 10] : 0;
     }
   }
 
@@ -4620,18 +4627,27 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const omt = 1 - t;
     for (let w = 0; w < 4; w++) {
       const W = this.wheels[w];
-      const o0 = off0 + w * 8;
-      const o1 = off1 + w * 8;
+      const o0 = off0 + w * REPLAY_WHEEL_STRIDE;
+      const o1 = off1 + w * REPLAY_WHEEL_STRIDE;
       const s = buf[o0] * omt + buf[o1] * t;
       W.s = s; W.sPrev = s;
       const sp0 = buf[o0 + 1], sp1 = buf[o1 + 1];
       W.spin = Math.abs(sp1 - sp0) > 500 ? (t < 0.5 ? sp0 : sp1) : (sp0 * omt + sp1 * t);
       W.steer = buf[o0 + 2] * omt + buf[o1 + 2] * t;
-      W.detached = buf[o0 + 3] > 0.5 || buf[o1 + 3] > 0.5;
+      W.detached = (t < 0.5 ? buf[o0 + 3] : buf[o1 + 3]) > 0.5;
       W.detX = buf[o0 + 4] * omt + buf[o1 + 4] * t;
       W.detY = buf[o0 + 5] * omt + buf[o1 + 5] * t;
       W.detZ = buf[o0 + 6] * omt + buf[o1 + 6] * t;
       W.detYaw = buf[o0 + 7] * omt + buf[o1 + 7] * t;
+      const tf0 = Number.isFinite(buf[o0 + 8]) ? buf[o0 + 8] : 0;
+      const tf1 = Number.isFinite(buf[o1 + 8]) ? buf[o1 + 8] : 0;
+      W.tyreFlat = tf0 * omt + tf1 * t;
+      const bc0 = Number.isFinite(buf[o0 + 9]) ? buf[o0 + 9] : 0;
+      const bc1 = Number.isFinite(buf[o1 + 9]) ? buf[o1 + 9] : 0;
+      W.bentCamber = bc0 * omt + bc1 * t;
+      const ad0 = Number.isFinite(buf[o0 + 10]) ? buf[o0 + 10] : 0;
+      const ad1 = Number.isFinite(buf[o1 + 10]) ? buf[o1 + 10] : 0;
+      this.axleDmg[w] = ad0 * omt + ad1 * t;
     }
   }
 

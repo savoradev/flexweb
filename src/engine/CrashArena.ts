@@ -42,6 +42,7 @@ export const STUDIO_SHOWROOM_Y = -90;
  */
 
 interface Ramp { x: number; z: number; yaw: number; len: number; w: number; h: number; baseY?: number; }
+interface ElevatedDeck { x: number; z: number; yaw: number; len: number; w: number; y: number; thick: number; }
 interface Bump { x0: number; x1: number; z0: number; z1: number; h: number; kind: 'sine' | 'step' | 'plate'; rampLen?: number; color: number; metal?: boolean; }
 interface Patch { x0: number; x1: number; z0: number; z1: number; mu: number; color: number; rough: number; name: string; }
 
@@ -122,7 +123,21 @@ const SPIRAL_R_OUT = 46;
 const SPIRAL_MAX_H = 13.5;
 const SPIRAL_SPAN = 1.5 * Math.PI;
 
+// Perimeter Banked Speedway 4 corners (C1-tangent with straightaways along ±866 m)
+const SPEEDWAY_OFF = 752;
+const SPEEDWAY_R_IN = 100;
+const SPEEDWAY_R_OUT = 128;
+const SPEEDWAY_BANK_H = 4.8;
+
+// Northeast 360° Banked Drift Bowl (flush West gate at theta = PI opening to East Spine Ave)
+const BOWL_CX = 660;
+const BOWL_CZ = 560;
+const BOWL_R_IN = 52;
+const BOWL_R_OUT = 102;
+const BOWL_MAX_H = 6.2;
+
 const SPIRAL_TMP = new Float64Array(3);
+const ANALYTIC_TMP = new Float64Array(3);
 
 /**
  * Shared zero-allocation analytical height & partial derivatives (dh/dTheta, dh/dr) for the 270° spiral stunt ramp.
@@ -170,6 +185,83 @@ function evalSpiralDeckInto(theta: number, r: number, out: Float64Array): void {
   out[2] = 2 * (bankAmp + kickerAmp) * u * invW;
 }
 
+/** Zero-allocation analytical height & world gradient [h, dhdx, dhdz] for all 4 banked perimeter speedway corners. */
+function evalSpeedwayBankAt(x: number, z: number, out: Float64Array): boolean {
+  const ax = x >= 0 ? x : -x;
+  const az = z >= 0 ? z : -z;
+  if (ax < SPEEDWAY_OFF || az < SPEEDWAY_OFF) return false;
+  const sx = x >= 0 ? 1 : -1;
+  const sz = z >= 0 ? 1 : -1;
+  const rx = ax - SPEEDWAY_OFF;
+  const rz = az - SPEEDWAY_OFF;
+  const r2 = rx * rx + rz * rz;
+  if (r2 < (SPEEDWAY_R_IN - 0.5) * (SPEEDWAY_R_IN - 0.5) || r2 > (SPEEDWAY_R_OUT + 1.0) * (SPEEDWAY_R_OUT + 1.0)) {
+    return false;
+  }
+  const r = Math.sqrt(r2) || 1;
+  const invW = 1 / (SPEEDWAY_R_OUT - SPEEDWAY_R_IN);
+  const uRaw = (r - SPEEDWAY_R_IN) * invW;
+  const u = uRaw <= 0 ? 0 : uRaw >= 1 ? 1 : uRaw;
+  const cosP = rx / r;
+  const sinP = rz / r;
+  const s2 = 2 * sinP * cosP;
+  const c2 = cosP * cosP - sinP * sinP;
+  const env = s2 * s2;
+  const dEnvDPhi = 4 * s2 * c2;
+
+  const h = SPEEDWAY_BANK_H * env * u * u;
+  const dhDr = uRaw > 0 && uRaw < 1 ? SPEEDWAY_BANK_H * env * 2 * u * invW : 0;
+  const dhDPhi = SPEEDWAY_BANK_H * dEnvDPhi * u * u;
+  const dhDrx = dhDr * cosP - (dhDPhi / r) * sinP;
+  const dhDrz = dhDr * sinP + (dhDPhi / r) * cosP;
+  out[0] = h;
+  out[1] = sx * dhDrx;
+  out[2] = sz * dhDrz;
+  return true;
+}
+
+/** Zero-allocation analytical height & world gradient [h, dhdx, dhdz] for the 360° NE Banked Drift Bowl. */
+function evalBowlDeckAt(x: number, z: number, out: Float64Array): boolean {
+  if (
+    x < BOWL_CX - BOWL_R_OUT - 1 || x > BOWL_CX + BOWL_R_OUT + 1 ||
+    z < BOWL_CZ - BOWL_R_OUT - 1 || z > BOWL_CZ + BOWL_R_OUT + 1
+  ) return false;
+  const rx = x - BOWL_CX;
+  const rz = z - BOWL_CZ;
+  const r2 = rx * rx + rz * rz;
+  if (r2 <= BOWL_R_IN * BOWL_R_IN) {
+    out[0] = 0; out[1] = 0; out[2] = 0;
+    return true;
+  }
+  if (r2 > (BOWL_R_OUT + 1.0) * (BOWL_R_OUT + 1.0)) return false;
+  const r = Math.sqrt(r2) || 1;
+  const invW = 1 / (BOWL_R_OUT - BOWL_R_IN);
+  const uRaw = (r - BOWL_R_IN) * invW;
+  const u = uRaw >= 1 ? 1 : uRaw;
+
+  const dTheta = Math.atan2(-rz / r, -rx / r);
+  const absD = dTheta < 0 ? -dTheta : dTheta;
+  let gateEnv = 1;
+  let dGateDTheta = 0;
+  if (absD <= 0.16) {
+    gateEnv = 0;
+  } else if (absD < 0.44) {
+    const t = (absD - 0.16) / 0.28;
+    gateEnv = t * t * (3 - 2 * t);
+    dGateDTheta = ((dTheta >= 0 ? 1 : -1) * (6 * t * (1 - t))) / 0.28;
+  }
+
+  const h = BOWL_MAX_H * u * u * gateEnv;
+  const dhDr = uRaw < 1 ? BOWL_MAX_H * 2 * u * invW * gateEnv : 0;
+  const dhDTheta = BOWL_MAX_H * u * u * dGateDTheta;
+  const cosT = rx / r;
+  const sinT = rz / r;
+  out[0] = h;
+  out[1] = dhDr * cosT - (dhDTheta / r) * sinT;
+  out[2] = dhDr * sinT + (dhDTheta / r) * cosT;
+  return true;
+}
+
 // Sunken Jump Canyon bounds (South Mega-Ramp zone)
 const CANYON_X0 = -45;
 const CANYON_X1 = 45;
@@ -190,6 +282,7 @@ export class CrashArena implements CollisionWorld {
   private stockMapZones: ArenaMapZone[] = [];
   private customMap: LoadedModMap | null = null;
   readonly ramps: Ramp[] = [];
+  readonly decks: ElevatedDeck[] = [];
   readonly bumps: Bump[] = [];
   readonly patches: Patch[] = [];
   /** 2,000 m × 2,000 m (2 km × 2 km) proving ground half-extent. */
@@ -252,6 +345,28 @@ export class CrashArena implements CollisionWorld {
     { num: 26, id: 'drift-gymkhana', label: '26. Open-Tarmac Drift & Gymkhana Pad', markerX: 255, markerZ: 0, spawnX: 255, spawnZ: -52, teleportX: 255, teleportZ: -45, yaw: 0, defaultSpeedKmh: 90, category: 'suspension' },
     { num: 27, id: 'north-crash-yard', label: '27. North Container & Pillar Crash Yard', markerX: 0, markerZ: 380, spawnX: 0, spawnZ: 295, teleportX: 0, teleportZ: 305, yaw: 0, defaultSpeedKmh: 120, category: 'crash' },
     { num: 28, id: 'sw-stunt-corridor', label: '28. Southwest Speed-Run & Twin Stunt Jumps', markerX: -276, markerZ: -385, spawnX: -276, spawnZ: -285, teleportX: -276, teleportZ: -295, yaw: Math.PI, defaultSpeedKmh: 135, category: 'suspension' },
+
+    // Zone 8: Full-Map Speedway, Touge & Extreme North Complex (#29 – #35)
+    { num: 29, id: 'banked-speedway', label: '29. Banked Perimeter Speedway (NE Corner)', markerX: 830, markerZ: 830, spawnX: 866, spawnZ: 480, teleportX: 866, teleportZ: 540, yaw: 0, defaultSpeedKmh: 210, category: 'suspension' },
+    { num: 30, id: 'nw-touge', label: '30. Northwest Touge Drift Circuit', markerX: -665, markerZ: 635, spawnX: -665, spawnZ: 495, teleportX: -665, teleportZ: 515, yaw: 0, defaultSpeedKmh: 110, category: 'suspension' },
+    { num: 31, id: 'north-skyway', label: '31. North Skyway Viaduct & Underpass', markerX: -230, markerZ: 595, spawnX: -230, spawnZ: 465, teleportX: -230, teleportZ: 470, yaw: 0, defaultSpeedKmh: 135, category: 'suspension' },
+    { num: 32, id: 'north-funnel', label: '32. North Extreme Funnel & Sawtooth Lab', markerX: 0, markerZ: 675, spawnX: 0, spawnZ: 520, teleportX: 0, teleportZ: 550, yaw: 0, defaultSpeedKmh: 150, category: 'crash' },
+    { num: 33, id: 'north-tabletops', label: '33. North Table-Top Triple Jump Line', markerX: 245, markerZ: 635, spawnX: 195, spawnZ: 470, teleportX: 195, teleportZ: 485, yaw: 0, defaultSpeedKmh: 145, category: 'suspension' },
+    { num: 34, id: 'ne-drift-bowl', label: '34. Northeast 360° Banked Drift Bowl', markerX: 660, markerZ: 560, spawnX: 525, spawnZ: 560, teleportX: 545, teleportZ: 560, yaw: Math.PI * 0.5, defaultSpeedKmh: 115, category: 'suspension' },
+    { num: 35, id: 'ne-stunt-deck', label: '35. Northeast Multi-Level Stunt Deck', markerX: 445, markerZ: 300, spawnX: 445, spawnZ: 185, teleportX: 445, teleportZ: 205, yaw: 0, defaultSpeedKmh: 100, category: 'suspension' },
+
+    // Zone 9: East Drift Skidpad, Twin Tunnels & SE Circuits (#36 – #39)
+    { num: 36, id: 'east-skidpad', label: '36. East Triple-Surface Drift Skidpad', markerX: 695, markerZ: 0, spawnX: 545, spawnZ: 0, teleportX: 565, teleportZ: 0, yaw: Math.PI * 0.5, defaultSpeedKmh: 95, category: 'suspension' },
+    { num: 37, id: 'east-tunnels', label: '37. East Twin Highway Tunnels & Overpass', markerX: 690, markerZ: -320, spawnX: 640, spawnZ: -450, teleportX: 640, teleportZ: -435, yaw: 0, defaultSpeedKmh: 145, category: 'crash' },
+    { num: 38, id: 'se-drift-circuit', label: '38. Southeast Technical Drift Circuit', markerX: 665, markerZ: -660, spawnX: 555, spawnZ: -515, teleportX: 555, teleportZ: -545, yaw: Math.PI, defaultSpeedKmh: 115, category: 'suspension' },
+    { num: 39, id: 'se-sky-bridge', label: '39. Southeast Sky-Bridge Jump Arena', markerX: 300, markerZ: -665, spawnX: 240, spawnZ: -495, teleportX: 240, teleportZ: -515, yaw: Math.PI, defaultSpeedKmh: 155, category: 'suspension' },
+
+    // Zone 10: Far West Hills, SW Rallycross, South Overpass & Central Split-Mu (#40 – #44)
+    { num: 40, id: 'west-mega-hills', label: '40. Far West Mega-Hills & Roller Valley', markerX: -530, markerZ: -40, spawnX: -530, spawnZ: -455, teleportX: -530, teleportZ: -435, yaw: 0, defaultSpeedKmh: 115, category: 'suspension' },
+    { num: 41, id: 'west-pyramids', label: '41. West Cross-Axle Twister & Pyramid Stairs', markerX: -690, markerZ: -60, spawnX: -690, spawnZ: -455, teleportX: -690, teleportZ: -435, yaw: 0, defaultSpeedKmh: 90, category: 'suspension' },
+    { num: 42, id: 'sw-rallycross', label: '42. Southwest Mixed-Surface Rallycross', markerX: -660, markerZ: -660, spawnX: -540, spawnZ: -520, teleportX: -540, teleportZ: -555, yaw: Math.PI, defaultSpeedKmh: 120, category: 'suspension' },
+    { num: 43, id: 'south-overpass', label: '43. South Overpass Jump & Steel Splitter', markerX: -295, markerZ: -655, spawnX: -255, spawnZ: -500, teleportX: -255, teleportZ: -525, yaw: Math.PI, defaultSpeedKmh: 155, category: 'crash' },
+    { num: 44, id: 'central-split-mu', label: '44. Central Split-Mu ABS/ESC & Wall-Tap Pad', markerX: 150, markerZ: -55, spawnX: 150, spawnZ: -200, teleportX: 150, teleportZ: -185, yaw: 0, defaultSpeedKmh: 110, category: 'suspension' },
   ];
 
   private boxList: number[][] = [];
@@ -271,6 +386,9 @@ export class CrashArena implements CollisionWorld {
   private readonly dynamicBoxIds: Int32Array;
   private readonly cylGrid: SpatialHashGrid;
   private readonly bumpGrid: SpatialHashGrid;
+  private readonly rampGrid: SpatialHashGrid;
+  private readonly deckGrid: SpatialHashGrid;
+  private readonly patchGrid: SpatialHashGrid;
 
   // Dynamic machinery & prop state
   private simTime = 0;
@@ -324,8 +442,12 @@ export class CrashArena implements CollisionWorld {
 
   /** Fast O(1) check whether (x, z) lies on a wet asphalt / puddle patch. */
   isWetPatchAt(x: number, z: number): boolean {
-    for (let i = 0; i < this.patches.length; i++) {
-      const p = this.patches[i];
+    const cell = this.patchGrid.cellAt(x, z);
+    if (cell < 0) return false;
+    const start = this.patchGrid.cellStart[cell];
+    const end = start + this.patchGrid.cellCount[cell];
+    for (let k = start; k < end; k++) {
+      const p = this.patches[this.patchGrid.cellItems[k]];
       if (p.mu <= 0.56 && x >= p.x0 && x <= p.x1 && z >= p.z0 && z <= p.z1) return true;
     }
     return false;
@@ -772,6 +894,274 @@ export class CrashArena implements CollisionWorld {
     this.addBox(-125, 1.3, -395, 6.0, 1.3, 1.0, 0, 0.72); // catch wall after hard drop
 
     // ================================================================
+    // ZONE 8: FULL-MAP PERIMETER BANKED SPEEDWAY & NORTH COMPLEX (#29 – #35)
+    // ================================================================
+    // #29 Banked Perimeter Speedway Outer Retaining Walls (corners at (±752, ±752) + straightaway walls)
+    const speedwayWallSegs = 12;
+    for (const sx of [-1, 1] as const) {
+      for (const sz of [-1, 1] as const) {
+        for (let s = 0; s < speedwayWallSegs; s++) {
+          const a0 = (Math.PI * 0.5 * s) / speedwayWallSegs;
+          const a1 = (Math.PI * 0.5 * (s + 1)) / speedwayWallSegs;
+          const am = 0.5 * (a0 + a1);
+          const rWall = SPEEDWAY_R_OUT + 0.65;
+          const rx = Math.cos(am) * rWall;
+          const rz = Math.sin(am) * rWall;
+          const wx = sx * (SPEEDWAY_OFF + rx);
+          const wz = sz * (SPEEDWAY_OFF + rz);
+          const s2 = Math.sin(2 * am);
+          const hCorner = SPEEDWAY_BANK_H * s2 * s2;
+          const wallTop = hCorner + 1.4;
+          const segHalfL = rWall * Math.sin((a1 - a0) * 0.54);
+          // Normal points radially outward (sx*cos, sz*sin); tangent determines box yaw
+          const tx = -sx * Math.sin(am);
+          const tz = sz * Math.cos(am);
+          const yaw = Math.atan2(tx, tz);
+          this.addBox(wx, wallTop * 0.5, wz, 0.45, wallTop * 0.5, segHalfL, yaw, 0.55);
+        }
+      }
+    }
+    // Perimeter Speedway straight outer retaining walls (flush outside ±882 m)
+    this.addBox(0, 0.9, 882.5, 750, 0.9, 0.55, 0, 0.55);
+    this.addBox(0, 0.9, -882.5, 750, 0.9, 0.55, 0, 0.55);
+    this.addBox(882.5, 0.9, 0, 0.55, 0.9, 750, 0, 0.55);
+    this.addBox(-882.5, 0.9, 0, 0.55, 0.9, 750, 0, 0.55);
+
+    // #30 Northwest Touge Hairpin & Drift Circuit (x in [-815, -495], z in [470, 800])
+    const tougeWalls: [number, number, number, number][] = [
+      [-790, 520, -0.52, 8.5],
+      [-540, 558, 0.52, 8.5],
+      [-790, 645, -0.52, 8.5],
+      [-540, 695, 0.52, 8.5],
+      [-665, 792, 0.0, 14.0],
+      [-735, 745, -0.78, 7.0],
+      [-595, 745, 0.78, 7.0],
+    ];
+    for (const [wx, wz, wyaw, hx] of tougeWalls) {
+      this.addBox(wx, 1.05, wz, hx, 1.05, 0.65, wyaw, 0.65);
+    }
+    this.patches.push({ x0: -735, x1: -605, z0: 610, z1: 660, mu: 0.50, color: 0x1e293b, rough: 0.14, name: 'Touge Wet Corner' });
+
+    // #31 North Skyway Highway Viaduct & Underpass (x = -230, z = 480..710, plus E-W underpass at z = 595)
+    this.ramps.push({ x: -230, z: 480, yaw: 0, len: 55, w: 16, h: 6.4 });
+    this.decks.push({ x: -230, z: 595, yaw: 0, len: 120, w: 16, y: 6.4, thick: 0.72 });
+    this.ramps.push({ x: -230, z: 710, yaw: Math.PI, len: 55, w: 16, h: 6.4 });
+    // Viaduct concrete support piers outside East-West underpass tunnel (leaves z in [560, 630] wide open!)
+    for (const pz of [538, 556, 634, 652]) {
+      this.addBox(-237.4, 2.85, pz, 0.65, 2.85, 0.85, 0, 0.7);
+      this.addBox(-222.6, 2.85, pz, 0.65, 2.85, 0.85, 0, 0.7);
+    }
+    // Elevated bridge deck steel guardrails (strictly above 6.4 m deck so underpass cars pass underneath unobstructed!)
+    this.steelBoxIndices.add(this.boxList.length);
+    this.addBox(-237.7, 6.88, 595, 0.25, 0.48, 60, 0, 0.45);
+    this.steelBoxIndices.add(this.boxList.length);
+    this.addBox(-222.3, 6.88, 595, 0.25, 0.48, 60, 0, 0.45);
+    // West end crash barrier along the E-W underpass cross-road
+    this.addBox(-350, 1.25, 595, 0.9, 1.25, 6.5, 0, 0.72);
+
+    // #32 Far North Extreme Funnel & Sawtooth Crash Lab (x in [-95, +95], z in [500, 805])
+    // Center (x = 0): Narrowing Concrete Compression Funnel leading into heavy NCAP backstop
+    this.addBox(-6.0, 1.35, 668, 0.85, 1.35, 18.0, 0.24, 0.72);
+    this.addBox(6.0, 1.35, 668, 0.85, 1.35, 18.0, -0.24, 0.72);
+    this.addBox(0, 1.4, 765, 6.8, 1.4, 1.1, 0, 0.72);
+    // West (x = -52): Sawtooth Angled Concrete & Steel Barrier Gauntlet
+    for (let i = 0; i < 4; i++) {
+      const sgn = (i & 1) === 0 ? 1 : -1;
+      this.addBox(-52 + sgn * 3.6, 1.2, 590 + i * 48, 4.2, 1.2, 0.8, sgn * 0.52, 0.65);
+    }
+    this.steelBoxIndices.add(this.boxList.length);
+    this.addBox(-53.0, 1.25, 768, 0.35, 1.25, 2.4, -0.44, 0.45);
+    this.steelBoxIndices.add(this.boxList.length);
+    this.addBox(-51.0, 1.25, 768, 0.35, 1.25, 2.4, 0.44, 0.45);
+    // East (x = +52): Twin Low-Clearance Roof-Shearing Steel Overhang Portals + Backstop
+    for (const pz of [625, 695]) {
+      this.steelBoxIndices.add(this.boxList.length);
+      this.addBox(46.0, 1.35, pz, 0.45, 1.35, 0.45, 0, 0.5);
+      this.steelBoxIndices.add(this.boxList.length);
+      this.addBox(58.0, 1.35, pz, 0.45, 1.35, 0.45, 0, 0.5);
+      this.steelBoxIndices.add(this.boxList.length);
+      this.addBox(52.0, 1.62, pz, 6.4, 0.32, 0.9, 0, 0.45);
+    }
+    this.addBox(52, 1.3, 768, 5.5, 1.3, 1.0, 0, 0.72);
+
+    // #33 North Table-Top Triple Jump Lines (x = 195 and x = 295, z in [510, 775])
+    for (const lx of [195, 295]) {
+      this.ramps.push({ x: lx, z: 510, yaw: 0, len: 22, w: 18, h: 4.6 });
+      this.decks.push({ x: lx, z: 562, yaw: 0, len: 60, w: 18, y: 4.6, thick: 0.65 });
+      this.ramps.push({ x: lx, z: 614, yaw: Math.PI, len: 22, w: 18, h: 4.6 });
+      for (const pz of [536, 562, 588]) {
+        this.addBox(lx - 8.2, 1.98, pz, 0.65, 1.98, 0.65, 0, 0.7);
+        this.addBox(lx + 8.2, 1.98, pz, 0.65, 1.98, 0.65, 0, 0.7);
+      }
+
+      this.ramps.push({ x: lx, z: 642, yaw: 0, len: 24, w: 18, h: 6.4 });
+      this.decks.push({ x: lx, z: 701, yaw: 0, len: 70, w: 18, y: 6.4, thick: 0.65 });
+      this.ramps.push({ x: lx, z: 760, yaw: Math.PI, len: 24, w: 18, h: 6.4 });
+      for (const pz of [670, 701, 732]) {
+        this.addBox(lx - 8.2, 2.88, pz, 0.65, 2.88, 0.65, 0, 0.7);
+        this.addBox(lx + 8.2, 2.88, pz, 0.65, 2.88, 0.65, 0, 0.7);
+      }
+    }
+
+    // #34 Northeast 360° Banked Drift Bowl (center (660, 560), outer retaining wall segments outside West gate)
+    const bowlWallSegs = 24;
+    for (let s = 0; s < bowlWallSegs; s++) {
+      const a0 = (Math.PI * 2 * s) / bowlWallSegs;
+      const a1 = (Math.PI * 2 * (s + 1)) / bowlWallSegs;
+      const am = 0.5 * (a0 + a1);
+      const dTheta = Math.atan2(Math.sin(am - Math.PI), Math.cos(am - Math.PI));
+      if (Math.abs(dTheta) < 0.28) continue; // wide flat West entrance gate facing East Spine Ave
+      const rW = BOWL_R_OUT + 0.65;
+      const wx = BOWL_CX + Math.cos(am) * rW;
+      const wz = BOWL_CZ + Math.sin(am) * rW;
+      const wallTop = BOWL_MAX_H + 1.5;
+      const segHalfL = rW * Math.sin((a1 - a0) * 0.54);
+      const yaw = Math.atan2(-Math.sin(am), Math.cos(am));
+      this.addBox(wx, wallTop * 0.5, wz, 0.45, wallTop * 0.5, segHalfL, yaw, 0.55);
+    }
+
+    // #35 Northeast Multi-Level Stunt Deck (x = 445, z = 226..374)
+    this.ramps.push({ x: 445, z: 226, yaw: 0, len: 36, w: 14, h: 4.6 });
+    this.decks.push({ x: 445, z: 300, yaw: 0, len: 76, w: 46, y: 4.6, thick: 0.65 });
+    this.ramps.push({ x: 445, z: 374, yaw: Math.PI, len: 36, w: 14, h: 4.6 });
+    // Level 2 sky-deck + upper access ramp + off-roof stunt jump lip
+    this.ramps.push({ x: 458, z: 270, yaw: 0, len: 28, w: 10, h: 4.4, baseY: 4.6 });
+    this.decks.push({ x: 458, z: 316, yaw: 0, len: 36, w: 18, y: 9.0, thick: 0.55 });
+    this.ramps.push({ x: 458, z: 324, yaw: 0, len: 10, w: 10, h: 2.2, baseY: 9.0 });
+    // Drive-through support columns under Level 1
+    for (const cx of [424, 466]) {
+      for (const cz of [266, 300, 334]) {
+        this.addBox(cx, 1.98, cz, 0.7, 1.98, 0.7, 0, 0.7);
+      }
+    }
+    // Level 1 perimeter safety curbs (above y = 4.6 m, leaving entry/exit portals open)
+    this.addBox(422.4, 5.05, 300, 0.35, 0.45, 37.5, 0, 0.6);
+    this.addBox(467.6, 5.05, 300, 0.35, 0.45, 37.5, 0, 0.6);
+
+    // ================================================================
+    // ZONE 9: EAST DRIFT SKIDPAD, TWIN TUNNELS & SE CIRCUITS (#36 – #39)
+    // ================================================================
+    // #36 East Triple-Surface Drift Skidpad (x in [580, 825], z in [-145, +145])
+    this.patches.push({ x0: 580, x1: 685, z0: -130, z1: 130, mu: 0.50, color: 0x1e293b, rough: 0.14, name: 'Skidpad Wet' });
+    this.patches.push({ x0: 695, x1: 805, z0: -130, z1: 130, mu: 0.16, color: 0xcbd5e1, rough: 0.08, name: 'Skidpad Ice' });
+    for (const wz of [-90, 0, 90]) {
+      this.addBox(820, 1.05, wz, 0.75, 1.05, 12.0, 0, 0.65);
+    }
+
+    // #37 East Twin Highway Box Tunnels & Cross Overpass (x in [568, 812], z in [-400, -240])
+    for (const tx of [640, 740]) {
+      this.addBox(tx - 10, 3.1, -320, 0.85, 3.1, 75, 0, 0.75);
+      this.addBox(tx + 10, 3.1, -320, 0.85, 3.1, 75, 0, 0.75);
+      this.decks.push({ x: tx, z: -320, yaw: 0, len: 150, w: 21.7, y: 6.2, thick: 0.65 });
+    }
+    // Cross-Overpass bridging above both tunnels (along z = -320, x = 568..812)
+    this.ramps.push({ x: 568, z: -320, yaw: Math.PI * 0.5, len: 60, w: 18, h: 6.5 });
+    this.decks.push({ x: 690, z: -320, yaw: Math.PI * 0.5, len: 124, w: 18, y: 6.5, thick: 0.62 });
+    this.ramps.push({ x: 812, z: -320, yaw: -Math.PI * 0.5, len: 60, w: 18, h: 6.5 });
+    this.steelBoxIndices.add(this.boxList.length);
+    this.addBox(690, 6.95, -328.6, 62, 0.45, 0.28, 0, 0.45);
+    this.steelBoxIndices.add(this.boxList.length);
+    this.addBox(690, 6.95, -311.4, 62, 0.45, 0.28, 0, 0.45);
+
+    // #38 Southeast Technical Drift Circuit & Twin Concrete Industrial Warehouses (x in [510, 815], z in [-800, -515])
+    for (const wx of [555, 775]) {
+      this.addBox(wx - 11.4, 3.8, -660, 0.75, 3.8, 35, 0, 0.75);
+      this.addBox(wx + 11.4, 3.8, -660, 0.75, 3.8, 35, 0, 0.75);
+      this.decks.push({ x: wx, z: -660, yaw: 0, len: 70, w: 24.3, y: 7.6, thick: 0.65 });
+    }
+    this.addBox(665, 1.15, -522, 16, 1.15, 0.7, 0, 0.65);
+    this.addBox(665, 1.15, -792, 16, 1.15, 0.7, 0, 0.65);
+    this.addBox(665, 1.15, -660, 12, 1.15, 1.2, 0.42, 0.68);
+
+    // #39 Southeast Sky-Bridge Mega-Jump Arena (x = 240 and x = 360, z in [-565, -795])
+    for (const jx of [240, 360]) {
+      this.ramps.push({ x: jx, z: -565, yaw: Math.PI, len: 32, w: 14, h: 7.4 });
+      this.decks.push({ x: jx, z: -665, yaw: 0, len: 64, w: 20, y: 5.8, thick: 0.65 });
+      this.ramps.push({ x: jx, z: -742, yaw: 0, len: 45, w: 20, h: 5.8 });
+      for (const pz of [-638, -665, -692]) {
+        this.addBox(jx - 9.1, 2.58, pz, 0.7, 2.58, 0.7, 0, 0.7);
+        this.addBox(jx + 9.1, 2.58, pz, 0.7, 2.58, 0.7, 0, 0.7);
+      }
+      this.addBox(jx, 1.3, -795, 7.5, 1.3, 1.0, 0, 0.72);
+    }
+
+    // ================================================================
+    // ZONE 10: FAR WEST HILLS, SW RALLYCROSS, SOUTH OVERPASS & SPLIT-MU (#40 – #44)
+    // ================================================================
+    // #40 Far West Mega-Hills & Roller Valley (x = -530, z = -390..+280)
+    for (let i = 0; i < 10; i++) {
+      const z0 = -390 + i * 64;
+      this.bumps.push({ x0: -538, x1: -522, z0, z1: z0 + 34, h: 1.65, kind: 'sine', color: 0x475569 });
+    }
+
+    // #41 West Cross-Axle Twister & Giant Pyramid Stairs (x = -610, -690, -770)
+    this.patches.push({ x0: -622, x1: -598, z0: -410, z1: 290, mu: 0.60, color: 0x78716c, rough: 0.96, name: 'Twister Gravel' });
+    for (let i = 0; i < 18; i++) {
+      const z0 = -390 + i * 36;
+      const left = (i & 1) === 0;
+      this.bumps.push({
+        x0: left ? -610.2 : -618.0,
+        x1: left ? -602.0 : -609.8,
+        z0,
+        z1: z0 + 11.0,
+        h: 0.24,
+        kind: 'sine',
+        color: left ? 0xd97706 : 0x64748b,
+      });
+    }
+    // Giant Stepped Pyramid Terraces along x = -690 (3 full pyramids up & down, peaking at y = 2.6 m)
+    for (let p = 0; p < 3; p++) {
+      const pz = -340 + p * 210;
+      this.ramps.push({ x: -690, z: pz, yaw: 0, len: 26, w: 16, h: 2.6 });
+      this.decks.push({ x: -690, z: pz + 52, yaw: 0, len: 52, w: 16, y: 2.6, thick: 2.6 });
+      this.ramps.push({ x: -690, z: pz + 104, yaw: Math.PI, len: 26, w: 16, h: 2.6 });
+    }
+    // Far West S-Curve Concrete Chicane Corridor (x = -770, z = -390..+270)
+    for (let i = 0; i < 10; i++) {
+      const side = (i & 1) === 0 ? -1 : 1;
+      this.addBox(-770 + side * 6.2, 1.05, -360 + i * 64, 4.2, 1.05, 0.75, side * 0.36, 0.68);
+    }
+
+    // #42 Southwest Mixed-Surface Rallycross Circuit (x in [-815, -505], z in [-805, -515])
+    this.patches.push({ x0: -805, x1: -755, z0: -780, z1: -535, mu: 0.58, color: 0x78716c, rough: 0.96, name: 'Rally Gravel' });
+    this.patches.push({ x0: -750, x1: -545, z0: -805, z1: -755, mu: 0.50, color: 0x1e293b, rough: 0.14, name: 'Rally Wet Hairpin' });
+    this.ramps.push({ x: -780, z: -618, yaw: Math.PI, len: 18, w: 16, h: 2.8 });
+    this.decks.push({ x: -780, z: -656, yaw: 0, len: 40, w: 16, y: 2.8, thick: 2.8 });
+    this.ramps.push({ x: -780, z: -694, yaw: 0, len: 18, w: 16, h: 2.8 });
+    this.addBox(-785, 1.05, -785, 8.0, 1.05, 0.7, -0.58, 0.68);
+    this.addBox(-545, 1.05, -785, 8.0, 1.05, 0.7, 0.58, 0.68);
+
+    // #43 South Overpass Bridge Jump & Steel Splitter Gauntlet (x in [-435, -155], z in [-805, -520])
+    this.ramps.push({ x: -425, z: -655, yaw: Math.PI * 0.5, len: 50, w: 16, h: 5.6 });
+    this.decks.push({ x: -295, z: -655, yaw: Math.PI * 0.5, len: 160, w: 16, y: 5.6, thick: 0.62 });
+    this.ramps.push({ x: -165, z: -655, yaw: -Math.PI * 0.5, len: 50, w: 16, h: 5.6 });
+    for (const px of [-370, -295, -220]) {
+      this.addBox(px, 2.48, -662.2, 0.7, 2.48, 0.7, 0, 0.7);
+      this.addBox(px, 2.48, -647.8, 0.7, 2.48, 0.7, 0, 0.7);
+    }
+    this.steelBoxIndices.add(this.boxList.length);
+    this.addBox(-295, 6.05, -662.7, 80, 0.45, 0.25, 0, 0.45);
+    this.steelBoxIndices.add(this.boxList.length);
+    this.addBox(-295, 6.05, -647.3, 80, 0.45, 0.25, 0, 0.45);
+    // Twin jump ramps launching South OVER the overpass bridge!
+    this.ramps.push({ x: -335, z: -590, yaw: Math.PI, len: 22, w: 12, h: 7.2 });
+    this.ramps.push({ x: -255, z: -590, yaw: Math.PI, len: 22, w: 12, h: 7.2 });
+    // South Steel V-Splitter & catch wall beyond bridge
+    this.steelBoxIndices.add(this.boxList.length);
+    this.addBox(-256.0, 1.25, -756, 0.35, 1.25, 2.5, -0.44, 0.45);
+    this.steelBoxIndices.add(this.boxList.length);
+    this.addBox(-254.0, 1.25, -756, 0.35, 1.25, 2.5, 0.44, 0.45);
+    this.addBox(-335, 1.35, -768, 6.5, 1.35, 1.0, 0, 0.72);
+
+    // #44 Central Split-Mu ABS/ESC Braking Strip & Central-West Drift Wall-Tap Lane
+    this.patches.push({ x0: 132, x1: 150, z0: -175, z1: 65, mu: 0.48, color: 0x1e293b, rough: 0.14, name: 'Split-Mu Wet' });
+    this.patches.push({ x0: 150, x1: 168, z0: -175, z1: 65, mu: 0.16, color: 0xcbd5e1, rough: 0.08, name: 'Split-Mu Ice' });
+    for (const wz of [-140, -60, 20]) {
+      this.addBox(-148, 1.0, wz, 0.6, 1.0, 7.5, 0.15, 0.65);
+      this.addBox(-110, 1.0, wz + 28, 0.6, 1.0, 7.5, -0.15, 0.65);
+    }
+
+    // ================================================================
     // 2,000 m × 2,000 m PERIMETER BOUNDARY WALLS
     // ================================================================
     const L = this.asphaltHalf;
@@ -793,7 +1183,7 @@ export class CrashArena implements CollisionWorld {
       this.dynBarrierByBox.set(this.dynBarriers[i].boxIndex, this.dynBarriers[i]);
     }
 
-    // Build O(1) CSR Spatial Hash Grids for boxes, cylinders, and bumps
+    // Build O(1) CSR Spatial Hash Grids for boxes, cylinders, bumps, ramps, elevated decks, and patches
     const staticBounds: SpatialBoundsItem[] = [];
     const staticIds: number[] = [];
     const dynIds: number[] = [];
@@ -832,6 +1222,35 @@ export class CrashArena implements CollisionWorld {
       minX: b.x0, maxX: b.x1, minZ: b.z0, maxZ: b.z1,
     }));
     this.bumpGrid = new SpatialHashGrid(bumpBounds, 8, 1152);
+
+    const rampBounds: SpatialBoundsItem[] = this.ramps.map((r) => {
+      const c = Math.cos(r.yaw);
+      const s = Math.sin(r.yaw);
+      const hl = r.len * 0.5;
+      const hw = r.w * 0.5;
+      const cx = r.x + s * hl;
+      const cz = r.z + c * hl;
+      const ex = Math.abs(s) * hl + Math.abs(c) * hw + 0.25;
+      const ez = Math.abs(c) * hl + Math.abs(s) * hw + 0.25;
+      return { minX: cx - ex, maxX: cx + ex, minZ: cz - ez, maxZ: cz + ez };
+    });
+    this.rampGrid = new SpatialHashGrid(rampBounds, 16, 1152);
+
+    const deckBounds: SpatialBoundsItem[] = this.decks.map((d) => {
+      const c = Math.cos(d.yaw);
+      const s = Math.sin(d.yaw);
+      const hl = d.len * 0.5;
+      const hw = d.w * 0.5;
+      const ex = Math.abs(s) * hl + Math.abs(c) * hw + 0.25;
+      const ez = Math.abs(c) * hl + Math.abs(s) * hw + 0.25;
+      return { minX: d.x - ex, maxX: d.x + ex, minZ: d.z - ez, maxZ: d.z + ez };
+    });
+    this.deckGrid = new SpatialHashGrid(deckBounds, 16, 1152);
+
+    const patchBounds: SpatialBoundsItem[] = this.patches.map((p) => ({
+      minX: p.x0, maxX: p.x1, minZ: p.z0, maxZ: p.z1,
+    }));
+    this.patchGrid = new SpatialHashGrid(patchBounds, 32, 1152);
     this.stockBoxes = this.boxes;
     this.stockBoxCount = this.boxCount;
     this.stockCylCount = this.cylCount;
@@ -1466,10 +1885,52 @@ export class CrashArena implements CollisionWorld {
       return;
     }
 
-    // 2. Surface friction patches
-    for (let i = 0; i < this.patches.length; i++) {
-      const p = this.patches[i];
-      if (x >= p.x0 && x <= p.x1 && z >= p.z0 && z <= p.z1) { out.mu = p.mu; break; }
+    // 2. O(1) Surface friction patches
+    const pCell = this.patchGrid.cellAt(x, z);
+    if (pCell >= 0) {
+      const pStart = this.patchGrid.cellStart[pCell];
+      const pEnd = pStart + this.patchGrid.cellCount[pCell];
+      for (let k = pStart; k < pEnd; k++) {
+        const p = this.patches[this.patchGrid.cellItems[k]];
+        if (x >= p.x0 && x <= p.x1 && z >= p.z0 && z <= p.z1) {
+          out.mu = p.mu;
+          break;
+        }
+      }
+    }
+
+    // 2b. Perimeter Banked Speedway Corners (C1-tangent with straightaways at ±866 m)
+    if ((x >= SPEEDWAY_OFF || x <= -SPEEDWAY_OFF) && (z >= SPEEDWAY_OFF || z <= -SPEEDWAY_OFF)) {
+      if (evalSpeedwayBankAt(x, z, ANALYTIC_TMP)) {
+        const h = ANALYTIC_TMP[0];
+        if (h > out.h) {
+          const dhdx = ANALYTIC_TMP[1];
+          const dhdz = ANALYTIC_TMP[2];
+          const inv = 1 / Math.sqrt(1 + dhdx * dhdx + dhdz * dhdz);
+          out.h = h;
+          out.nx = -dhdx * inv;
+          out.ny = inv;
+          out.nz = -dhdz * inv;
+          out.mu = 1.06;
+          return;
+        }
+      }
+    }
+
+    // 2c. Northeast 360° Banked Drift Bowl (flush West gate entrance)
+    if (x >= 556 && x <= 764 && z >= 456 && z <= 664) {
+      if (evalBowlDeckAt(x, z, ANALYTIC_TMP)) {
+        const h = ANALYTIC_TMP[0];
+        const dhdx = ANALYTIC_TMP[1];
+        const dhdz = ANALYTIC_TMP[2];
+        const inv = 1 / Math.sqrt(1 + dhdx * dhdx + dhdz * dhdz);
+        out.h = h;
+        out.nx = -dhdx * inv;
+        out.ny = inv;
+        out.nz = -dhdz * inv;
+        out.mu = 1.04;
+        return;
+      }
     }
 
     // 3. Zone 3 Endurance Circuit & Spiral Stunt Ramp analytical surfaces (West: x in [-450, -165])
@@ -1485,7 +1946,6 @@ export class CrashArena implements CollisionWorld {
             const r = Math.sqrt(r2) || 1;
             evalSpiralDeckInto(theta, r, SPIRAL_TMP);
             const h = SPIRAL_TMP[0];
-            // If querying node/wheel is clearly underneath the elevated viaduct (h > 2.4 m), return flat ground y = 0!
             if (refY === undefined || h <= 2.4 || refY >= h - 1.15) {
               const dhDTheta = SPIRAL_TMP[1];
               const dhDr = SPIRAL_TMP[2];
@@ -1527,7 +1987,7 @@ export class CrashArena implements CollisionWorld {
       if (x >= -284 && x <= -276 && z >= -200 && z <= -96) {
         const stepRun = 3.6;
         const stepRise = 0.09;
-        const stepsCount = 10; // 36m up + 32m flat deck + 36m down = 104m total
+        const stepsCount = 10;
         const relZ = z - (-200);
         let h = 0, dhdz = 0;
         if (relZ < stepsCount * stepRun) {
@@ -1552,56 +2012,86 @@ export class CrashArena implements CollisionWorld {
         out.mu = 0.92;
         return;
       }
+    }
 
-      // 3d. O(1) Spatial-hashed Bumps & Chatter Bars (Lane A, E, F)
-      const cell = this.bumpGrid.cellAt(x, z);
-      if (cell >= 0) {
-        const start = this.bumpGrid.cellStart[cell];
-        const end = start + this.bumpGrid.cellCount[cell];
-        for (let k = start; k < end; k++) {
-          const b = this.bumps[this.bumpGrid.cellItems[k]];
-          if (x < b.x0 || x > b.x1 || z < b.z0 || z > b.z1) continue;
-          if (b.kind === 'sine') {
-            const u = (z - b.z0) / (b.z1 - b.z0);
-            const h = b.h * 0.5 * (1 - Math.cos(2 * Math.PI * u));
+    // 3d. Map-Wide O(1) Spatial-Hashed Bumps, Mega-Hills, Moguls & Chatter Bars
+    const bCell = this.bumpGrid.cellAt(x, z);
+    if (bCell >= 0) {
+      const start = this.bumpGrid.cellStart[bCell];
+      const end = start + this.bumpGrid.cellCount[bCell];
+      for (let k = start; k < end; k++) {
+        const b = this.bumps[this.bumpGrid.cellItems[k]];
+        if (x < b.x0 || x > b.x1 || z < b.z0 || z > b.z1) continue;
+        if (b.kind === 'sine') {
+          const u = (z - b.z0) / (b.z1 - b.z0);
+          const h = b.h * 0.5 * (1 - Math.cos(2 * Math.PI * u));
+          if (h > out.h) {
+            const dhdz = (b.h * Math.PI / (b.z1 - b.z0)) * Math.sin(2 * Math.PI * u);
+            const inv = 1 / Math.sqrt(1 + dhdz * dhdz);
+            out.h = h; out.nx = 0; out.ny = inv; out.nz = -dhdz * inv;
+            out.mu = Math.min(out.mu, b.metal ? 0.78 : 0.92);
+          }
+        } else {
+          const rLen = b.rampLen ?? 4.0;
+          const dz = z - b.z0;
+          if (dz < rLen) {
+            const slope = b.h / rLen;
+            const h = dz * slope;
             if (h > out.h) {
-              const dhdz = (b.h * Math.PI / (b.z1 - b.z0)) * Math.sin(2 * Math.PI * u);
-              const inv = 1 / Math.sqrt(1 + dhdz * dhdz);
-              out.h = h; out.nx = 0; out.ny = inv; out.nz = -dhdz * inv; out.mu = 0.92;
+              const inv = 1 / Math.sqrt(1 + slope * slope);
+              out.h = h; out.nx = 0; out.ny = inv; out.nz = -slope * inv;
+              out.mu = Math.min(out.mu, b.metal ? 0.78 : 0.92);
             }
-          } else {
-            const rLen = b.rampLen ?? 4.0;
-            const dz = z - b.z0;
-            if (dz < rLen) {
-              const slope = b.h / rLen;
-              const h = dz * slope;
-              if (h > out.h) {
-                const inv = 1 / Math.sqrt(1 + slope * slope);
-                out.h = h; out.nx = 0; out.ny = inv; out.nz = -slope * inv; out.mu = b.metal ? 0.78 : 0.92;
-              }
-            } else if (b.h > out.h) {
-              out.h = b.h; out.nx = 0; out.ny = 1; out.nz = 0; out.mu = b.metal ? 0.78 : 0.92;
-            }
+          } else if (b.h > out.h) {
+            out.h = b.h; out.nx = 0; out.ny = 1; out.nz = 0;
+            out.mu = Math.min(out.mu, b.metal ? 0.78 : 0.92);
           }
         }
       }
     }
 
-    // 4. Launch Ramps & Landing Ramps
-    for (let i = 0; i < this.ramps.length; i++) {
-      const r = this.ramps[i];
-      const dx = x - r.x, dz = z - r.z;
-      const c = Math.cos(r.yaw), s = Math.sin(r.yaw);
-      const along = dx * s + dz * c;
-      const lat = dx * c - dz * s;
-      if (along < 0 || along > r.len || lat < -r.w * 0.5 || lat > r.w * 0.5) continue;
-      const slope = r.h / r.len;
-      const h = (r.baseY ?? 0) + along * slope;
-      if (h > out.h) {
-        out.h = h;
-        const inv = 1 / Math.sqrt(1 + slope * slope);
-        out.nx = -s * slope * inv; out.ny = inv; out.nz = -c * slope * inv;
-        out.mu = 0.92;
+    // 4. O(1) Spatial-Hashed Launch Ramps & Landing Ramps
+    const rCell = this.rampGrid.cellAt(x, z);
+    if (rCell >= 0) {
+      const start = this.rampGrid.cellStart[rCell];
+      const end = start + this.rampGrid.cellCount[rCell];
+      for (let k = start; k < end; k++) {
+        const r = this.ramps[this.rampGrid.cellItems[k]];
+        const dx = x - r.x, dz = z - r.z;
+        const c = Math.cos(r.yaw), s = Math.sin(r.yaw);
+        const along = dx * s + dz * c;
+        const lat = dx * c - dz * s;
+        if (along < 0 || along > r.len || lat < -r.w * 0.5 || lat > r.w * 0.5) continue;
+        const slope = r.h / r.len;
+        const h = (r.baseY ?? 0) + along * slope;
+        if ((r.baseY ?? 0) > 2.0 && refY !== undefined && h > 2.4 && refY < h - 1.35) continue;
+        if (h > out.h) {
+          out.h = h;
+          const inv = 1 / Math.sqrt(1 + slope * slope);
+          out.nx = -s * slope * inv; out.ny = inv; out.nz = -c * slope * inv;
+          out.mu = Math.min(out.mu, 0.92);
+        }
+      }
+    }
+
+    // 5. O(1) Spatial-Hashed Elevated Bridge Decks, Tunnels, Overpasses & Table-Tops (supports driving under!)
+    const dCell = this.deckGrid.cellAt(x, z);
+    if (dCell >= 0) {
+      const start = this.deckGrid.cellStart[dCell];
+      const end = start + this.deckGrid.cellCount[dCell];
+      for (let k = start; k < end; k++) {
+        const d = this.decks[this.deckGrid.cellItems[k]];
+        if (refY !== undefined && d.y > 2.2 && refY < d.y - 1.35) continue;
+        const dx = x - d.x, dz = z - d.z;
+        const c = Math.cos(d.yaw), s = Math.sin(d.yaw);
+        const along = dx * s + dz * c;
+        const lat = dx * c - dz * s;
+        if (Math.abs(along) > d.len * 0.5 || Math.abs(lat) > d.w * 0.5) continue;
+        if (d.y > out.h) {
+          out.h = d.y;
+          out.nx = 0; out.ny = 1; out.nz = 0;
+          out.mu = 0.94;
+        }
       }
     }
   }
@@ -1683,9 +2173,15 @@ export class CrashArena implements CollisionWorld {
     };
 
     // ---- Interconnecting Road Network & 500m Runway Markings ----
-    // North-South Spine Highway (x = 0, z = -720 -> +260)
-    for (const x of [-5.5, 5.5]) pushStrip(whiteStripGeos, x, -230, 0.22, 980);
+    // North-South Spine Highway (x = 0, z = -720 -> +260) + North/South Outer Spine Extensions
+    for (const x of [-5.5, 5.5]) {
+      pushStrip(whiteStripGeos, x, -230, 0.22, 980);
+      pushStrip(whiteStripGeos, x, 520, 0.22, 130);
+      pushStrip(whiteStripGeos, x, -781, 0.22, 142);
+    }
     for (let z = -700; z < 252; z += 14) pushStrip(yellowStripGeos, 0, z, 0.18, 6.5);
+    for (let z = 462; z < 580; z += 14) pushStrip(yellowStripGeos, 0, z, 0.18, 6.5);
+    for (let z = -846; z < -715; z += 14) pushStrip(yellowStripGeos, 0, z, 0.18, 6.5);
     for (const bz of [-140, -40, 60, 160, 210, 248]) pushStrip(yellowStripGeos, 0, bz, 10.6, 0.48);
 
     // Crash-Test Lab parallel lanes (-32, -18, +16, +30, +46, +64)
@@ -1693,13 +2189,35 @@ export class CrashArena implements CollisionWorld {
       for (const dx of [-2.2, 2.2]) pushStrip(whiteStripGeos, lx + dx, 195, 0.14, 130);
     }
 
-    // East-West Connecting Boulevard (z = -220, x = -340 -> +520) & Northeast Machinery Spur
-    for (const dz of [-6.0, 6.0]) pushStrip(whiteStripGeos, 40, -220 + dz, 760, 0.22);
+    // East-West Connecting Boulevard (z = -220, full 1700m corridor) & Northeast Machinery Spur
+    for (const dz of [-6.0, 6.0]) {
+      pushStrip(whiteStripGeos, 40, -220 + dz, 760, 0.22);
+      pushStrip(whiteStripGeos, -666, -220 + dz, 372, 0.22);
+      pushStrip(whiteStripGeos, 696, -220 + dz, 312, 0.22);
+    }
+    for (let x = -840; x < -485; x += 16) pushStrip(yellowStripGeos, x, -220, 7.0, 0.18);
     for (let x = -320; x < 340; x += 16) pushStrip(yellowStripGeos, x, -220, 7.0, 0.18);
+    for (let x = 550; x < 845; x += 16) pushStrip(yellowStripGeos, x, -220, 7.0, 0.18);
     // Spur avenue from East Boulevard up to Zone 2 Machinery (x = 245, z = -205 -> +190)
     for (const dx of [-5.2, 5.2]) pushStrip(whiteStripGeos, 245 + dx, -10, 0.20, 390);
     for (const lx of [195]) {
       for (const dx of [-2.8, 2.8]) pushStrip(yellowStripGeos, lx + dx, 145, 0.18, 75);
+    }
+
+    // North Proving Boulevard (z = +455, x = -852 -> +852) & South Proving Boulevard (z = -492)
+    for (const dz of [-6.0, 6.0]) {
+      pushStrip(whiteStripGeos, 0, 455 + dz, 1704, 0.22);
+      pushStrip(whiteStripGeos, -452, -492 + dz, 800, 0.22);
+      pushStrip(whiteStripGeos, 452, -492 + dz, 800, 0.22);
+    }
+    for (let x = -840; x < 840; x += 16) pushStrip(yellowStripGeos, x, 455, 7.0, 0.18);
+    for (let x = -840; x < -56; x += 16) pushStrip(yellowStripGeos, x, -492, 7.0, 0.18);
+    for (let x = 58; x < 840; x += 16) pushStrip(yellowStripGeos, x, -492, 7.0, 0.18);
+
+    // West Spine Avenue (x = -470, z = -852 -> +852) & East Spine Avenue (x = +530, z = -852 -> +852)
+    for (const sx of [-470, 530]) {
+      for (const dx of [-6.0, 6.0]) pushStrip(whiteStripGeos, sx + dx, 0, 0.22, 1704);
+      for (let z = -840; z < 840; z += 16) pushStrip(yellowStripGeos, sx, z, 0.18, 7.0);
     }
 
     // West Endurance & Suspension Circuit lanes (x = -180, -230, -280, -330, -380, -430)
@@ -1882,6 +2400,37 @@ export class CrashArena implements CollisionWorld {
       rg.dispose();
     }
 
+    // Merge all Elevated Decks, Skyways, Tabletops, Pyramids & Tunnel Roofs into concreteGeos
+    for (const d of this.decks) {
+      pushBoxGeo(concreteGeos, d.x, d.y - d.thick * 0.5, d.z, d.w, d.thick, d.len, d.yaw);
+    }
+
+    // Merge Perimeter Banked Speedway 4 corners & NE 360-Degree Drift Bowl (+ chevrons)
+    for (const sx of [-1, 1] as const) {
+      for (const sz of [-1, 1] as const) {
+        const sg = speedwayCornerGeometry(sx, sz);
+        m4.identity();
+        concreteGeos.push(prepForMerge(sg, m4));
+        sg.dispose();
+
+        const cg = speedwayChevronGeometry(sx, sz);
+        m4.identity();
+        yellowStripGeos.push(prepForMerge(cg, m4));
+        cg.dispose();
+      }
+    }
+    {
+      const bg = driftBowlGeometry();
+      m4.identity();
+      concreteGeos.push(prepForMerge(bg, m4));
+      bg.dispose();
+
+      const bc = driftBowlChevronGeometry();
+      m4.identity();
+      yellowStripGeos.push(prepForMerge(bc, m4));
+      bc.dispose();
+    }
+
     // Merge Bumper-Safe Concrete Staircase (Lane C: x = -280, z = -200..-96) into concreteGeos
     for (let s = 0; s < 10; s++) {
       const h = (s + 1) * 0.09;
@@ -1926,6 +2475,140 @@ export class CrashArena implements CollisionWorld {
     // 3. North Crash Yard & Southwest Chicane lane edge markers
     for (const dx of [-8.5, 8.5]) pushStrip(whiteStripGeos, dx, 375, 0.20, 105);
     for (const dx of [-18, 18]) pushStrip(whiteStripGeos, -276 + dx, -390, 0.20, 170);
+
+    // 4. Zones 8-10 Full-Map Track, Viaduct, Touge, Skidpad, Tunnel & Speedway Markings
+    const pushSeg = (bucket: BufferGeometry[], x0: number, z0: number, x1: number, z1: number, width: number, y = 0.014) => {
+      const dx = x1 - x0;
+      const dz = z1 - z0;
+      const len = Math.sqrt(dx * dx + dz * dz);
+      if (len < 0.05) return;
+      pushStrip(bucket, (x0 + x1) * 0.5, (z0 + z1) * 0.5, width, len, Math.atan2(dx, dz), y);
+    };
+    const pushRing = (bucket: BufferGeometry[], cx: number, cz: number, r: number, segs: number, width: number, y = 0.015) => {
+      for (let i = 0; i < segs; i++) {
+        const a0 = (Math.PI * 2 * i) / segs;
+        const a1 = (Math.PI * 2 * (i + 1)) / segs;
+        pushSeg(bucket, cx + Math.cos(a0) * r, cz + Math.sin(a0) * r, cx + Math.cos(a1) * r, cz + Math.sin(a1) * r, width, y);
+      }
+    };
+
+    // #29 Banked Perimeter Speedway straightaways (±852 inner white, ±880 outer white, ±866 center yellow dashes)
+    for (const sgn of [-1, 1] as const) {
+      pushStrip(whiteStripGeos, 0, sgn * 852, 1504, 0.26);
+      pushStrip(whiteStripGeos, 0, sgn * 880, 1504, 0.26);
+      pushStrip(whiteStripGeos, sgn * 852, 0, 0.26, 1504);
+      pushStrip(whiteStripGeos, sgn * 880, 0, 0.26, 1504);
+      for (let d = -740; d <= 740; d += 24) {
+        pushStrip(yellowStripGeos, d, sgn * 866, 9.0, 0.22);
+        pushStrip(yellowStripGeos, sgn * 866, d, 0.22, 9.0);
+      }
+    }
+
+    // #30 Northwest Touge Hairpin & Drift Circuit markings
+    const tougePts: [number, number][] = [
+      [-745, 490], [-565, 558], [-745, 642], [-565, 700], [-665, 780],
+    ];
+    for (let i = 0; i < tougePts.length - 1; i++) {
+      const [x0, z0] = tougePts[i];
+      const [x1, z1] = tougePts[i + 1];
+      const dx = x1 - x0, dz = z1 - z0;
+      const inv = 1 / (Math.hypot(dx, dz) || 1);
+      const nx = -dz * inv, nz = dx * inv;
+      pushSeg(whiteStripGeos, x0 + nx * 7.8, z0 + nz * 7.8, x1 + nx * 7.8, z1 + nz * 7.8, 0.22);
+      pushSeg(whiteStripGeos, x0 - nx * 7.8, z0 - nz * 7.8, x1 - nx * 7.8, z1 - nz * 7.8, 0.22);
+      pushSeg(yellowStripGeos, x0, z0, x1, z1, 0.18);
+    }
+
+    // #31 North Skyway Viaduct & East-West Underpass markings
+    for (const dz of [-7.5, 7.5]) pushStrip(whiteStripGeos, -230, 595 + dz, 410, 0.22);
+    for (let x = -420; x <= -40; x += 20) pushStrip(yellowStripGeos, x, 595, 8.5, 0.18);
+    for (const dx of [-7.0, 7.0]) pushStrip(whiteStripGeos, -230 + dx, 595, 0.18, 116, 0, 6.42);
+    for (let z = 542; z <= 648; z += 14) pushStrip(yellowStripGeos, -230, z, 0.18, 6.5, 0, 6.42);
+
+    // #32 Far North Compression Funnel, Sawtooth & Overhang lane guides
+    for (const lx of [-52, 0, 52]) {
+      for (const dx of [-6.4, 6.4]) pushStrip(whiteStripGeos, lx + dx, 635, 0.20, 240);
+      for (let z = 525; z <= 745; z += 18) pushStrip(yellowStripGeos, lx, z, 0.18, 7.5);
+    }
+
+    // #33 North Table-Top Triple Jump line guides & elevated deck markings
+    for (const lx of [195, 295]) {
+      for (const dx of [-8.2, 8.2]) {
+        pushStrip(whiteStripGeos, lx + dx, 562, 0.20, 56, 0, 4.62);
+        pushStrip(whiteStripGeos, lx + dx, 701, 0.20, 66, 0, 6.42);
+      }
+      pushStrip(yellowStripGeos, lx, 562, 0.20, 48, 0, 4.62);
+      pushStrip(yellowStripGeos, lx, 701, 0.20, 58, 0, 6.42);
+    }
+
+    // #34 NE 360-Degree Banked Drift Bowl West approach & floor reference rings
+    for (const dz of [-8.0, 8.0]) pushStrip(whiteStripGeos, 575, 560 + dz, 85, 0.22);
+    for (let x = 538; x <= 608; x += 14) pushStrip(yellowStripGeos, x, 560, 6.5, 0.20);
+    pushRing(whiteStripGeos, BOWL_CX, BOWL_CZ, 46, 28, 0.24, 0.016);
+    pushRing(yellowStripGeos, BOWL_CX, BOWL_CZ, 22, 20, 0.20, 0.016);
+
+    // #35 NE Multi-Level Stunt Deck (Level 1 + Level 2 + under-deck drive lanes)
+    for (const dx of [-21.5, 21.5]) pushStrip(whiteStripGeos, 445 + dx, 300, 0.20, 72, 0, 4.62);
+    pushStrip(yellowStripGeos, 458, 316, 0.22, 32, 0, 9.02);
+    for (const dx of [-6.0, 6.0]) pushStrip(whiteStripGeos, 445 + dx, 300, 0.18, 74);
+
+    // #36 East Triple-Surface Drift Skidpad (Wet + Ice concentric drift circles)
+    pushRing(whiteStripGeos, 632, 0, 38, 24, 0.22, 0.016);
+    pushRing(yellowStripGeos, 750, 0, 38, 24, 0.22, 0.016);
+    for (const x of [580, 685, 695, 805]) pushStrip(whiteStripGeos, x, 0, 0.20, 260, 0, 0.016);
+
+    // #37 East Twin Tunnels & Cross-Overpass markings
+    for (const tx of [640, 740]) {
+      for (let z = -388; z <= -252; z += 16) pushStrip(yellowStripGeos, tx, z, 0.18, 7.0);
+    }
+    for (let x = 635; x <= 745; x += 16) pushStrip(yellowStripGeos, x, -320, 7.5, 0.20, 0, 6.52);
+
+    // #38 Southeast Technical Drift Circuit (around twin warehouses & mid splitter)
+    const sePts: [number, number][] = [
+      [590, -545], [740, -545], [740, -775], [590, -775], [590, -545],
+    ];
+    for (let i = 0; i < sePts.length - 1; i++) {
+      const [x0, z0] = sePts[i];
+      const [x1, z1] = sePts[i + 1];
+      pushSeg(yellowStripGeos, x0, z0, x1, z1, 0.20);
+      const dx = x1 - x0, dz = z1 - z0;
+      const inv = 1 / (Math.hypot(dx, dz) || 1);
+      const nx = -dz * inv, nz = dx * inv;
+      pushSeg(whiteStripGeos, x0 + nx * 7.5, z0 + nz * 7.5, x1 + nx * 7.5, z1 + nz * 7.5, 0.20);
+      pushSeg(whiteStripGeos, x0 - nx * 7.5, z0 - nz * 7.5, x1 - nx * 7.5, z1 - nz * 7.5, 0.20);
+    }
+
+    // #39 Southeast Sky-Bridge Mega-Jump markings
+    for (const jx of [240, 360]) {
+      for (const dx of [-8.8, 8.8]) pushStrip(whiteStripGeos, jx + dx, -665, 0.20, 60, 0, 5.82);
+      pushStrip(yellowStripGeos, jx, -665, 0.20, 54, 0, 5.82);
+    }
+
+    // #40-#41 Far West Hills, Twister, Pyramids & Chicane lane corridors
+    for (const lx of [-530, -610, -690, -770]) {
+      for (const dx of [-8.2, 8.2]) pushStrip(whiteStripGeos, lx + dx, -60, 0.18, 680);
+    }
+
+    // #42 Southwest Mixed-Surface Rallycross loop & tabletop deck lines
+    const rxPts: [number, number][] = [
+      [-780, -535], [-780, -780], [-560, -780], [-560, -535], [-780, -535],
+    ];
+    for (let i = 0; i < rxPts.length - 1; i++) {
+      pushSeg(yellowStripGeos, rxPts[i][0], rxPts[i][1], rxPts[i + 1][0], rxPts[i + 1][1], 0.20, 0.016);
+    }
+    for (const dx of [-7.4, 7.4]) pushStrip(whiteStripGeos, -780 + dx, -656, 0.18, 38, 0, 2.82);
+
+    // #43 South Overpass Bridge Jump & lanes
+    for (const jx of [-335, -255]) {
+      for (const dx of [-5.8, 5.8]) pushStrip(whiteStripGeos, jx + dx, -645, 0.18, 210);
+    }
+    for (let x = -365; x <= -225; x += 18) pushStrip(yellowStripGeos, x, -655, 8.5, 0.20, 0, 5.62);
+
+    // #44 Central Split-Mu ABS/ESC braking seam + West Wall-Tap Figure-8 rings
+    pushStrip(yellowStripGeos, 150, -55, 0.20, 240, 0, 0.016);
+    for (let bz = -165; bz <= 55; bz += 30) pushStrip(whiteStripGeos, 150, bz, 36, 0.20, 0, 0.016);
+    pushRing(whiteStripGeos, -130, -100, 34, 24, 0.22, 0.015);
+    pushRing(whiteStripGeos, -130, -20, 34, 24, 0.22, 0.015);
 
     // Merge Suspension Bumps into metal & painted buckets
     for (const b of this.bumps) {
@@ -2587,6 +3270,203 @@ function stepPlatformGeometry(w: number, len: number, h: number, rampLen: number
     -hw, 0, 0, -hw, h, rampLen, -hw, 0, rampLen,
     -hw, 0, rampLen, -hw, h, len, -hw, 0, len, -hw, 0, rampLen, -hw, h, rampLen, -hw, h, len,
   ];
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(v, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+function pushQuadOriented(
+  v: number[],
+  ax: number, ay: number, az: number,
+  bx: number, by: number, bz: number,
+  cx: number, cy: number, cz: number,
+  dx: number, dy: number, dz: number,
+  enx: number, eny: number, enz: number,
+): void {
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const adx = dx - ax, ady = dy - ay, adz = dz - az;
+  const nx = aby * adz - abz * ady;
+  const ny = abz * adx - abx * adz;
+  const nz = abx * ady - aby * adx;
+  if (nx * enx + ny * eny + nz * enz >= 0) {
+    v.push(ax, ay, az, bx, by, bz, cx, cy, cz, ax, ay, az, cx, cy, cz, dx, dy, dz);
+  } else {
+    v.push(ax, ay, az, cx, cy, cz, bx, by, bz, ax, ay, az, dx, dy, dz, cx, cy, cz);
+  }
+}
+
+function speedwayCornerGeometry(sx: number, sz: number): BufferGeometry {
+  const ANG = 28;
+  const RAD = 8;
+  const cols = RAD + 1;
+  const pts = new Float32Array((ANG + 1) * cols * 3);
+  for (let i = 0; i <= ANG; i++) {
+    const phi = (i / ANG) * Math.PI * 0.5;
+    const cosP = Math.max(0, Math.cos(phi));
+    const sinP = Math.max(0, Math.sin(phi));
+    for (let j = 0; j <= RAD; j++) {
+      const r = SPEEDWAY_R_IN + (j / RAD) * (SPEEDWAY_R_OUT - SPEEDWAY_R_IN);
+      const x = sx * (SPEEDWAY_OFF + cosP * r);
+      const z = sz * (SPEEDWAY_OFF + sinP * r);
+      const ex = sx * (SPEEDWAY_OFF + Math.max(1e-4, cosP * r));
+      const ez = sz * (SPEEDWAY_OFF + Math.max(1e-4, sinP * r));
+      const y = evalSpeedwayBankAt(ex, ez, ANALYTIC_TMP) ? ANALYTIC_TMP[0] : 0;
+      const idx = (i * cols + j) * 3;
+      pts[idx] = x;
+      pts[idx + 1] = y;
+      pts[idx + 2] = z;
+    }
+  }
+  const v: number[] = [];
+  for (let i = 0; i < ANG; i++) {
+    const phiM = ((i + 0.5) / ANG) * Math.PI * 0.5;
+    for (let j = 0; j < RAD; j++) {
+      const i00 = (i * cols + j) * 3;
+      const i10 = ((i + 1) * cols + j) * 3;
+      const i11 = ((i + 1) * cols + j + 1) * 3;
+      const i01 = (i * cols + j + 1) * 3;
+      pushQuadOriented(
+        v,
+        pts[i00], pts[i00 + 1], pts[i00 + 2],
+        pts[i10], pts[i10 + 1], pts[i10 + 2],
+        pts[i11], pts[i11 + 1], pts[i11 + 2],
+        pts[i01], pts[i01 + 1], pts[i01 + 2],
+        0, 1, 0,
+      );
+    }
+    const o0 = (i * cols + RAD) * 3;
+    const o1 = ((i + 1) * cols + RAD) * 3;
+    if (pts[o0 + 1] > 0.01 || pts[o1 + 1] > 0.01) {
+      pushQuadOriented(
+        v,
+        pts[o0], pts[o0 + 1], pts[o0 + 2],
+        pts[o1], pts[o1 + 1], pts[o1 + 2],
+        pts[o1], 0, pts[o1 + 2],
+        pts[o0], 0, pts[o0 + 2],
+        sx * Math.cos(phiM), 0, sz * Math.sin(phiM),
+      );
+    }
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(v, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+function speedwayChevronGeometry(sx: number, sz: number): BufferGeometry {
+  const v: number[] = [];
+  const sampleH = (phi: number, r: number): [number, number, number] => {
+    const cosP = Math.max(0, Math.cos(phi));
+    const sinP = Math.max(0, Math.sin(phi));
+    const x = sx * (SPEEDWAY_OFF + cosP * r);
+    const z = sz * (SPEEDWAY_OFF + sinP * r);
+    const ex = sx * (SPEEDWAY_OFF + Math.max(1e-4, cosP * r));
+    const ez = sz * (SPEEDWAY_OFF + Math.max(1e-4, sinP * r));
+    const y = (evalSpeedwayBankAt(ex, ez, ANALYTIC_TMP) ? ANALYTIC_TMP[0] : 0) + 0.035;
+    return [x, y, z];
+  };
+  for (let k = 1; k <= 9; k++) {
+    const phi0 = (k / 10) * Math.PI * 0.5 - 0.024;
+    const phi1 = phi0 + 0.048;
+    const r0 = SPEEDWAY_R_IN + 12.5;
+    const r1 = SPEEDWAY_R_IN + 19.5;
+    const a = sampleH(phi0, r0);
+    const b = sampleH(phi1, r0);
+    const c = sampleH(phi1 + 0.022, r1);
+    const d = sampleH(phi0 + 0.022, r1);
+    pushQuadOriented(v, a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2], 0, 1, 0);
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(v, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+function driftBowlGeometry(): BufferGeometry {
+  const ANG = 72;
+  const RAD = 12;
+  const cols = RAD + 1;
+  const pts = new Float32Array((ANG + 1) * cols * 3);
+  for (let i = 0; i <= ANG; i++) {
+    const theta = (i / ANG) * Math.PI * 2;
+    const cosT = Math.cos(theta);
+    const sinT = Math.sin(theta);
+    for (let j = 0; j <= RAD; j++) {
+      const r = BOWL_R_IN + (j / RAD) * (BOWL_R_OUT - BOWL_R_IN);
+      const x = BOWL_CX + cosT * r;
+      const z = BOWL_CZ + sinT * r;
+      const y = evalBowlDeckAt(x, z, ANALYTIC_TMP) ? ANALYTIC_TMP[0] : 0;
+      const idx = (i * cols + j) * 3;
+      pts[idx] = x;
+      pts[idx + 1] = y;
+      pts[idx + 2] = z;
+    }
+  }
+  const v: number[] = [];
+  for (let i = 0; i < ANG; i++) {
+    const thetaM = ((i + 0.5) / ANG) * Math.PI * 2;
+    for (let j = 0; j < RAD; j++) {
+      const i00 = (i * cols + j) * 3;
+      const i10 = ((i + 1) * cols + j) * 3;
+      const i11 = ((i + 1) * cols + j + 1) * 3;
+      const i01 = (i * cols + j + 1) * 3;
+      pushQuadOriented(
+        v,
+        pts[i00], pts[i00 + 1], pts[i00 + 2],
+        pts[i10], pts[i10 + 1], pts[i10 + 2],
+        pts[i11], pts[i11 + 1], pts[i11 + 2],
+        pts[i01], pts[i01 + 1], pts[i01 + 2],
+        0, 1, 0,
+      );
+    }
+    const o0 = (i * cols + RAD) * 3;
+    const o1 = ((i + 1) * cols + RAD) * 3;
+    if (pts[o0 + 1] > 0.01 || pts[o1 + 1] > 0.01) {
+      pushQuadOriented(
+        v,
+        pts[o0], pts[o0 + 1], pts[o0 + 2],
+        pts[o1], pts[o1 + 1], pts[o1 + 2],
+        pts[o1], 0, pts[o1 + 2],
+        pts[o0], 0, pts[o0 + 2],
+        Math.cos(thetaM), 0, Math.sin(thetaM),
+      );
+    }
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(v, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+function driftBowlChevronGeometry(): BufferGeometry {
+  const v: number[] = [];
+  const sampleH = (theta: number, r: number): [number, number, number] => {
+    const x = BOWL_CX + Math.cos(theta) * r;
+    const z = BOWL_CZ + Math.sin(theta) * r;
+    const y = (evalBowlDeckAt(x, z, ANALYTIC_TMP) ? ANALYTIC_TMP[0] : 0) + 0.04;
+    return [x, y, z];
+  };
+  const N = 24;
+  for (let i = 0; i < N; i++) {
+    const theta0 = (i / N) * Math.PI * 2;
+    const absD = Math.abs(Math.atan2(-Math.sin(theta0), -Math.cos(theta0)));
+    if (absD < 0.36) continue;
+    const theta1 = theta0 + 0.055;
+    const r0 = BOWL_R_OUT - 12.0;
+    const r1 = BOWL_R_OUT - 3.5;
+    const a = sampleH(theta0, r0);
+    const b = sampleH(theta1, r0);
+    const c = sampleH(theta1 + 0.035, r1);
+    const d = sampleH(theta0 + 0.035, r1);
+    pushQuadOriented(v, a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2], 0, 1, 0);
+
+    const m0 = sampleH(theta0, BOWL_R_IN + 18);
+    const m1 = sampleH(theta0 + 0.11, BOWL_R_IN + 18);
+    const m2 = sampleH(theta0 + 0.11, BOWL_R_IN + 19.6);
+    const m3 = sampleH(theta0, BOWL_R_IN + 19.6);
+    pushQuadOriented(v, m0[0], m0[1], m0[2], m1[0], m1[1], m1[2], m2[0], m2[1], m2[2], m3[0], m3[1], m3[2], 0, 1, 0);
+  }
   const g = new BufferGeometry();
   g.setAttribute('position', new Float32BufferAttribute(v, 3));
   g.computeVertexNormals();

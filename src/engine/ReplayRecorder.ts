@@ -19,7 +19,7 @@ export interface ReplayUIState {
   canReplay: boolean;
 }
 
-const WHEEL_STRIDE = 8; // [s, spin, steer, detached, detX, detY, detZ, detYaw]
+export const REPLAY_WHEEL_STRIDE = 11; // [s, spin, steer, detached, detX, detY, detZ, detYaw, tyreFlat, bentCamber, axleDmg]
 const PART_STRIDE = 8;  // up to 8 detachable body parts (0=attached, 1=unlatched, 2=detached)
 const CAPTURE_HZ = 30;
 const CAPTURE_DT = 1 / CAPTURE_HZ;
@@ -50,7 +50,7 @@ export class ReplayRecorder {
   private liveVx = new Float32Array(0);
   private liveVy = new Float32Array(0);
   private liveVz = new Float32Array(0);
-  private liveWheels = new Float32Array(4 * WHEEL_STRIDE);
+  private liveWheels = new Float32Array(4 * REPLAY_WHEEL_STRIDE);
   private liveParts = new Uint8Array(PART_STRIDE);
   private liveBrake = 0;
 
@@ -76,7 +76,7 @@ export class ReplayRecorder {
     if (nodeCount === this.nodeCount && this.nodePos.length > 0) return;
     this.nodeCount = nodeCount;
     this.nodePos = new Float32Array(this.capacity * nodeCount * 3);
-    this.wheelData = new Float32Array(this.capacity * 4 * WHEEL_STRIDE);
+    this.wheelData = new Float32Array(this.capacity * 4 * REPLAY_WHEEL_STRIDE);
     this.partData = new Uint8Array(this.capacity * PART_STRIDE);
     this.metaSpeed = new Float32Array(this.capacity);
     this.metaRpm = new Float32Array(this.capacity);
@@ -131,7 +131,7 @@ export class ReplayRecorder {
       buf[o + 1] = Number.isFinite(py[i]) ? py[i] : 0;
       buf[o + 2] = Number.isFinite(pz[i]) ? pz[i] : 0;
     }
-    writeWheels(this.wheelData, slot * 4 * WHEEL_STRIDE);
+    writeWheels(this.wheelData, slot * 4 * REPLAY_WHEEL_STRIDE);
     if (writeParts) writeParts(this.partData, slot * PART_STRIDE);
     this.metaSpeed[slot] = Number.isFinite(speed) ? speed : 0;
     this.metaRpm[slot] = Number.isFinite(rpm) ? rpm : 850;
@@ -262,7 +262,7 @@ export class ReplayRecorder {
       pz[i] = buf[o0 + 2] * omt + buf[o1 + 2] * t;
     }
 
-    applyWheelsLerp(this.wheelData, slot0 * 4 * WHEEL_STRIDE, slot1 * 4 * WHEEL_STRIDE, t);
+    applyWheelsLerp(this.wheelData, slot0 * 4 * REPLAY_WHEEL_STRIDE, slot1 * 4 * REPLAY_WHEEL_STRIDE, t);
     if (applyParts) applyParts(this.partData, (t < 0.5 ? slot0 : slot1) * PART_STRIDE);
 
     const m = this.playbackMeta;

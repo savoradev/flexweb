@@ -134,6 +134,48 @@ export function SettingsModal({
 
                 <div className="bng-setting-row">
                   <div>
+                    <strong>ABS (Anti-Lock Braking)</strong>
+                    <span>Prevents wheel lockup under hard braking to maintain steering authority</span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`bng-toggle-btn ${settings.absEnabled ? 'active' : ''}`}
+                    onClick={() => patch('absEnabled', !settings.absEnabled)}
+                  >
+                    {settings.absEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="bng-setting-row">
+                  <div>
+                    <strong>TCS (Traction Control)</strong>
+                    <span>Limits rear wheelspin under throttle; turn OFF for full burnouts and power-slides</span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`bng-toggle-btn ${settings.tcsEnabled ? 'active' : ''}`}
+                    onClick={() => patch('tcsEnabled', !settings.tcsEnabled)}
+                  >
+                    {settings.tcsEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="bng-setting-row">
+                  <div>
+                    <strong>ESC (Stability Control)</strong>
+                    <span>Automatically stabilizes extreme oversteer; turn OFF for unrestricted drifting</span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`bng-toggle-btn ${settings.escEnabled ? 'active' : ''}`}
+                    onClick={() => patch('escEnabled', !settings.escEnabled)}
+                  >
+                    {settings.escEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+
+                <div className="bng-setting-row">
+                  <div>
                     <strong>Speed Units</strong>
                     <span>In-game speedometer and telemetry display unit</span>
                   </div>

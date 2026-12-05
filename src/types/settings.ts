@@ -73,10 +73,10 @@ export function loadSimulatorSettings(): SimulatorSettings {
     if (!raw) return deviceDefault;
     const parsed = JSON.parse(raw) as Partial<SimulatorSettings> & { resolutionMode?: string };
     const merged = { ...deviceDefault, ...parsed } as SimulatorSettings;
-    // Keep ABS, TCS, ESC enabled by default across persisted sessions (no UI toggles in Settings)
-    merged.absEnabled = true;
-    merged.tcsEnabled = true;
-    merged.escEnabled = true;
+    // Preserve user ABS/TCS/ESC choices while defaulting missing legacy fields to true
+    if (typeof merged.absEnabled !== 'boolean') merged.absEnabled = true;
+    if (typeof merged.tcsEnabled !== 'boolean') merged.tcsEnabled = true;
+    if (typeof merged.escEnabled !== 'boolean') merged.escEnabled = true;
     if (merged.drawDistance < 2200) merged.drawDistance = 3500;
     const rm = String(parsed.resolutionMode ?? '');
     if (rm === 'performance') merged.resolutionMode = 'low';

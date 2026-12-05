@@ -173,8 +173,8 @@ export function MainMenu({
                 <div className="bng-map-body">
                   <h3>Crash Test Arena</h3>
                   <p>
-                    2 km × 2 km Proving Ground: 500 m NCAP radar runway, double hydraulic press, pendulum hammers,
-                    suspension circuit, spiral stunt ramp, mega-ramp canyon, and industrial roundabout.
+                    2 km × 2 km Proving Ground (44 stations): banked perimeter speedway, 500 m NCAP radar runway,
+                    360° drift bowl, touge hairpin circuit, skyway viaducts, twin box tunnels, multi-level stunt deck, and rallycross.
                   </p>
                   <div className="bng-map-meta">
                     <span>Vehicle: <strong>{activeCarName}</strong></span>

@@ -186,7 +186,7 @@ export class EngineCore {
   private overheadMapMode = false;
   private mapPanX = 0;
   private mapPanZ = 0;
-  private mapZoomY = 2250;
+  private mapZoomY = 2500;
   private readonly activePointers = new Map<number, { x: number; y: number }>();
   private lastPinchDist = 0;
   private dynamicPRScale = 1.0;
@@ -1089,7 +1089,7 @@ export class EngineCore {
 
   /** Zooms the interactive overhead map camera in (factor < 1) or out (factor > 1). */
   zoomMapBy(factor: number): void {
-    this.mapZoomY = Math.max(140, Math.min(3400, this.mapZoomY * factor));
+    this.mapZoomY = Math.max(140, Math.min(3800, this.mapZoomY * factor));
   }
 
   /** Re-centers the interactive overhead map camera on the full 2 km × 2 km Proving Ground (or vehicle if requested). */
@@ -1102,7 +1102,7 @@ export class EngineCore {
     } else {
       this.mapPanX = 0;
       this.mapPanZ = 0;
-      this.mapZoomY = 2250;
+      this.mapZoomY = 2500;
     }
   }
 
@@ -2459,7 +2459,7 @@ export class EngineCore {
         if (this.lastPinchDist > 10 && distNow > 10) {
           const ratio = this.lastPinchDist / distNow;
           if (this.overheadMapMode) {
-            this.mapZoomY = Math.max(140, Math.min(3400, this.mapZoomY * ratio));
+            this.mapZoomY = Math.max(140, Math.min(3800, this.mapZoomY * ratio));
           } else {
             this.orbitDist = Math.max(3.2, Math.min(16, this.orbitDist * ratio));
             this.userDragTimer = 3.0;
@@ -2501,7 +2501,7 @@ export class EngineCore {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       if (this.overheadMapMode) {
-        this.mapZoomY = Math.max(140, Math.min(3400, this.mapZoomY + e.deltaY * 1.1));
+        this.mapZoomY = Math.max(140, Math.min(3800, this.mapZoomY + e.deltaY * 1.1));
         this.renderDirty = true;
         return;
       }
