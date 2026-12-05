@@ -510,7 +510,7 @@ export class SoundEngine {
     const clampedDt = Math.min(Math.max(dt, 0.004), 0.05);
     const rawRpm = Math.max(750, Math.min(P.redlineRpm + 200, tel.rpm));
     // Clamp RPM delta spikes during frame drops on mobile so pitch never stutters or crackles
-    const maxStep = Math.min(450, 4200 * clampedDt);
+    const maxStep = Math.min(950, 12500 * clampedDt);
     const rpmDiff = rawRpm - this.smoothedRpm;
     this.smoothedRpm += Math.max(-maxStep, Math.min(maxStep, rpmDiff));
     const rpm = this.smoothedRpm;
@@ -616,9 +616,9 @@ export class SoundEngine {
 
     // Rev-limiter crack near redline
     if (this.revLimiterCooldown > 0) this.revLimiterCooldown -= dt;
-    if (rpm > P.redlineRpm - 180 && throttle > 0.7 && this.revLimiterCooldown <= 0) {
+    if (rpm > P.redlineRpm - 210 && throttle > 0.55 && this.revLimiterCooldown <= 0) {
       this.triggerPop(t, 0.45, 290);
-      this.revLimiterCooldown = 0.14;
+      this.revLimiterCooldown = 0.105;
     }
 
     // 6. Tire screech modulated by lateral slip & hard braking

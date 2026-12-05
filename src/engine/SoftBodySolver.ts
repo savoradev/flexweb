@@ -69,11 +69,11 @@ export interface ZoneParams {
 export const DEFAULT_ZONES: ZoneParams[] = [
   /* 0: Cabin          */ { spring: 4.5e6, damp: 9600, plasticThreshold: 0.009, hardening: 0.20, breakStrain: 0 },
   /* 1: Longeron       */ { spring: 3.5e6, damp: 8600, plasticThreshold: 0.015, hardening: 0.24, breakStrain: 0 },
-  /* 2: Crumple        */ { spring: 1.75e6, damp: 7800, plasticThreshold: 0.0075, hardening: 0.09, breakStrain: 0 },
+  /* 2: Crumple        */ { spring: 1.45e6, damp: 7400, plasticThreshold: 0.0062, hardening: 0.08, breakStrain: 0 },
   /* 3: Fender         */ { spring: 4.8e5, damp: 2800, plasticThreshold: 0.0048, hardening: 0.07, breakStrain: 0 },
   /* 4: Hood           */ { spring: 5.4e5, damp: 8800, plasticThreshold: 0.0058, hardening: 0.12, breakStrain: 0 },
   /* 5: Trunk          */ { spring: 1.45e6, damp: 6500, plasticThreshold: 0.020, hardening: 0.22, breakStrain: 0 },
-  /* 6: Bumper         */ { spring: 1.65e6, damp: 10800, plasticThreshold: 0.030, hardening: 0.42, breakStrain: 0 },
+  /* 6: Bumper         */ { spring: 1.40e6, damp: 9600, plasticThreshold: 0.018, hardening: 0.22, breakStrain: 0 },
   /* 7: Hinge          */ { spring: 1.9e6, damp: 2800, plasticThreshold: 0.048, hardening: 0.0, breakStrain: 0.42 },
   /* 8: Latch          */ { spring: 6.0e5, damp: 1650, plasticThreshold: 0.025, hardening: 0.0, breakStrain: 0.14 },
   /* 9: Suspension     */ { spring: 3.4e6, damp: 3200, plasticThreshold: 0.032, hardening: 0.65, breakStrain: 0.28 },

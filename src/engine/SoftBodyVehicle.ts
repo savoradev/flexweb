@@ -174,7 +174,7 @@ export interface VehicleHandlingConfig {
 export const DEFAULT_HANDLING_CONFIG: VehicleHandlingConfig = {
   frontLateralGrip: 1.06,
   rearLateralGrip: 1.02,
-  driftRearGripMultiplier: 0.52,
+  driftRearGripMultiplier: 0.46,
   handbrakeRearGripMultiplier: 0.24,
   weightTransferFactor: 0.42,
   frontCorneringStiffness: 9.0,
@@ -408,6 +408,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   private gear: 1 | -1 = 1;
   private autoGear = 1;
   private engineRpm = 850;
+  private readonly baseRedlineRpm: number;
+  private readonly drivetrainRpmScale: number;
+  private revLimiterPhase = 0;
   private speed = 0;
   private prevSpeed = 0;
   private gFiltered = 0;
@@ -420,6 +423,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   private rightImpacted = false;
   private readonly doorAngle = new Float32Array(2);
   private readonly doorAngVel = new Float32Array(2);
+  private readonly doorHyperExt = new Float32Array(2);
   private readonly doorDent = new Float32Array(16);
   private readonly detachedPool: DetachedPartSlot[] = createDetachedPartPool();
   private readonly debrisQueryIds = new Int32Array(16);
@@ -545,6 +549,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.profile = src.profile;
     const P = this.profile;
     const isMidRear = /mclaren|p1|ferrari|lamborghini|mid.?engine/i.test(src.name);
+    const isMuscleCar = /dodge|challenger|demon|hemi|hellcat/i.test(src.name);
+    this.baseRedlineRpm = isMidRear ? 8500 : isMuscleCar ? 6600 : 7200;
+    this.drivetrainRpmScale = isMidRear ? 3.85 : isMuscleCar ? 3.05 : 3.35;
 
     // ------------------------------------------------------------ lattice
     const nodes: SolverBuildNode[] = [];
@@ -1054,10 +1061,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
     const isCoreBody = (i: number) => nodes[i].group === NODE_BODY;
 
-    // 1. Hood: hinged at LEFT & RIGHT cowl corners (Zone.Hinge), front latches (Zone.Latch) pop open on medium crashes
+    // 1. Hood: hinged at LEFT & RIGHT cowl corners (unbreakable hinges), front latches pop open on medium crashes
     const hood: PartState = { name: 'hood', label: 'Hood', group: DeformGroup.Hood, beams: [], hingeBeams: [], latchBeams: [], state: 'attached' };
-    attach(hood, hoodGrid[0][0], 3, Zone.Hinge, 'hinge', 0, 1.55, 1.8, 2.2, isCoreBody, 2.60);
-    attach(hood, hoodGrid[0][hoodCols - 1], 3, Zone.Hinge, 'hinge', 0, 1.55, 1.8, 2.2, isCoreBody, 2.60);
+    attach(hood, hoodGrid[0][0], 3, Zone.Hinge, 'hinge', BEAM_UNBREAKABLE, 1.55, 1.8, 2.2, isCoreBody, 3.0);
+    attach(hood, hoodGrid[0][hoodCols - 1], 3, Zone.Hinge, 'hinge', BEAM_UNBREAKABLE, 1.55, 1.8, 2.2, isCoreBody, 3.0);
     for (let c = 0; c < hoodCols; c++) {
       attach(hood, hoodGrid[hoodRows - 1][c], 2, Zone.Latch, 'latch', 0, 1.0, 1.4, 1.0, isCoreBody, 1.15);
     }
@@ -1069,7 +1076,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     // 2. Trunk: hinged at front deck (Zone.Hinge), latched at rear tail (Zone.Latch)
     const trunk: PartState = { name: 'trunk', label: 'Trunk', group: DeformGroup.Trunk, beams: [], hingeBeams: [], latchBeams: [], state: 'attached' };
     for (let c = 0; c < 3; c++) {
-      attach(trunk, trunkGrid[0][c], 3, Zone.Hinge, 'hinge', 0, 1.5, 2.2, 2.2, isCoreBody, 2.20);
+      attach(trunk, trunkGrid[0][c], 3, Zone.Hinge, 'hinge', 0, 1.5, 2.2, 2.2, isCoreBody, 3.20);
     }
     for (let r = 1; r < 3; r++) {
       for (let c = 0; c < 3; c++) {
@@ -1077,7 +1084,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
     }
 
-    // 3. Front Bumper: left (i=0,1), center (i=2), and right (i=3,4) mounts — hangs from one intact side before full tear-off
+    // 3. Front Bumper: left (i=0,1), center (i=2), and right (i=3,4) mounts — crumples with nose before tearing
     const bf: PartState = {
       name: 'bumperF', label: 'Front bumper', group: DeformGroup.BumperF,
       beams: [], hingeBeams: [], latchBeams: [], leftBeams: [], rightBeams: [], state: 'attached',
@@ -1092,10 +1099,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const isCenter = i === 2;
         const pScale = isCenter ? 1.30 : 1.15;
         const role = isCenter ? 'mount' : 'latch';
-        const b1 = attachDirect(bf, nL, floorTargets[i], Zone.Bumper, 0, 1.55, 1.85, pScale, role);
-        const b2 = attachDirect(bf, nL, midTargets[i], Zone.Bumper, 0, 1.45, 1.85, pScale, role);
-        const b3 = attachDirect(bf, nH, midTargets[i], Zone.Bumper, 0, 1.55, 1.85, pScale, role);
-        const b4 = attachDirect(bf, nH, beltTargets[i], Zone.Bumper, 0, 1.40, 1.85, pScale, role);
+        const b1 = attachDirect(bf, nL, floorTargets[i], Zone.Bumper, 0, 1.55, 1.85, pScale, role, 1.70);
+        const b2 = attachDirect(bf, nL, midTargets[i], Zone.Bumper, 0, 1.45, 1.85, pScale, role, 1.70);
+        const b3 = attachDirect(bf, nH, midTargets[i], Zone.Bumper, 0, 1.55, 1.85, pScale, role, 1.70);
+        const b4 = attachDirect(bf, nH, beltTargets[i], Zone.Bumper, 0, 1.40, 1.85, pScale, role, 1.70);
         for (const bid of [b1, b2, b3, b4]) {
           if (bid < 0) continue;
           if (i < 2) bf.leftBeams!.push(bid); // i=0,1 is right-side (-X), i=3,4 is left-side (+X)
@@ -1104,28 +1111,27 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
     }
 
-    // 4. Rear Bumper: isolated on head-on, hangs from intact corner or detaches on rear crashes
+    // 4. Rear Bumper: isolated on head-on, crumples & hangs before full rear tear-off
     const br: PartState = {
       name: 'bumperR', label: 'Rear bumper', group: DeformGroup.BumperR,
       beams: [], hingeBeams: [], latchBeams: [], leftBeams: [], rightBeams: [], state: 'attached',
     };
     for (let i = 0; i < bumperR.length; i++) {
       const isCenter = i === 2;
-      const ids = attach(br, bumperR[i], 3, Zone.Bumper, isCenter ? 'mount' : 'latch', 0, 1.8, 2.5, isCenter ? 1.6 : 1.35, isCoreBody);
+      const ids = attach(br, bumperR[i], 3, Zone.Bumper, isCenter ? 'mount' : 'latch', 0, 1.8, 2.5, isCenter ? 1.6 : 1.35, isCoreBody, 1.70);
       if (i < 2) br.leftBeams!.push(...ids);
       else if (i > 2) br.rightBeams!.push(...ids);
     }
 
-    // 5. Left & Right Doors: front A-pillar hinges (c = 0, Zone.Hinge) + rear B-pillar latches (c = 3, Zone.Latch)
-    //    Medium side/offset crash pops latches -> door swings open ('unlatched'); severe T-bone shears hinges -> door tears off ('detached')!
+    // 5. Left & Right Doors: front A-pillar hinges (c = 0, unbreakable until hyper-extended) + rear B-pillar latches (c = 3, Zone.Latch)
     const wireDoorAttachments = (part: PartState, door: { low: number[]; high: number[] }, sideGrp: DeformGroup, sideSign: 1 | -1) => {
       const isSideNode = (i: number) => nodes[i].group === sideGrp;
       const isInnerCabinFloor = (i: number) => nodes[i].group === NODE_BODY && nodes[i].y < P.floorY + 0.25 && nodes[i].x * sideSign >= -0.05;
-      // Front A-pillar hinge column (c = 0) — strong steel hinge bolts resist tearing except on extreme T-bone
-      attach(part, door.low[0], 2, Zone.Hinge, 'hinge', 0, 1.05, 1.5, 1.15, isSideNode, 2.40);
-      attach(part, door.high[0], 2, Zone.Hinge, 'hinge', 0, 1.05, 1.5, 1.15, isSideNode, 2.40);
-      attach(part, door.low[0], 2, Zone.Hinge, 'hinge', 0, 0.75, 1.5, 1.15, isInnerCabinFloor, 2.40);
-      attach(part, door.high[0], 2, Zone.Hinge, 'hinge', 0, 0.70, 1.5, 1.15, isInnerCabinFloor, 2.40);
+      // Front A-pillar hinge column (c = 0) — stays intact through frontal & closed-door crashes; only breaks when forced past stop
+      attach(part, door.low[0], 2, Zone.Hinge, 'hinge', BEAM_UNBREAKABLE, 1.05, 1.5, 1.15, isSideNode, 2.80);
+      attach(part, door.high[0], 2, Zone.Hinge, 'hinge', BEAM_UNBREAKABLE, 1.05, 1.5, 1.15, isSideNode, 2.80);
+      attach(part, door.low[0], 2, Zone.Hinge, 'hinge', BEAM_UNBREAKABLE, 0.75, 1.5, 1.15, isInnerCabinFloor, 2.80);
+      attach(part, door.high[0], 2, Zone.Hinge, 'hinge', BEAM_UNBREAKABLE, 0.70, 1.5, 1.15, isInnerCabinFloor, 2.80);
       // Rear B-pillar latch column (c = 3) — pops on medium side/frontal crash so door swings open
       attach(part, door.low[doorCols - 1], 2, Zone.Latch, 'latch', 0, 0.95, 1.4, 0.95, isSideNode, 1.25);
       attach(part, door.high[doorCols - 1], 2, Zone.Latch, 'latch', 0, 0.95, 1.4, 0.95, isSideNode, 1.25);
@@ -1175,12 +1181,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       // Dedicated spindle/hub JBeam node at wheel outer track (catches offset barriers, curbs & poles)
       const hubNode = addNode(x, wRadius + 0.04, z, 11.5, NODE_SUSPENSION, Zone.Suspension, 0.135, 0.85);
       const suspBeams = [
-        addBeam(hubNode, stations[s0][floorLane], Zone.Suspension, BEAM_COLLIDE, 1.0, 1.1, 1.0, 1.05),     // 0: lower front wishbone
-        addBeam(hubNode, stations[s0 + 1][floorLane], Zone.Suspension, BEAM_COLLIDE, 1.0, 1.1, 1.0, 1.05), // 1: lower rear wishbone
-        addBeam(hubNode, stations[s0][midLane], Zone.Suspension, 0, 0.85, 1.1, 0.95, 1.0),                 // 2: upper front strut
-        addBeam(hubNode, stations[s0 + 1][midLane], Zone.Suspension, 0, 0.85, 1.1, 0.95, 1.0),             // 3: upper rear strut
-        addBeam(hubNode, stations[s0][1], Zone.Suspension, 0, 0.95, 1.2, 1.05, 1.10),                      // 4: front tie-rod / subframe link
-        addBeam(hubNode, stations[s0 + 1][1], Zone.Suspension, 0, 0.95, 1.2, 1.05, 1.10),                  // 5: rear track-rod / subframe link
+        addBeam(hubNode, stations[s0][floorLane], Zone.Suspension, BEAM_COLLIDE, 1.0, 1.1, 1.0, 1.35),     // 0: lower front wishbone
+        addBeam(hubNode, stations[s0 + 1][floorLane], Zone.Suspension, BEAM_COLLIDE, 1.0, 1.1, 1.0, 1.35), // 1: lower rear wishbone
+        addBeam(hubNode, stations[s0][midLane], Zone.Suspension, 0, 0.85, 1.1, 0.95, 1.30),                 // 2: upper front strut
+        addBeam(hubNode, stations[s0 + 1][midLane], Zone.Suspension, 0, 0.85, 1.1, 0.95, 1.30),             // 3: upper rear strut
+        addBeam(hubNode, stations[s0][1], Zone.Suspension, 0, 0.95, 1.2, 1.05, 1.40),                      // 4: front tie-rod / subframe link
+        addBeam(hubNode, stations[s0 + 1][1], Zone.Suspension, 0, 0.95, 1.2, 1.05, 1.40),                  // 5: rear track-rod / subframe link
       ].filter((id) => id >= 0);
       wheelPlans.push({ left: lefts[w], z, x, wRadius, wn, ww, hubNode, suspBeams, customW });
     }
@@ -1589,6 +1595,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.doorAngle.fill(0);
     this.doorAngVel.fill(0);
     this.doorDent.fill(0);
+    this.doorHyperExt.fill(0);
     this.panelPrevValid = false;
     this.frontContactNow = false;
     this.steerAngle = 0;
@@ -1596,6 +1603,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.autoGear = 1;
     this.manualGear = 1;
     this.engineRpm = 850;
+    this.revLimiterPhase = 0;
     this.speed = safeSpeed;
     this.prevSpeed = safeSpeed;
     this.gFiltered = 0;
@@ -1877,26 +1885,36 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
     }
 
-    // ---- 7-speed transmission, realistic redline rev-limiter fuel cut & engine damage power loss
+    // ---- 7-speed transmission, rear-wheel-coupled redline rev-limiter & engine damage power loss
     const gRatio = this.gear === -1 ? GEAR_RATIOS[0] : GEAR_RATIOS[Math.max(0, Math.min(6, this.autoGear - 1))];
-    const isSupercar = this.profile.width > 1.98 && this.profile.height < 1.25;
-    const isMuscle = this.totalMass > 1750;
-    const baseRedline = isSupercar ? 8000 : isMuscle ? 6800 : 7600;
-    const effectiveRedline = baseRedline * Math.max(0.45, 1 - this.engineDmg * 0.42);
-    const rpmScale = isSupercar ? 3.2 : isMuscle ? 2.75 : 2.95;
-    const wheelRpmNow = (Math.abs(vForward) / Math.max(0.25, this.profile.wheelRadius)) * (60 / (2 * Math.PI));
-    const coupledRpmNow = 850 + wheelRpmNow * gRatio * rpmScale;
-    const peakRpmNow = Math.max(this.engineRpm, coupledRpmNow);
+    const effectiveRedline = this.baseRedlineRpm * Math.max(0.45, 1 - this.engineDmg * 0.42);
+    const gearRedlineOmega = Math.max(25, ((effectiveRedline - 850) / (gRatio * this.drivetrainRpmScale)) * ((2 * Math.PI) / 60));
+    const rwL = this.wheels[2];
+    const rwR = this.wheels[3];
+    const omL = !rwL.detached ? Math.abs(rwL.omega) : -1;
+    const omR = !rwR.detached ? Math.abs(rwR.omega) : -1;
+    let drivenOmegaNow = Math.abs(vForward) / Math.max(0.25, this.profile.wheelRadius);
+    if (omL >= 0 && omR >= 0) {
+      drivenOmegaNow = 0.35 * (0.5 * (omL + omR)) + 0.65 * Math.max(omL, omR);
+    } else if (omL >= 0) {
+      drivenOmegaNow = omL;
+    } else if (omR >= 0) {
+      drivenOmegaNow = omR;
+    }
+    const coupledRpmNow = 850 + drivenOmegaNow * (60 / (2 * Math.PI)) * gRatio * this.drivetrainRpmScale;
 
-    // Realistic hard rev-limiter: tapers fuel over the last 180 RPM and cuts to 0 drive force at redline!
+    // Realistic hard rev-limiter with drift-throttle hold at redline
     let revLimitFactor = 1.0;
-    if (peakRpmNow >= effectiveRedline - 180) {
-      revLimitFactor = Math.max(0, (effectiveRedline - peakRpmNow) / 180);
+    if (coupledRpmNow >= effectiveRedline - 140) {
+      revLimitFactor = Math.max(0, (effectiveRedline + 40 - coupledRpmNow) / 180);
+      if (drive > 0.45 && absBeta > 0.18 && coupledRpmNow <= effectiveRedline + 60) {
+        revLimitFactor = Math.max(0.18, revLimitFactor);
+      }
     }
 
     const rpmNorm = Math.max(0, Math.min(1, (this.engineRpm - 850) / Math.max(1000, effectiveRedline - 850)));
     const torqueCurve = 0.68 + 0.36 * Math.sin(rpmNorm * Math.PI * 0.92);
-    const clutchFactor = this.shiftTimer > 0 ? 0.08 : this.shiftKickTimer > 0 ? 1.18 : 1.0;
+    const clutchFactor = this.shiftTimer > 0 ? 0.28 : this.shiftKickTimer > 0 ? 1.18 : 1.0;
     let enginePowerFactor = 1.0;
     if (this.engineStalled) {
       enginePowerFactor = 0;
@@ -1916,9 +1934,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     if (coupledRpmNow > effectiveRedline + 60 && !this.lateralSledActive) {
       driveForce -= Math.sign(vForward || this.gear) * Math.min(3600, (coupledRpmNow - effectiveRedline) * 4.5);
     }
-    // Gentle realistic free-roll engine compression drag (no artificial auto-braking when releasing throttle!)
-    if (this.gear === 1 && drive < 0.02 && brakeIn < 0.02 && vForward > 4.0 && !this.lateralSledActive) {
-      driveForce -= gRatio * (20 + vForward * 1.5);
+    // Progressive engine compression braking when lifting throttle in forward gears (balanced to decelerate without lift-off spin)
+    if (this.gear === 1 && drive < 0.05 && brakeIn < 0.02 && vForward > 3.0 && !this.lateralSledActive) {
+      driveForce -= gRatio * (35 + rpmNorm * 65);
     }
     const massShare = this.totalMass / 4;
     const nomWheelLoad = massShare * 9.81;
@@ -2296,17 +2314,21 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const hbLatScale = this.handbrakeFilt > 0.005
           ? (1 - this.handbrakeFilt * (1 - H.handbrakeRearGripMultiplier))
           : 1.0;
-        // Static-to-kinetic tire friction transition:
-        // Normal grippy cornering keeps 100% static rear grip; once rear traction genuinely breaks
-        // (wheelspin |kappa| > 0.14 or deep rear slip > 14°), kinetic sliding progressively lowers grip toward driftRearGripMultiplier.
-        const spinBreak = Math.max(0, Math.min(1, (Math.abs(W.slipRatio) - 0.14) / 0.34));
-        const slideBreak = Math.max(0, Math.min(1, (Math.max(absBeta, Math.abs(slipAngle)) - 0.24) / 0.34));
-        const powerSlide = drive > 0.55
-          ? Math.max(0, Math.min(1, (Math.abs(drive) - 0.55) / 0.45)) *
-            Math.max(spinBreak, slideBreak, (!this.tcsEnabled && Math.abs(inp.steer) > 0.60 ? 0.65 : 0))
-          : slideBreak * 0.55;
-        const tcsDamp = this.tcsEnabled && slideBreak < 0.35 ? 0.25 : 1.0;
-        const kineticScale = 1 - Math.min(1, Math.max(spinBreak * 0.85, powerSlide)) * tcsDamp * (1 - H.driftRearGripMultiplier);
+        // Static-to-kinetic tire friction transition with strong Throttle ON vs OFF contrast:
+        // Pressing throttle while sliding spins rear wheels & unlocks drift grip (driftRearGripMultiplier);
+        // releasing throttle stops wheelspin quickly and restores rear grip so the car straightens/decelerates.
+        const spinBreak = Math.max(0, Math.min(1, (Math.abs(W.slipRatio) - 0.12) / 0.36));
+        const slideBreak = Math.max(0, Math.min(1, (Math.max(absBeta, Math.abs(slipAngle)) - 0.20) / 0.32));
+        const throttleDrive = drive > 0.12 ? Math.min(1, (drive - 0.12) / 0.65) : 0;
+        let kineticScale: number;
+        if (throttleDrive > 0) {
+          const powerSlide = throttleDrive * Math.max(spinBreak, slideBreak * 0.95, (!this.tcsEnabled && Math.abs(inp.steer) > 0.55 ? 0.68 : 0));
+          const tcsDamp = this.tcsEnabled && absBeta < 0.22 ? 0.20 : 1.0;
+          kineticScale = 1 - Math.min(1, Math.max(spinBreak * 0.90, powerSlide)) * tcsDamp * (1 - H.driftRearGripMultiplier);
+        } else {
+          const coastBreak = Math.max(spinBreak * 0.45, slideBreak * 0.14);
+          kineticScale = 1 - coastBreak * (1 - H.driftRearGripMultiplier);
+        }
         rearGripScale = Math.min(hbLatScale, kineticScale);
       }
 
@@ -2336,17 +2358,22 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const axDmg = this.axleDmg[w];
       const effDenom = Math.max(Math.abs(vLong), 2.5);
       const FxPeak = Fmax * H.longitudinalPeakFactor;
-      let kappa = Math.max(-1.2, Math.min(1.2, (W.omega * effRadius - vLong) / effDenom));
+      let kappa = W.driven
+        ? Math.max(-1.5, Math.min(2.2, (W.omega * effRadius - vLong) / effDenom))
+        : Math.max(-1.2, Math.min(1.2, (W.omega * effRadius - vLong) / effDenom));
 
       let df = 0;
       if (W.driven) {
         const halfShaftFactor = axDmg > 0.78 ? 0 : Math.max(0.15, 1 - axDmg * 0.88);
         df = driveForce * 0.5 * halfShaftFactor;
         if (this.tcsEnabled && !hbActiveGlobal && Math.abs(drive) > 0.12) {
-          const tractionCap = FxPeak * 0.96;
-          if (Math.abs(df) > tractionCap) {
-            this.tcsActive = true;
-            df = Math.sign(df) * tractionCap;
+          const driftTcsRelax = absBeta > 0.22 ? Math.min(1, (absBeta - 0.22) / 0.12) : 0;
+          if (driftTcsRelax < 1) {
+            const tractionCap = FxPeak * (0.96 + driftTcsRelax * 1.4);
+            if (Math.abs(df) > tractionCap) {
+              if (driftTcsRelax < 0.5) this.tcsActive = true;
+              df = Math.sign(df) * tractionCap;
+            }
           }
         }
         if (this.escActive && Math.abs(drive) > 0.2) {
@@ -2378,12 +2405,25 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         Fx = -Math.sign(vLong) * Math.min(this.maxBrakeForce, longCancel);
       } else if (this.lateralSledActive) {
         W.omega *= 1 - 2 * h;
-        kappa = Math.max(-1.2, Math.min(1.2, (W.omega * effRadius - vLong) / effDenom));
+        kappa = W.driven
+          ? Math.max(-1.5, Math.min(2.2, (W.omega * effRadius - vLong) / effDenom))
+          : Math.max(-1.2, Math.min(1.2, (W.omega * effRadius - vLong) / effDenom));
         Fx = 0;
       } else {
+        const latSat = Math.min(0.75, Math.abs(slipAngle) * 1.15);
+        const driveWheelspinActive = W.driven && drive > 0.12;
+        const driftBreakBoost =
+          driveWheelspinActive && (absBeta > 0.16 || Math.abs(slipAngle) > 0.18 || (!this.tcsEnabled && Math.abs(inp.steer) > 0.50))
+            ? Math.min(1, (drive - 0.10) / 0.60)
+            : 0;
+        const fxResistScale = driveWheelspinActive
+          ? Math.max(0.24, (1 - latSat * 0.58) * (1 - driftBreakBoost * 0.40) * (0.55 + 0.45 * rearGripScale))
+          : 1.0;
+        const fxTireGround = FxPeak * fxResistScale;
+
         const bxL = H.longitudinalStiffness * kappa;
-        const fxPrev = FxPeak * Math.sin(1.26 * Math.atan(bxL));
-        const kSlope = (FxPeak * 1.26 * H.longitudinalStiffness) / (1 + bxL * bxL);
+        const fxPrev = fxTireGround * Math.sin(1.26 * Math.atan(bxL));
+        const kSlope = (fxTireGround * 1.26 * H.longitudinalStiffness) / (1 + bxL * bxL);
         const dFxDOmega = Math.max(0, (kSlope * effRadius) / effDenom);
         const denom = wheelInertia + dFxDOmega * effRadius * h;
         let nextOmega = W.omega + ((df * effRadius - fxPrev * effRadius) * h) / denom;
@@ -2400,13 +2440,23 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           }
         }
         const targetOmega = vLong / Math.max(0.18, effRadius);
-        const maxSpin = Math.max(Math.abs(targetOmega) + (this.tcsEnabled ? 8 : 32), this.tcsEnabled ? 42 : 85);
+        const allowFullDriftSpin = W.driven && (!this.tcsEnabled || absBeta > 0.22);
+        const maxSpin = allowFullDriftSpin
+          ? Math.max(Math.abs(targetOmega) + 28, gearRedlineOmega * 1.04)
+          : Math.max(Math.abs(targetOmega) + (this.tcsEnabled ? 8 : 32), this.tcsEnabled ? 42 : gearRedlineOmega * 1.04);
         if (nextOmega > maxSpin) nextOmega = maxSpin;
         else if (nextOmega < -maxSpin) nextOmega = -maxSpin;
+        if (W.driven && drive > 0.25 && Math.abs(nextOmega) >= gearRedlineOmega * 0.97) {
+          const revBounce = gearRedlineOmega * (0.985 + 0.015 * Math.sin(this.revLimiterPhase * Math.PI * 2));
+          nextOmega = Math.sign(nextOmega) * Math.min(Math.abs(nextOmega), revBounce);
+        }
         W.omega = Number.isFinite(nextOmega) ? nextOmega : 0;
-        kappa = Math.max(-1.2, Math.min(1.2, (W.omega * effRadius - vLong) / effDenom));
+        kappa = W.driven
+          ? Math.max(-1.5, Math.min(2.2, (W.omega * effRadius - vLong) / effDenom))
+          : Math.max(-1.2, Math.min(1.2, (W.omega * effRadius - vLong) / effDenom));
 
-        Fx = FxPeak * Math.sin(1.26 * Math.atan(H.longitudinalStiffness * kappa));
+        const fxAvail = W.driven ? FxPeak * (0.58 + 0.42 * rearGripScale) : FxPeak;
+        Fx = fxAvail * Math.sin(1.26 * Math.atan(H.longitudinalStiffness * kappa));
         // Low-speed hill/stop hold with foot brake or zero-speed creep prevention
         if (brk > 0 && Math.abs(drive) < 0.05 && Math.abs(vLong) < 2.0 && Math.abs(W.omega) < 1.5 && Math.abs(vLong) > 1e-4) {
           const minHold = Math.min(brk, FxPeak);
@@ -2421,7 +2471,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
       // ---- Combined-Slip Friction Ellipse: front retains crisp lateral bite; rear wheelspin frees tail smoothly
       const FmaxLong = Math.max(FxPeak, 1);
-      const longLatDrop = W.front ? 0.52 : 0.58;
+      const longLatDrop = W.front ? 0.52 : 0.68;
       const FmaxLat = Math.max(FmaxLatBase * (1 - Math.min(longLatDrop, Math.abs(kappa) * longLatDrop)), 1);
       if (FmaxLong > 1 && FmaxLat > 1) {
         const nx = Fx / FmaxLong;
@@ -2429,7 +2479,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const ellip = Math.sqrt(nx * nx + ny * ny);
         if (ellip > 1.0) {
           const invE = 1.0 / ellip;
-          const fxDriftFloor = (W.driven && !this.tcsEnabled && drive > 0.50 && absBeta > 0.20) ? Fx * 0.78 : 0;
+          const fxDriftFloor = (W.driven && drive > 0.15 && absBeta > 0.18) ? Fx * Math.min(0.86, 0.58 + drive * 0.28) : 0;
           Fx *= invE;
           if (Math.abs(fxDriftFloor) > Math.abs(Fx)) Fx = fxDriftFloor;
           Fy *= invE;
@@ -2826,7 +2876,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             fOut += ((restOut - 0.03) - curOut) * 3800 - Math.min(0, relOutV) * 120;
           }
           const maxOut = restOut + 0.85 * arm;
-          if (curOut > maxOut) {
+          if (curOut > maxOut && S.cObstacle[ni] === 0 && this.doorAngle[dSide] <= 1.05 && this.doorHyperExt[dSide] <= 0.08) {
             fOut -= (curOut - maxOut) * 3200 + Math.max(0, relOutV) * 110;
           }
           const cf = sideSign * Math.max(-420, Math.min(420, fOut));
@@ -2956,24 +3006,41 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       this.shiftKickTimer = Math.max(0, this.shiftKickTimer - safeDt);
     }
 
-    const isHighRev = this.telemetry.midRearEngine;
-    const redlineRpm = isHighRev ? 8500 : 7200;
-    const rpmScale = isHighRev ? 3.85 : 3.35;
+    const redlineRpm = this.baseRedlineRpm;
+    const rpmScale = this.drivetrainRpmScale;
     const kmh = Math.abs(this.speed) * 3.6;
     const gIdx = Math.max(0, Math.min(6, this.autoGear - 1));
-    const wheelRpm = (kmh / 3.6) / Math.max(0.25, this.profile.wheelRadius) * (60 / (2 * Math.PI));
-    const coupledRpm = 850 + wheelRpm * GEAR_RATIOS[gIdx] * rpmScale;
+    const chassisWheelRpm = (kmh / 3.6) / Math.max(0.25, this.profile.wheelRadius) * (60 / (2 * Math.PI));
+    const wRL = this.wheels[2], wRR = this.wheels[3];
+    const omRL = !wRL.detached ? Math.abs(wRL.omega) : -1;
+    const omRR = !wRR.detached ? Math.abs(wRR.omega) : -1;
+    let drivenOmegaAvg = chassisWheelRpm * (2 * Math.PI / 60);
+    if (omRL >= 0 && omRR >= 0) {
+      drivenOmegaAvg = 0.35 * (0.5 * (omRL + omRR)) + 0.65 * Math.max(omRL, omRR);
+    } else if (omRL >= 0) {
+      drivenOmegaAvg = omRL;
+    } else if (omRR >= 0) {
+      drivenOmegaAvg = omRR;
+    }
+    const drivenWheelRpm = drivenOmegaAvg * (60 / (2 * Math.PI));
+    const chassisRpm = 850 + chassisWheelRpm * GEAR_RATIOS[gIdx] * rpmScale;
+    const drivenRpm = 850 + drivenWheelRpm * GEAR_RATIOS[gIdx] * rpmScale;
+    const inDriftOrSpin = Math.abs(this.bodyBetaFilt) > 0.20 || drivenWheelRpm > chassisWheelRpm * 1.22 + 55;
     const autoForwardActive =
       (this.transmissionMode === 'auto' && this.gear === 1) ||
       (this.transmissionMode === 'semi' && this.manualGear > 0);
     if (autoForwardActive && this.shiftTimer <= 0 && !this.engineStalled) {
-      const upshiftRpm = this.input.throttle > 0.65 ? redlineRpm - 320 : redlineRpm * 0.74;
+      const upshiftRpm = inDriftOrSpin
+        ? (this.autoGear === 1 ? redlineRpm * 0.56 : redlineRpm * 0.84)
+        : (this.input.throttle > 0.65 ? redlineRpm - 320 : redlineRpm * 0.74);
       const downshiftRpm = this.input.throttle > 0.75 ? redlineRpm * 0.56 : redlineRpm * 0.34;
-      if (this.autoGear < 7 && coupledRpm > upshiftRpm) {
+      const needDriftKickdown =
+        inDriftOrSpin && this.input.throttle > 0.72 && this.autoGear > 2 && chassisRpm < redlineRpm * 0.45 && drivenRpm < redlineRpm * 0.68;
+      if (this.autoGear < 7 && chassisRpm > upshiftRpm) {
         this.autoGear++;
         this.shiftCount++;
         this.shiftTimer = 0.14;
-      } else if (this.autoGear > 1 && (coupledRpm < downshiftRpm || kmh < 8)) {
+      } else if (this.autoGear > 1 && (chassisRpm < downshiftRpm || kmh < 8 || needDriftKickdown)) {
         this.autoGear--;
         this.shiftCount++;
         this.shiftTimer = 0.11;
@@ -2986,14 +3053,21 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const newRatio = GEAR_RATIOS[activeGearIdx];
     const effectiveRedline = redlineRpm * Math.max(0.45, 1 - this.engineDmg * 0.42);
     const inNeutral = this.transmissionMode !== 'auto' && this.manualGear === 0;
-    const targetRpm = this.engineStalled
+    let targetRpm = this.engineStalled
       ? 0
       : this.shiftTimer > 0
         ? Math.max(1200, this.engineRpm * 0.92)
         : inNeutral
           ? 850 + this.input.throttle * (effectiveRedline - 950)
-          : 850 + wheelRpm * newRatio * rpmScale + this.input.throttle * (kmh < 6 ? 1600 : 260) * Math.max(0.2, 1 - this.engineDmg * 0.75);
-    this.engineRpm += (Math.min(effectiveRedline, targetRpm) - this.engineRpm) * 0.24;
+          : 850 + drivenWheelRpm * newRatio * rpmScale + this.input.throttle * (kmh < 8 ? 1400 : 280) * Math.max(0.2, 1 - this.engineDmg * 0.75);
+    if (!this.engineStalled && !inNeutral && this.shiftTimer <= 0 && targetRpm >= effectiveRedline - 90 && this.input.throttle > 0.45) {
+      this.revLimiterPhase += safeDt * 15.0;
+      targetRpm = effectiveRedline - ((this.revLimiterPhase % 1) < 0.35 ? 190 : 0);
+    } else {
+      this.revLimiterPhase = 0;
+    }
+    const rpmLerp = targetRpm > this.engineRpm ? 0.42 : 0.24;
+    this.engineRpm += (Math.min(effectiveRedline, targetRpm) - this.engineRpm) * rpmLerp;
 
     // ---- Roll-Over Roof / Pillar / Side-Panel Crush, Low-Bounce Asphalt Sliding & Clean Settling (zero-GC) ----
     const upY = this.frame[7];
@@ -3356,7 +3430,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
 
     // Zero-jelly rigid stamped-steel door solver (closed = locked to body frame, unlatched = single rigid
-    // hinge angle strictly clamped to 0°..58° around A-pillar pivot, preserving permanent inward side-impact dents).
+    // hinge angle clamped to 0°..58° by check-strap unless forced open past 1.95 rad by an obstacle, preserving permanent inward dents).
     const MAX_DOOR_RAD = 1.012; // 58 degrees
     for (let dSide = 0; dSide < 2; dSide++) {
       const doorPart = this.parts[dSide === 0 ? 4 : 5];
@@ -3385,7 +3459,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
               const lx = dxw * Xx + dyw * Xy + dzw * Xz;
               const inward = sideSign * (lx - rx); // negative = dented inward toward cabin
               if (inward < this.doorDent[dentSlot]) {
-                this.doorDent[dentSlot] = Math.max(-0.26, inward);
+                this.doorDent[dentSlot] = Math.max(-0.32, inward);
               }
             }
             const targetLx = rx + sideSign * this.doorDent[dentSlot];
@@ -3412,6 +3486,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
 
       // Unlatched door: compute ONE rigid hinge angle from rear latch nodes (no per-node twisting/jelly!)
+      let anyDoorObstacle = false;
+      for (let c = 1; c < nCols && !anyDoorObstacle; c++) {
+        for (let row = 0; row < 2; row++) {
+          const ni = row === 0 ? dNodes.low[c] : dNodes.high[c];
+          if (S.cObstacle[ni] !== 0) {
+            anyDoorObstacle = true;
+            break;
+          }
+        }
+      }
       let sumOut = 0, sumBack = 0;
       const startCol = Math.max(1, nCols - 2);
       for (let c = startCol; c < nCols; c++) {
@@ -3424,16 +3508,25 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           sumBack += hz - lz;
         }
       }
-      let measuredTheta = Math.atan2(sumOut, Math.max(0.10, sumBack));
-      if (measuredTheta < 0) measuredTheta = 0;
-      else if (measuredTheta > MAX_DOOR_RAD) measuredTheta = MAX_DOOR_RAD;
-
-      // Damped heavy-steel hinge dynamics with hard check-strap stops at 0° and 58°
       const curAngle = this.doorAngle[dSide];
+      const rawTheta = Math.abs(sumOut) < 1e-4 && Math.abs(sumBack) < 1e-4 ? curAngle : Math.atan2(sumOut, sumBack);
+      const obstacleForcingFwd = anyDoorObstacle && (rawTheta > 1.04 || (vForward < -1.2 && curAngle > 0.35));
+      const strapBroken = curAngle > MAX_DOOR_RAD + 0.04 || this.doorHyperExt[dSide] > 0.08;
+      const maxDoorAllow = obstacleForcingFwd || strapBroken ? 1.95 : MAX_DOOR_RAD;
+      let measuredTheta = rawTheta < 0 ? (rawTheta < -1.2 && curAngle > 1.1 ? maxDoorAllow : 0) : rawTheta;
+      if (measuredTheta > maxDoorAllow) measuredTheta = maxDoorAllow;
+
+      // Damped heavy-steel hinge dynamics with check-strap stop at 58° unless bent forward by an obstacle
       let angVel = this.doorAngVel[dSide] * 0.88 + (measuredTheta - curAngle) * 0.35;
+      if (anyDoorObstacle && vForward < -1.2 && curAngle > 0.35) {
+        angVel += Math.min(0.18, (-vForward) * 0.028);
+      }
       let nextAngle = curAngle + angVel;
       if (nextAngle <= 0) { nextAngle = 0; if (angVel < 0) angVel = 0; }
-      else if (nextAngle >= MAX_DOOR_RAD) { nextAngle = MAX_DOOR_RAD; if (angVel > 0) angVel = 0; }
+      else if (nextAngle >= maxDoorAllow) { nextAngle = maxDoorAllow; if (angVel > 0) angVel = 0; }
+      if (nextAngle > MAX_DOOR_RAD) {
+        this.doorHyperExt[dSide] = Math.max(this.doorHyperExt[dSide], nextAngle - MAX_DOOR_RAD);
+      }
       this.doorAngle[dSide] = nextAngle;
       this.doorAngVel[dSide] = angVel;
 
@@ -3459,8 +3552,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           const ty = oy + Xy * targetLx + Yy * restY + Zy * targetLz;
           const tz = oz + Xz * targetLx + Yz * restY + Zz * targetLz;
 
-          // Strong rigid-steel projection (0.97) completely eliminates jelly wobble
-          const blend = S.cObstacle[ni] ? 0.65 : 0.97;
+          // Strong rigid-steel projection (0.97) completely eliminates jelly wobble while letting caught doors bend forward
+          const blend = S.cObstacle[ni] ? (obstacleForcingFwd ? 0.35 : 0.65) : (obstacleForcingFwd ? 0.94 : 0.97);
           px[ni] += (tx - px[ni]) * blend;
           py[ni] += (ty - py[ni]) * blend;
           pz[ni] += (tz - pz[ni]) * blend;
@@ -3742,7 +3835,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       for (let k = 0; k < sb.length; k++) {
         if (flags[sb[k]] & BEAM_BROKEN) brokenSusp++;
       }
-      if (brokenSusp >= 4 || (S.cObstacle[W.hubNode] && S.lastImpact > 34.0 && brokenSusp >= 2)) {
+      if (brokenSusp >= 5 || (S.cObstacle[W.hubNode] && S.lastImpact > 38.0 && brokenSusp >= 3)) {
         for (let k = 0; k < sb.length; k++) flags[sb[k]] |= BEAM_BROKEN;
         W.detached = true;
         const hn = W.hubNode;
@@ -3785,21 +3878,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const p = this.parts[pIdx];
       if (p.state === 'detached') continue;
 
-      // Hood: V-folds, pops front latches -> lifts in wind ('unlatched'), tears off only on extreme catastrophic cowl hinge shear
+      // Hood: V-folds and pops front latches to lift/crumple on frontal impacts, staying hinged at the cowl (never detaches)
       if (p.group === DeformGroup.Hood) {
         if (!this.frontImpacted) {
           p.state = 'attached';
-          continue;
-        }
-        let hingeBroken = 0;
-        for (let k = 0; k < p.hingeBeams.length; k++) if (flags[p.hingeBeams[k]] & BEAM_BROKEN) hingeBroken++;
-        const hoodSevereDetach =
-          (p.hingeBeams.length > 0 && hingeBroken >= p.hingeBeams.length) ||
-          (this.frontContactNow && S.lastImpact > 46.0 && S.zoneDamageRatio(Zone.Crumple) > 0.65);
-        if (hoodSevereDetach) {
-          for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
-          p.state = 'detached';
-          this.detachPartToPool(pIdx);
           continue;
         }
         let latchBroken = 0;
@@ -3826,9 +3908,17 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         continue;
       }
 
-      // Doors: Stage 1 = latch pops on frontal/side crash -> A-pillar hinge swing ('unlatched'); Stage 2 = hinges shear ONLY on severe direct door T-bone
+      // Doors: Stage 1 = latch pops on frontal/side crash -> A-pillar hinge swing ('unlatched');
+      // Stage 2 = detaches ONLY if the already-open door gets bent forward past its hinge stop (>= 1.50 rad)
       if (p.group === DeformGroup.DoorL || p.group === DeformGroup.DoorR) {
         const isLeft = p.group === DeformGroup.DoorL;
+        const dSide = isLeft ? 0 : 1;
+        if (p.state === 'unlatched' && this.doorAngle[dSide] >= 1.50) {
+          for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
+          p.state = 'detached';
+          this.detachPartToPool(pIdx);
+          continue;
+        }
         const sideHit = isLeft ? this.leftImpacted : this.rightImpacted;
         if (!sideHit && !this.frontImpacted && p.state === 'attached') {
           p.state = 'attached';
@@ -3840,29 +3930,6 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             directDoorHit = true;
             break;
           }
-        }
-        let hingeBroken = 0;
-        for (let k = 0; k < p.hingeBeams.length; k++) {
-          const b = p.hingeBeams[k];
-          if (flags[b] & BEAM_BROKEN) {
-            hingeBroken++;
-          } else if (directDoorHit && sideHit) {
-            const r0 = rest0[b] || 1;
-            if (Math.abs(rest[b] - r0) / r0 > 0.12) {
-              flags[b] |= BEAM_BROKEN;
-              hingeBroken++;
-            }
-          }
-        }
-        if (
-          sideHit &&
-          directDoorHit &&
-          ((p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.5)) || S.lastImpact > 29.0)
-        ) {
-          for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
-          p.state = 'detached';
-          this.detachPartToPool(pIdx);
-          continue;
         }
         let latchBroken = 0;
         for (let k = 0; k < p.latchBeams.length; k++) {
@@ -3885,14 +3952,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
           p.state = 'unlatched';
           if (wasAttached) {
-            const dSide = isLeft ? 0 : 1;
-            this.doorAngVel[dSide] = Math.max(this.doorAngVel[dSide], this.frontImpacted && !directDoorHit ? 1.8 : 2.2);
+            this.doorAngVel[dSide] = Math.max(this.doorAngVel[dSide], this.frontImpacted && !directDoorHit ? 0.14 : 0.18);
           }
         }
         continue;
       }
 
-      // Trunk isolation & detachment
+      // Trunk isolation & detachment (only on severe direct rear crush)
       if (p.group === DeformGroup.Trunk) {
         if (!this.rearImpacted) {
           p.state = 'attached';
@@ -3910,9 +3976,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           const b = p.hingeBeams[k];
           if (flags[b] & BEAM_BROKEN) {
             hingeBroken++;
-          } else {
+          } else if (directTrunkHit) {
             const r0 = rest0[b] || 1;
-            if (Math.abs(rest[b] - r0) / r0 > 0.22) {
+            if (Math.abs(rest[b] - r0) / r0 > 0.38) {
               flags[b] |= BEAM_BROKEN;
               hingeBroken++;
             }
@@ -3931,18 +3997,22 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             }
           }
         }
-        if ((p.hingeBeams.length > 0 && hingeBroken >= Math.ceil(p.hingeBeams.length * 0.75)) || (directTrunkHit && S.lastImpact > 36.0)) {
+        const trunkDmg = S.zoneDamageRatio(Zone.Trunk);
+        if (
+          directTrunkHit &&
+          ((p.hingeBeams.length > 0 && hingeBroken >= p.hingeBeams.length && trunkDmg > 0.35) || (S.lastImpact > 44.0 && trunkDmg > 0.30))
+        ) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
           this.detachPartToPool(pIdx);
-        } else if (latchBroken >= 2 || (p.state === 'attached' && this.rearImpacted && S.lastImpact > 13.5)) {
+        } else if (latchBroken >= 3 || (p.state === 'attached' && directTrunkHit && S.lastImpact > 16.0)) {
           for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
           p.state = 'unlatched';
         }
         continue;
       }
 
-      // Bumpers: hang from one intact corner before full tear-off (strictly zero allocations via isLatchBeam)
+      // Bumpers: crumple plastically with the nose/tail first; hang from one corner before extreme tear-off
       if (p.group === DeformGroup.BumperR && !this.rearImpacted) {
         p.state = 'attached';
         continue;
@@ -3961,7 +4031,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           if (flags[b] & BEAM_BROKEN) continue;
           const r0 = rest0[b] || 1;
           const pDef = Math.abs(rest[b] - r0) / r0;
-          const shearLimit = this.isLatchBeam[b] ? 0.085 : 0.16;
+          const shearLimit = this.isLatchBeam[b] ? 0.22 : 0.36;
           if (pDef > shearLimit) flags[b] |= BEAM_BROKEN;
         }
         let intact = 0, leftIntact = 0, rightIntact = 0;
@@ -3973,17 +4043,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           for (let k = 0; k < p.rightBeams.length; k++) if (!(flags[p.rightBeams[k]] & BEAM_BROKEN)) rightIntact++;
         }
         const anyCornerBroken = leftIntact === 0 || rightIntact === 0;
-        const activeFrontHeavy = p.group === DeformGroup.BumperF && this.frontContactNow && S.peakImpact > 22.5;
-        const heavyBumperImpact = S.lastImpact > 21.5 || activeFrontHeavy;
+        const bumperZoneDmg = S.zoneDamageRatio(Zone.Bumper);
         if (
-          intact <= 1 ||
-          (leftIntact === 0 && rightIntact === 0) ||
-          (heavyBumperImpact && (directHit || anyCornerBroken) && (anyCornerBroken || intact <= Math.floor(p.beams.length * 0.80)))
+          intact === 0 ||
+          (leftIntact === 0 && rightIntact === 0 && intact <= 2) ||
+          (directHit && S.lastImpact > 34.0 && bumperZoneDmg > 0.32 && intact <= Math.floor(p.beams.length * 0.45))
         ) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
           this.detachPartToPool(pIdx);
-        } else if (anyCornerBroken || intact <= Math.floor(p.beams.length * 0.80)) {
+        } else if (anyCornerBroken || intact <= Math.floor(p.beams.length * 0.72)) {
           p.state = 'unlatched';
         }
       }
@@ -4517,7 +4586,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         Wh.hasPrevSkid = false;
         continue;
       }
-      const isBurnoutSpin = (!this.tcsEnabled || this.input.handbrake > 0) && Wh.driven && Math.abs(Wh.slipRatio) > 0.36 && Math.abs(Wh.omega) > 6.5;
+      const isBurnoutSpin = Wh.driven && Math.abs(Wh.slipRatio) > 0.30 && Math.abs(Wh.omega) > 6.5 && (this.input.throttle > 0.20 || this.input.handbrake > 0);
       const isHardSlide = Wh.combinedSlip > slipThresh && speedAbsNow > minSlideSpeed && (!assistCalm || Math.abs(Wh.slip) > 0.22 || Math.abs(Wh.slipRatio) > 0.35);
       const isUndersteerPush = Wh.front && Math.abs(Wh.slip) > 0.24 && speedAbsNow > 8.0;
       const isSliding = Wh.contact && !Wh.detached && (isHardSlide || isUndersteerPush || isBurnoutSpin);
@@ -4526,7 +4595,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         continue;
       }
       const cx = Wh.contactX, cy = Wh.contactY, cz = Wh.contactZ;
-      const intensity = Math.min(1.0, Math.max((Wh.combinedSlip - (slipThresh - 0.10)) * 1.15, Math.abs(Wh.slipRatio) * 0.72));
+      const spinBoost = Wh.driven ? Math.min(1.0, Math.abs(Wh.slipRatio) * 0.95) : 0;
+      const intensity = Math.min(1.0, Math.max((Wh.combinedSlip - (slipThresh - 0.10)) * 1.15, Math.abs(Wh.slipRatio) * 0.72, spinBoost));
       if (!Wh.hasPrevSkid) {
         Wh.prevSkidX = cx;
         Wh.prevSkidZ = cz;
@@ -5011,6 +5081,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const code = buf[offset + i];
       const p = this.parts[i];
       p.state = code === 2 ? 'detached' : code === 1 ? 'unlatched' : 'attached';
+      if (code === 0) {
+        const dIdx = p.group === DeformGroup.DoorL ? 0 : p.group === DeformGroup.DoorR ? 1 : -1;
+        if (dIdx >= 0) this.doorHyperExt[dIdx] = 0;
+      }
       const culled = code !== 2;
       for (let k = 0; k < this.src.parts.length; k++) {
         if (this.src.parts[k].group === p.group) {
