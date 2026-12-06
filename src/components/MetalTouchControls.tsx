@@ -212,3 +212,178 @@ export function MetalSteerArrowSvg({ dir }: { dir: 'left' | 'right' }) {
     </svg>
   );
 }
+
+/** Realistic 3-spoke motorsport steering wheel with stitched leather rim, 12-o'clock amber stripe, and CNC hub */
+export function MetalSteeringWheelSvg({
+  svgRef,
+  angleDeg = 0,
+}: {
+  svgRef?: React.RefObject<SVGSVGElement | null>;
+  angleDeg?: number;
+}) {
+  return (
+    <svg
+      ref={svgRef}
+      viewBox="0 0 140 140"
+      className="touch-wheel-svg"
+      style={{ transform: `rotate(${angleDeg}deg)` }}
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id="wheelRimLeather" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#323741" />
+          <stop offset="48%" stopColor="#1b1f26" />
+          <stop offset="100%" stopColor="#0f1217" />
+        </linearGradient>
+        <linearGradient id="wheelSpokeAlu" x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="#d4dae2" />
+          <stop offset="50%" stopColor="#9aa2ae" />
+          <stop offset="100%" stopColor="#5d646f" />
+        </linearGradient>
+      </defs>
+
+      {/* Outer rim shadow + leather body */}
+      <circle cx="70" cy="70" r="57" fill="none" stroke="rgba(0,0,0,0.62)" strokeWidth="17" />
+      <circle cx="70" cy="70" r="57" fill="none" stroke="url(#wheelRimLeather)" strokeWidth="14" />
+      {/* Subtle rim specular highlight & inner stitch */}
+      <circle cx="70" cy="70" r="61.5" fill="none" stroke="rgba(255,255,255,0.16)" strokeWidth="1.2" />
+      <circle cx="70" cy="70" r="52.5" fill="none" stroke="rgba(245,158,11,0.35)" strokeWidth="1" strokeDasharray="3 4" />
+
+      {/* 12-o'clock top-center amber alignment band */}
+      <rect x="65.5" y="6.5" width="9" height="14" rx="2.5" fill="#f59e0b" stroke="#09090b" strokeWidth="1" />
+
+      {/* Thumb bolsters at 9:30 and 2:30 */}
+      <path d="M 18 54 Q 24 62 18 70" fill="none" stroke="#2c313b" strokeWidth="6" strokeLinecap="round" />
+      <path d="M 122 54 Q 116 62 122 70" fill="none" stroke="#2c313b" strokeWidth="6" strokeLinecap="round" />
+
+      {/* 3 Brushed-aluminum motorsport spokes with lightening slots */}
+      <path d="M 20 64 L 54 66 L 54 78 L 22 76 Z" fill="url(#wheelSpokeAlu)" stroke="#181b20" strokeWidth="1.4" />
+      <path d="M 120 64 L 86 66 L 86 78 L 118 76 Z" fill="url(#wheelSpokeAlu)" stroke="#181b20" strokeWidth="1.4" />
+      <path d="M 62 84 L 78 84 L 76 120 L 64 120 Z" fill="url(#wheelSpokeAlu)" stroke="#181b20" strokeWidth="1.4" />
+      {/* Weight-reduction slots in spokes */}
+      <rect x="29" y="68.5" width="16" height="4.2" rx="2" fill="#14171c" />
+      <rect x="95" y="68.5" width="16" height="4.2" rx="2" fill="#14171c" />
+      <rect x="67.5" y="93" width="5" height="17" rx="2.5" fill="#14171c" />
+
+      {/* Center billet hub + 6 hex bolts + horn emblem */}
+      <circle cx="70" cy="70" r="20" fill="#181c22" stroke="#9aa2ae" strokeWidth="2.5" />
+      <circle cx="70" cy="70" r="14.5" fill="#0d1015" stroke="rgba(245,158,11,0.75)" strokeWidth="1.8" />
+      {[0, 60, 120, 180, 240, 300].map((deg) => {
+        const rad = (deg * Math.PI) / 180;
+        return (
+          <circle
+            key={deg}
+            cx={70 + Math.cos(rad) * 17.2}
+            cy={70 + Math.sin(rad) * 17.2}
+            r="1.35"
+            fill="#d4dae2"
+          />
+        );
+      })}
+      <circle cx="70" cy="70" r="5" fill="#f59e0b" opacity="0.9" />
+    </svg>
+  );
+}
+
+/** Realistic vertical hydraulic drift / rally handbrake lever with live pull travel & LED lock status */
+export function MetalHandbrakeLeverSvg({ pull = 0 }: { pull: number }) {
+  const clamped = Math.max(0, Math.min(1, pull));
+  const engaged = clamped > 0.12;
+  // Lever handle slides down along the hydraulic guide track & slightly enlarges (pulling toward driver)
+  const travelY = clamped * 44;
+  const handleScale = 1 + clamped * 0.09;
+
+  return (
+    <svg viewBox="0 0 86 196" className="metal-hb-svg" aria-hidden="true">
+      <defs>
+        <linearGradient id="hbHousing" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stopColor="#1c2028" />
+          <stop offset="50%" stopColor="#2c323d" />
+          <stop offset="100%" stopColor="#14171d" />
+        </linearGradient>
+        <linearGradient id="hbBilletShaft" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stopColor="#9aa2ae" />
+          <stop offset="45%" stopColor="#e4e8ee" />
+          <stop offset="100%" stopColor="#69707c" />
+        </linearGradient>
+        <linearGradient id="hbRedGrip" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stopColor="#88131b" />
+          <stop offset="35%" stopColor="#e11d2a" />
+          <stop offset="68%" stopColor="#b91c1c" />
+          <stop offset="100%" stopColor="#690e14" />
+        </linearGradient>
+      </defs>
+
+      {/* Machined hydraulic base housing */}
+      <rect
+        x="13"
+        y="12"
+        width="60"
+        height="174"
+        rx="12"
+        fill="url(#hbHousing)"
+        stroke={engaged ? '#ef4444' : '#3f4654'}
+        strokeWidth="2.5"
+      />
+      {/* Mounting flange bolts */}
+      <circle cx="22" cy="22" r="3" fill="#8b93a0" stroke="#0f1116" strokeWidth="1" />
+      <circle cx="64" cy="22" r="3" fill="#8b93a0" stroke="#0f1116" strokeWidth="1" />
+      <circle cx="22" cy="176" r="3" fill="#8b93a0" stroke="#0f1116" strokeWidth="1" />
+      <circle cx="64" cy="176" r="3" fill="#8b93a0" stroke="#0f1116" strokeWidth="1" />
+
+      {/* Recessed vertical slot track */}
+      <rect x="36" y="34" width="14" height="120" rx="7" fill="#090b0f" stroke="#475060" strokeWidth="1.2" />
+      {/* Active crimson hydraulic pressure bar inside slot */}
+      {engaged && (
+        <rect
+          x="39"
+          y="38"
+          width="8"
+          height={Math.max(12, 22 + travelY * 1.45)}
+          rx="4"
+          fill="#ef4444"
+          opacity="0.88"
+        />
+      )}
+
+      {/* Hydraulic master cylinder barrel at bottom */}
+      <rect x="26" y="142" width="34" height="24" rx="5" fill="#171a21" stroke="#64748b" strokeWidth="1.5" />
+      <circle cx="43" cy="154" r="6" fill="#94a3b8" stroke="#0f1116" strokeWidth="1.5" />
+
+      {/* Moving CNC Billet Shaft + Anodized Red Knurled Handle */}
+      <g transform={`translate(43, ${66 + travelY}) scale(${handleScale}) translate(-43, -66)`}>
+        {/* Billet aluminum shaft connecting pivot to grip */}
+        <rect x="37.5" y="72" width="11" height="82" rx="4" fill="url(#hbBilletShaft)" stroke="#181b20" strokeWidth="1.4" />
+        {/* Lightening holes in CNC shaft */}
+        <circle cx="43" cy="96" r="2.8" fill="#11141a" />
+        <circle cx="43" cy="112" r="2.8" fill="#11141a" />
+        <circle cx="43" cy="128" r="2.8" fill="#11141a" />
+
+        {/* Anodized Red Motorsport Grip Handle */}
+        <rect x="27" y="18" width="32" height="62" rx="10" fill="url(#hbRedGrip)" stroke="#140708" strokeWidth="2.2" />
+        {/* Knurled grip grooves */}
+        {[28, 36, 44, 52, 60, 68].map((gy) => (
+          <line key={gy} x1="30" y1={gy} x2="56" y2={gy} stroke="rgba(0,0,0,0.42)" strokeWidth="2.2" strokeLinecap="round" />
+        ))}
+        {/* Top anodized billet cap */}
+        <rect x="31" y="14" width="24" height="7" rx="3.5" fill="#d4dae2" stroke="#181b20" strokeWidth="1.2" />
+      </g>
+
+      {/* Status LED + engraved label at bottom */}
+      <circle cx="24" cy="154" r="3.4" fill={engaged ? '#ff2020' : '#334155'} />
+      <text
+        x="43"
+        y="179"
+        textAnchor="middle"
+        fill={engaged ? '#fca5a5' : '#94a3b8'}
+        fontSize="8.5"
+        fontWeight="900"
+        fontFamily="JetBrains Mono, ui-monospace, monospace"
+        letterSpacing="0.08em"
+      >
+        {engaged ? 'LOCKED' : 'E-BRAKE'}
+      </text>
+    </svg>
+  );
+}
+

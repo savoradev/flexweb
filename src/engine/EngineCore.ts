@@ -1,8 +1,8 @@
 import {
-  ACESFilmicToneMapping, BackSide, BufferAttribute, BufferGeometry, CanvasTexture, CircleGeometry, Color, CubeCamera, CylinderGeometry, DirectionalLight, FogExp2,
+  ACESFilmicToneMapping, BackSide, BufferAttribute, BufferGeometry, CanvasTexture, CircleGeometry, Color, CubeCamera, CylinderGeometry, DirectionalLight, DoubleSide, FogExp2,
   Group, HemisphereLight, LinearMipmapLinearFilter, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D,
-  PCFSoftShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, PointLight, Quaternion, Scene, ShaderMaterial, SphereGeometry, SRGBColorSpace,
-  Texture, TorusGeometry, Vector3, WebGLCubeRenderTarget, WebGLRenderer, WebGLRenderTarget,
+  PCFSoftShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, PointLight, Quaternion, Raycaster, Scene, ShaderMaterial, SphereGeometry, SRGBColorSpace,
+  Texture, TorusGeometry, Vector2, Vector3, WebGLCubeRenderTarget, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { getSharedGltfLoader } from './SharedGltfLoader';
@@ -50,6 +50,24 @@ import {
 
 export type CameraMode = 'chase' | 'interior' | 'orbit' | 'hood' | 'bumper' | 'freecam';
 export type ShowroomCameraFocus = 'hero' | 'wheels' | 'stance' | 'rear' | 'top';
+
+export interface VinylGizmoLayerRef {
+  id: string;
+  x: number;
+  y: number;
+  rotation: number;
+  scale: number;
+}
+
+export interface VinylGizmoState {
+  layers: VinylGizmoLayerRef[];
+  selectedId: string | null;
+}
+
+export interface VinylGizmoCallbacks {
+  onSelect: (layerId: string) => void;
+  onTransform: (layerId: string, patch: { x?: number; y?: number; rotation?: number }) => void;
+}
 export const SHOWROOM_STAGE_Y = -140;
 
 export interface CarOption {
@@ -291,6 +309,28 @@ export class EngineCore {
   private showroomSavedShadowsEnabled = false;
   private readonly showroomBgCol = new Color(0x0b0f17);
   private customizationByCar: Record<string, VehicleCustomization> = {};
+
+  // Live 3D Vinyl Direct-Drag & Blue Rotation Gizmo Ring (Blender/3D-modeling style)
+  private vinylGizmoState: VinylGizmoState | null = null;
+  private vinylGizmoCallbacks: VinylGizmoCallbacks | null = null;
+  private vinylGizmoGroup: Group | null = null;
+  private vinylGizmoHandlePivot: Group | null = null;
+  private vinylDragMode: 'none' | 'move' | 'rotate' = 'none';
+  private vinylDragLayerId: string | null = null;
+  private vinylRotCenterX = 0;
+  private vinylRotCenterY = 0;
+  private vinylRotStartAngle = 0;
+  private vinylRotStartDeg = 0;
+  private readonly vinylRaycaster = new Raycaster();
+  private readonly vinylNdc = new Vector2();
+  private readonly vinylInvMat = new Matrix4();
+  private readonly vinylLocalPt = new Vector3();
+  private readonly vinylRayOrigin = new Vector3();
+  private readonly vinylRayDir = new Vector3();
+  private readonly vinylHitNormal = new Vector3();
+  private readonly vinylZAxis = new Vector3(0, 0, 1);
+  private readonly vinylProjA = new Vector3();
+  private readonly vinylProjB = new Vector3();
 
   constructor(container: HTMLElement, onStats?: (s: EngineStats) => void) {
     this.container = container;
@@ -922,6 +962,9 @@ export class EngineCore {
         this.renderDirty = true;
       }
       this.vehicle.updateShowroomPose(dtClamp, this.showroomTurntableYaw);
+      if (this.vinylGizmoGroup?.visible && (this.showroomAutoRotate || this.vehicle.isShowroomBouncing())) {
+        this.updateVinylGizmoTransform();
+      }
       if (this.showroomTweenActive) this.renderDirty = true;
     } else {
       let moodTransitioning = false;
@@ -1447,6 +1490,8 @@ export class EngineCore {
     } else if (this.showroomMode) {
       this.showroomMode = false;
       if (this.showroomGroup) this.showroomGroup.visible = false;
+      if (this.vinylGizmoGroup) this.vinylGizmoGroup.visible = false;
+      this.vinylDragMode = 'none';
       this.vehicle.exitShowroomPose();
       this.vehicle.fluids.group.visible = true;
       this.scene.fog = this.showroomSavedFog;
@@ -1565,6 +1610,201 @@ export class EngineCore {
     if (!this.showroomMode) return;
     this.vehicle.triggerShowroomBounce();
     this.renderDirty = true;
+  }
+
+  /** Syncs the 3D Showroom blue rotation gizmo ring & direct-drag handlers with the active Livery tab. */
+  setShowroomVinylGizmo(state: VinylGizmoState | null, callbacks?: VinylGizmoCallbacks): void {
+    this.vinylGizmoState = state;
+    if (callbacks) this.vinylGizmoCallbacks = callbacks;
+    if (!state || !state.selectedId || !this.showroomMode) {
+      if (this.vinylGizmoGroup) this.vinylGizmoGroup.visible = false;
+      this.vinylDragMode = 'none';
+      this.renderDirty = true;
+      return;
+    }
+    this.ensureVinylGizmo();
+    this.updateVinylGizmoTransform();
+    this.renderDirty = true;
+  }
+
+  private ensureVinylGizmo(): void {
+    if (this.vinylGizmoGroup) return;
+    const g = new Group();
+    g.name = 'flexwebVinylGizmo';
+
+    // Crisp 3D-modeling style blue rotation ring (renders cleanly over paint with zero z-fighting)
+    const ringMat = new MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.94,
+      depthTest: false,
+      toneMapped: false,
+    });
+    const ring = new Mesh(new TorusGeometry(0.27, 0.011, 10, 48), ringMat);
+    ring.renderOrder = 999;
+    g.add(ring);
+
+    // Subtle outer blue glow halo
+    const haloMat = new MeshBasicMaterial({
+      color: 0x0284c7,
+      transparent: true,
+      opacity: 0.28,
+      depthTest: false,
+      toneMapped: false,
+    });
+    const halo = new Mesh(new TorusGeometry(0.27, 0.026, 8, 48), haloMat);
+    halo.renderOrder = 998;
+    g.add(halo);
+
+    // Translucent inner blue drag pad (drag center to move vinyl across the car)
+    const discMat = new MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.14,
+      side: DoubleSide,
+      depthTest: false,
+      toneMapped: false,
+    });
+    const disc = new Mesh(new CircleGeometry(0.16, 28), discMat);
+    disc.renderOrder = 997;
+    g.add(disc);
+
+    // Center anchor dot
+    const dotMat = new MeshBasicMaterial({
+      color: 0xe0f2fe,
+      depthTest: false,
+      toneMapped: false,
+      side: DoubleSide,
+    });
+    const dot = new Mesh(new CircleGeometry(0.022, 16), dotMat);
+    dot.renderOrder = 1000;
+    g.add(dot);
+
+    // Rotating handle knob + radial pointer needle along the blue ring
+    const handlePivot = new Group();
+    const stemMat = new MeshBasicMaterial({
+      color: 0x7dd3fc,
+      transparent: true,
+      opacity: 0.85,
+      depthTest: false,
+      toneMapped: false,
+      side: DoubleSide,
+    });
+    const stem = new Mesh(new PlaneGeometry(0.012, 0.27), stemMat);
+    stem.position.set(0, 0.135, 0);
+    stem.renderOrder = 1000;
+    handlePivot.add(stem);
+
+    const knobMat = new MeshBasicMaterial({
+      color: 0xffffff,
+      depthTest: false,
+      toneMapped: false,
+    });
+    const knob = new Mesh(new SphereGeometry(0.032, 12, 10), knobMat);
+    knob.position.set(0, 0.27, 0);
+    knob.renderOrder = 1002;
+    handlePivot.add(knob);
+
+    const knobRingMat = new MeshBasicMaterial({
+      color: 0x0ea5e9,
+      depthTest: false,
+      toneMapped: false,
+    });
+    const knobRing = new Mesh(new TorusGeometry(0.042, 0.008, 8, 20), knobRingMat);
+    knobRing.position.set(0, 0.27, 0);
+    knobRing.renderOrder = 1001;
+    handlePivot.add(knobRing);
+
+    g.add(handlePivot);
+    g.visible = false;
+    this.scene.add(g);
+    this.vinylGizmoGroup = g;
+    this.vinylGizmoHandlePivot = handlePivot;
+  }
+
+  private getCarBodyMeshes(): Mesh[] {
+    return this.vehicle.getVisibleBodyMeshes();
+  }
+
+  private updateVinylGizmoTransform(): void {
+    if (!this.vinylGizmoGroup || !this.showroomMode || !this.vinylGizmoState?.selectedId) {
+      if (this.vinylGizmoGroup) this.vinylGizmoGroup.visible = false;
+      return;
+    }
+    const layer = this.vinylGizmoState.layers.find((l) => l.id === this.vinylGizmoState?.selectedId);
+    if (!layer) {
+      this.vinylGizmoGroup.visible = false;
+      return;
+    }
+
+    const P = this.vehicle.profile;
+    const yBase = Math.max(0.04, P.floorY - 0.06);
+    const theta = (layer.x - 0.5) * Math.PI;
+    const localZ = layer.y * (P.halfL * 2) - P.halfL;
+
+    // Cast an inward ray from outside the car toward the car centerline at the vinyl's cylindrical (u, v)
+    this.vehicle.root.updateMatrixWorld(true);
+    const sinT = Math.sin(theta);
+    const cosT = Math.cos(theta);
+    this.vinylRayOrigin.set(sinT * 3.2, yBase + cosT * 3.2, localZ).applyMatrix4(this.vehicle.root.matrixWorld);
+    this.vinylLocalPt.set(0, yBase, localZ).applyMatrix4(this.vehicle.root.matrixWorld);
+    this.vinylRayDir.subVectors(this.vinylLocalPt, this.vinylRayOrigin).normalize();
+
+    this.vinylRaycaster.set(this.vinylRayOrigin, this.vinylRayDir);
+    const hits = this.vinylRaycaster.intersectObjects(this.getCarBodyMeshes(), false);
+
+    if (hits.length > 0) {
+      const hit = hits[0];
+      if (hit.face) {
+        this.vinylHitNormal.copy(hit.face.normal).transformDirection(hit.object.matrixWorld).normalize();
+      } else {
+        this.vinylHitNormal.copy(this.vinylRayDir).negate();
+      }
+      // Ensure normal faces outward toward the ray origin
+      if (this.vinylHitNormal.dot(this.vinylRayDir) > 0) this.vinylHitNormal.negate();
+
+      this.vinylGizmoGroup.position.copy(hit.point).addScaledVector(this.vinylHitNormal, 0.032);
+      this.vinylGizmoGroup.quaternion.setFromUnitVectors(this.vinylZAxis, this.vinylHitNormal);
+      if (this.vinylGizmoHandlePivot) {
+        this.vinylGizmoHandlePivot.rotation.z = (-layer.rotation * Math.PI) / 180;
+      }
+      this.vinylGizmoGroup.visible = true;
+    } else {
+      // Fallback approximate surface point if ray misses a cutout
+      const approxR = Math.max(P.width * 0.52, P.height * 0.65);
+      this.vinylLocalPt.set(sinT * approxR, yBase + cosT * approxR, localZ).applyMatrix4(this.vehicle.root.matrixWorld);
+      this.vinylHitNormal.set(sinT, cosT, 0).transformDirection(this.vehicle.root.matrixWorld).normalize();
+      this.vinylGizmoGroup.position.copy(this.vinylLocalPt);
+      this.vinylGizmoGroup.quaternion.setFromUnitVectors(this.vinylZAxis, this.vinylHitNormal);
+      if (this.vinylGizmoHandlePivot) {
+        this.vinylGizmoHandlePivot.rotation.z = (-layer.rotation * Math.PI) / 180;
+      }
+      this.vinylGizmoGroup.visible = true;
+    }
+  }
+
+  private raycastCarForLiveryUV(clientX: number, clientY: number): { u: number; v: number } | null {
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    this.vinylNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    this.vinylRaycaster.setFromCamera(this.vinylNdc, this.camera);
+    const hits = this.vinylRaycaster.intersectObjects(this.getCarBodyMeshes(), false);
+    if (hits.length === 0) return null;
+
+    this.vehicle.root.updateMatrixWorld(true);
+    this.vinylInvMat.copy(this.vehicle.root.matrixWorld).invert();
+    this.vinylLocalPt.copy(hits[0].point).applyMatrix4(this.vinylInvMat);
+
+    const P = this.vehicle.profile;
+    const yBase = Math.max(0.04, P.floorY - 0.06);
+    const invLen = 1 / Math.max(1.5, P.halfL * 2);
+    const theta = Math.atan2(this.vinylLocalPt.x, Math.max(0.05, this.vinylLocalPt.y - yBase));
+    const u = Math.max(0.02, Math.min(0.98, 0.5 + theta / Math.PI));
+    const v = Math.max(0.02, Math.min(0.98, (this.vinylLocalPt.z + P.halfL) * invLen));
+    return { u, v };
   }
 
   getVehicleMassKg(): number {
@@ -3074,12 +3314,73 @@ export class EngineCore {
         this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       }
       if (this.activePointers.size === 2) {
+        this.vinylDragMode = 'none';
         this.lastPinchDist = this.measurePinchDist();
       }
       this.isPointerDown = true;
       this.lastPtrX = e.clientX;
       this.lastPtrY = e.clientY;
       try { el.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+
+      // Showroom 3D Vinyl Direct-Drag & Blue Rotation Ring Gizmo
+      if (this.showroomMode && this.vinylGizmoState && this.activePointers.size === 1) {
+        const rect = el.getBoundingClientRect();
+        const selLayer = this.vinylGizmoState.layers.find((l) => l.id === this.vinylGizmoState?.selectedId) ?? null;
+
+        // 1. Check if pointer pressed on the Blue 3D Rotation Ring around the selected vinyl
+        if (selLayer && this.vinylGizmoGroup?.visible && rect.width > 0 && rect.height > 0) {
+          this.vinylProjA.copy(this.vinylGizmoGroup.position).project(this.camera);
+          const gx = (this.vinylProjA.x * 0.5 + 0.5) * rect.width + rect.left;
+          const gy = (-this.vinylProjA.y * 0.5 + 0.5) * rect.height + rect.top;
+
+          this.vinylProjB.set(0.27, 0, 0).applyQuaternion(this.vinylGizmoGroup.quaternion).add(this.vinylGizmoGroup.position).project(this.camera);
+          const rx = (this.vinylProjB.x * 0.5 + 0.5) * rect.width + rect.left;
+          const ry = (-this.vinylProjB.y * 0.5 + 0.5) * rect.height + rect.top;
+          const ringPx = Math.max(26, Math.hypot(rx - gx, ry - gy));
+          const distPx = Math.hypot(e.clientX - gx, e.clientY - gy);
+
+          if (distPx >= ringPx * 0.66 && distPx <= ringPx * 1.55) {
+            this.vinylDragMode = 'rotate';
+            this.vinylDragLayerId = selLayer.id;
+            this.vinylRotCenterX = gx;
+            this.vinylRotCenterY = gy;
+            this.vinylRotStartAngle = Math.atan2(e.clientY - gy, e.clientX - gx);
+            this.vinylRotStartDeg = selLayer.rotation;
+            return;
+          }
+          // Clicked inside the inner blue move disc -> direct move selected vinyl
+          if (distPx < ringPx * 0.66) {
+            this.vinylDragMode = 'move';
+            this.vinylDragLayerId = selLayer.id;
+            return;
+          }
+        }
+
+        // 2. Raycast onto car body to select & drag any vinyl directly on the 3D surface
+        if (this.vinylGizmoState.layers.length > 0) {
+          const hitUv = this.raycastCarForLiveryUV(e.clientX, e.clientY);
+          if (hitUv) {
+            let bestLayer: VinylGizmoLayerRef | null = null;
+            let bestDist = 0.14;
+            for (let i = this.vinylGizmoState.layers.length - 1; i >= 0; i--) {
+              const l = this.vinylGizmoState.layers[i];
+              const d = Math.hypot(l.x - hitUv.u, l.y - hitUv.v);
+              if (d < bestDist) {
+                bestDist = d;
+                bestLayer = l;
+              }
+            }
+            if (bestLayer) {
+              if (bestLayer.id !== this.vinylGizmoState.selectedId) {
+                this.vinylGizmoCallbacks?.onSelect(bestLayer.id);
+              }
+              this.vinylDragMode = 'move';
+              this.vinylDragLayerId = bestLayer.id;
+              return;
+            }
+          }
+        }
+      }
     };
     const onMove = (e: PointerEvent) => {
       const entry = this.activePointers.get(e.pointerId);
@@ -3109,6 +3410,32 @@ export class EngineCore {
       }
 
       if (!this.isPointerDown) return;
+
+      // Active 3D Vinyl Rotation via Blue Ring Gizmo
+      if (this.showroomMode && this.vinylDragMode === 'rotate' && this.vinylDragLayerId) {
+        const curAngle = Math.atan2(e.clientY - this.vinylRotCenterY, e.clientX - this.vinylRotCenterX);
+        let dDeg = ((curAngle - this.vinylRotStartAngle) * 180) / Math.PI;
+        while (dDeg > 180) dDeg -= 360;
+        while (dDeg < -180) dDeg += 360;
+        let nextDeg = Math.round(this.vinylRotStartDeg + dDeg);
+        while (nextDeg > 180) nextDeg -= 360;
+        while (nextDeg < -180) nextDeg += 360;
+        this.vinylGizmoCallbacks?.onTransform(this.vinylDragLayerId, { rotation: nextDeg });
+        return;
+      }
+
+      // Active 3D Vinyl Surface Drag directly across car panels
+      if (this.showroomMode && this.vinylDragMode === 'move' && this.vinylDragLayerId) {
+        const hitUv = this.raycastCarForLiveryUV(e.clientX, e.clientY);
+        if (hitUv) {
+          this.vinylGizmoCallbacks?.onTransform(this.vinylDragLayerId, {
+            x: Math.round(hitUv.u * 1000) / 1000,
+            y: Math.round(hitUv.v * 1000) / 1000,
+          });
+        }
+        return;
+      }
+
       const dx = e.clientX - this.lastPtrX;
       const dy = e.clientY - this.lastPtrY;
       this.lastPtrX = e.clientX;
@@ -3137,7 +3464,11 @@ export class EngineCore {
     const onUp = (e: PointerEvent) => {
       this.activePointers.delete(e.pointerId);
       if (this.activePointers.size < 2) this.lastPinchDist = 0;
-      if (this.activePointers.size === 0) this.isPointerDown = false;
+      if (this.activePointers.size === 0) {
+        this.isPointerDown = false;
+        this.vinylDragMode = 'none';
+        this.vinylDragLayerId = null;
+      }
     };
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
@@ -3240,6 +3571,19 @@ export class EngineCore {
     }
     this.skyDome.geometry.dispose();
     (this.skyDome.material as ShaderMaterial).dispose();
+    if (this.vinylGizmoGroup) {
+      this.vinylGizmoGroup.traverse((o) => {
+        const m = o as Mesh;
+        if (m.isMesh) {
+          m.geometry.dispose();
+          if (Array.isArray(m.material)) m.material.forEach((mt) => mt.dispose());
+          else m.material.dispose();
+        }
+      });
+      this.scene.remove(this.vinylGizmoGroup);
+      this.vinylGizmoGroup = null;
+      this.vinylGizmoHandlePivot = null;
+    }
     this.cubeRT.dispose();
     this.studioEnvRT.dispose();
     this.dayEnvRT.dispose();

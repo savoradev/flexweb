@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import type { ShowroomCameraFocus } from '../engine/EngineCore';
+import React, { useEffect, useRef, useState } from 'react';
+import type { ShowroomCameraFocus, VinylGizmoCallbacks, VinylGizmoState } from '../engine/EngineCore';
 import {
   AeroFinish,
   BODY_KIT_OPTIONS,
@@ -42,6 +42,7 @@ interface CarShowroomProps {
   onChange: (next: VehicleCustomization) => void;
   onResetStock: () => void;
   onCaptureThumbnail?: () => string;
+  onSyncVinylGizmo?: (state: VinylGizmoState | null, callbacks?: VinylGizmoCallbacks) => void;
   onFocusCamera: (focus: ShowroomCameraFocus) => void;
   onResetCamera: () => void;
   onToggleAutoRotate: (enabled: boolean) => void;
@@ -400,6 +401,7 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
   onOpenGarage,
   onBack,
   onCaptureThumbnail,
+  onSyncVinylGizmo,
   onDrive,
 }) => {
   const [activeTab, setActiveTab] = useState<ShowroomTab>('paint');
@@ -416,6 +418,11 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [presets, setPresets] = useState<SavedCustomPreset[]>(() => listSavedPresets(carId));
 
+  const customRef = useRef(customization);
+  customRef.current = customization;
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+
   useEffect(() => {
     setHexDraft(customization.paint.colorHex);
   }, [customization.paint.colorHex]);
@@ -431,10 +438,44 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
     }
   }, [customization.livery.layers, selectedLayerId]);
 
-  // Ensure auto-rotate off when unmounting showroom
+  // Sync 3D Showroom Blue Rotation Ring Gizmo & Direct-Drag on the car when on Livery tab
+  useEffect(() => {
+    if (!onSyncVinylGizmo) return;
+    if (activeTab !== 'livery' || customization.livery.layers.length === 0) {
+      onSyncVinylGizmo(null);
+      return;
+    }
+    onSyncVinylGizmo(
+      {
+        layers: customization.livery.layers.map((l) => ({
+          id: l.id,
+          x: l.x,
+          y: l.y,
+          rotation: l.rotation,
+          scale: l.scale,
+        })),
+        selectedId: selectedLayerId,
+      },
+      {
+        onSelect: (id) => setSelectedLayerId(id),
+        onTransform: (id, patch) => {
+          const next = cloneCustomization(customRef.current);
+          const target = next.livery.layers.find((l) => l.id === id);
+          if (!target) return;
+          if (patch.x !== undefined) target.x = patch.x;
+          if (patch.y !== undefined) target.y = patch.y;
+          if (patch.rotation !== undefined) target.rotation = patch.rotation;
+          onChangeRef.current(next);
+        },
+      },
+    );
+  }, [activeTab, customization.livery.layers, selectedLayerId, onSyncVinylGizmo]);
+
+  // Ensure auto-rotate & 3D vinyl gizmo turn off when unmounting showroom
   useEffect(() => {
     return () => {
       onToggleAutoRotate(false);
+      onSyncVinylGizmo?.(null);
     };
   }, []);
 

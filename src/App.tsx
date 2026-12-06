@@ -34,7 +34,13 @@ import { CarShowroom } from './components/CarShowroom';
 import { SettingsModal } from './components/SettingsModal';
 import { PauseMenu } from './components/PauseMenu';
 import { ArenaMapOverlay } from './components/ArenaMapOverlay';
-import { MetalBrakePedalSvg, MetalGasPedalSvg, MetalSteerArrowSvg } from './components/MetalTouchControls';
+import {
+  MetalBrakePedalSvg,
+  MetalGasPedalSvg,
+  MetalHandbrakeLeverSvg,
+  MetalSteerArrowSvg,
+  MetalSteeringWheelSvg,
+} from './components/MetalTouchControls';
 import { abortThumbnailCapture } from './engine/VehicleThumbnailCapturer';
 import type { ArenaMapZone } from './engine/CrashArena';
 import {
@@ -266,9 +272,13 @@ export function App(): React.ReactElement {
     }
   };
 
-  const analogTouchRef = useRef({ steer: 0, throttle: 0, brake: 0 });
-  const wheelPtrRef = useRef<{ id: number; startX: number } | null>(null);
+  const analogTouchRef = useRef({ steer: 0, throttle: 0, brake: 0, handbrake: 0 });
+  const wheelPtrRef = useRef<{ id: number; cx: number; cy: number; lastAngle: number; accumRad: number } | null>(null);
+  const wheelAngleRadRef = useRef(0);
+  const wheelReturnRafRef = useRef(0);
+  const handbrakePtrRef = useRef<{ id: number; startY: number; maxTravel: number } | null>(null);
   const [analogUI, setAnalogUI] = useState({ steer: 0, throttle: 0, brake: 0 });
+  const [handbrakePull, setHandbrakePull] = useState(0);
 
   const freeCamTouchRef = useRef({ fwd: 0, right: 0, up: false, down: false, fast: false });
   const freeCamStickPtrRef = useRef<{ id: number; cx: number; cy: number; maxR: number } | null>(null);
@@ -306,7 +316,7 @@ export function App(): React.ReactElement {
     const inp = eng.vehicle.input;
     inp.throttle = Math.max(k.up ? 1 : 0, t.throttle ? 1 : 0, a.throttle);
     inp.brake = Math.max(k.down ? 1 : 0, t.brake ? 1 : 0, a.brake);
-    inp.handbrake = k.space || t.handbrake ? 1 : 0;
+    inp.handbrake = Math.max(k.space ? 1 : 0, t.handbrake ? 1 : 0, a.handbrake);
     const keySteer = (k.right || t.right ? 1 : 0) - (k.left || t.left ? 1 : 0);
     inp.steer = Math.abs(a.steer) > 0.01 ? a.steer : keySteer;
   };
@@ -1315,6 +1325,7 @@ export function App(): React.ReactElement {
           onChange={handleCustomizationChange}
           onResetStock={handleResetCustomization}
           onCaptureThumbnail={() => engineRef.current?.captureConfigThumbnail(0.78) ?? ''}
+          onSyncVinylGizmo={(state, cbs) => engineRef.current?.setShowroomVinylGizmo(state, cbs)}
           onFocusCamera={(focus) => engineRef.current?.setShowroomCameraFocus(focus)}
           onResetCamera={() => engineRef.current?.resetShowroomCamera()}
           onToggleAutoRotate={(enabled) => engineRef.current?.setShowroomAutoRotate(enabled)}
@@ -1753,42 +1764,78 @@ export function App(): React.ReactElement {
                     onPointerDown={(e) => {
                       e.currentTarget.setPointerCapture(e.pointerId);
                       engineRef.current?.unlockAudio();
-                      wheelPtrRef.current = { id: e.pointerId, startX: e.clientX };
+                      if (wheelReturnRafRef.current) {
+                        cancelAnimationFrame(wheelReturnRafRef.current);
+                        wheelReturnRafRef.current = 0;
+                      }
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      const cx = rect.left + rect.width * 0.5;
+                      const cy = rect.top + rect.height * 0.5;
+                      const startAngle = Math.atan2(e.clientY - cy, e.clientX - cx);
+                      wheelPtrRef.current = {
+                        id: e.pointerId,
+                        cx,
+                        cy,
+                        lastAngle: startAngle,
+                        accumRad: wheelAngleRadRef.current,
+                      };
                     }}
                     onPointerMove={(e) => {
-                      if (!wheelPtrRef.current || wheelPtrRef.current.id !== e.pointerId) return;
-                      const dx = e.clientX - wheelPtrRef.current.startX;
-                      const val = Math.max(-1, Math.min(1, dx / 72));
+                      const ptr = wheelPtrRef.current;
+                      if (!ptr || ptr.id !== e.pointerId) return;
+                      const dx = e.clientX - ptr.cx;
+                      const dy = e.clientY - ptr.cy;
+                      // Ignore jitter right on the dead center hub; wheel only turns when rotated around the center
+                      if (Math.hypot(dx, dy) < 12) return;
+                      const curAngle = Math.atan2(dy, dx);
+                      let delta = curAngle - ptr.lastAngle;
+                      while (delta > Math.PI) delta -= Math.PI * 2;
+                      while (delta < -Math.PI) delta += Math.PI * 2;
+                      ptr.lastAngle = curAngle;
+
+                      const maxRad = (225 * Math.PI) / 180;
+                      ptr.accumRad = Math.max(-maxRad, Math.min(maxRad, ptr.accumRad + delta));
+                      wheelAngleRadRef.current = ptr.accumRad;
+                      const val = ptr.accumRad / maxRad;
                       analogTouchRef.current.steer = val;
-                      if (wheelSvgRef.current) wheelSvgRef.current.style.transform = `rotate(${val * 135}deg)`;
+                      if (wheelSvgRef.current) {
+                        wheelSvgRef.current.style.transform = `rotate(${(ptr.accumRad * 180) / Math.PI}deg)`;
+                      }
                       syncVehicleInputs();
                     }}
                     onPointerUp={(e) => {
                       if (!wheelPtrRef.current || wheelPtrRef.current.id !== e.pointerId) return;
                       wheelPtrRef.current = null;
-                      analogTouchRef.current.steer = 0;
-                      if (wheelSvgRef.current) wheelSvgRef.current.style.transform = 'rotate(0deg)';
-                      syncVehicleInputs();
+                      const maxRad = (225 * Math.PI) / 180;
+                      const returnStep = () => {
+                        if (wheelPtrRef.current) return;
+                        wheelAngleRadRef.current *= 0.72;
+                        if (Math.abs(wheelAngleRadRef.current) < 0.015) {
+                          wheelAngleRadRef.current = 0;
+                          analogTouchRef.current.steer = 0;
+                          if (wheelSvgRef.current) wheelSvgRef.current.style.transform = 'rotate(0deg)';
+                          syncVehicleInputs();
+                          wheelReturnRafRef.current = 0;
+                          return;
+                        }
+                        analogTouchRef.current.steer = wheelAngleRadRef.current / maxRad;
+                        if (wheelSvgRef.current) {
+                          wheelSvgRef.current.style.transform = `rotate(${(wheelAngleRadRef.current * 180) / Math.PI}deg)`;
+                        }
+                        syncVehicleInputs();
+                        wheelReturnRafRef.current = requestAnimationFrame(returnStep);
+                      };
+                      wheelReturnRafRef.current = requestAnimationFrame(returnStep);
                     }}
                     onPointerCancel={() => {
                       wheelPtrRef.current = null;
+                      wheelAngleRadRef.current = 0;
                       analogTouchRef.current.steer = 0;
                       if (wheelSvgRef.current) wheelSvgRef.current.style.transform = 'rotate(0deg)';
                       syncVehicleInputs();
                     }}
                   >
-                    <svg
-                      ref={wheelSvgRef}
-                      viewBox="0 0 120 120"
-                      className="touch-wheel-svg"
-                      style={{ transform: `rotate(${analogUI.steer * 135}deg)` }}
-                    >
-                      <circle cx="60" cy="60" r="50" fill="rgba(15,23,42,0.52)" stroke="rgba(226,232,240,0.85)" strokeWidth="11" />
-                      <rect x="56" y="7" width="8" height="14" rx="2" fill="#f59e0b" />
-                      <line x1="15" y1="60" x2="105" y2="60" stroke="rgba(203,213,225,0.85)" strokeWidth="9" strokeLinecap="round" />
-                      <line x1="60" y1="60" x2="60" y2="105" stroke="rgba(203,213,225,0.85)" strokeWidth="9" strokeLinecap="round" />
-                      <circle cx="60" cy="60" r="15" fill="#1e293b" stroke="#f59e0b" strokeWidth="3" />
-                    </svg>
+                    <MetalSteeringWheelSvg svgRef={wheelSvgRef} angleDeg={(wheelAngleRadRef.current * 180) / Math.PI} />
                   </div>
                 ) : (
                   <>
@@ -1818,7 +1865,7 @@ export function App(): React.ReactElement {
                 )}
               </div>
 
-              {/* Right: Shift Buttons directly ABOVE Pedals + Handbrake + Brushed-Aluminum Analog Brake & Gas Pedals */}
+              {/* Right: Shift Buttons directly ABOVE Pedals + Hydraulic Drift Handbrake Lever + Brushed-Aluminum Brake & Gas Pedals */}
               <div className="touch-right-stack">
                 {settings.transmissionMode !== 'auto' && (
                   <div className="touch-shift-row">
@@ -1850,17 +1897,54 @@ export function App(): React.ReactElement {
                 )}
 
                 <div className="touch-pad-group touch-pedals-row metal-pedals-row">
-                  <button
+                  <div
                     id="touch-handbrake"
-                    type="button"
-                    className={`touch-btn touch-hb-btn ${touchPressed.handbrake ? 'pressed' : ''}`}
-                    onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); setTouch('handbrake', true); }}
-                    onPointerUp={() => setTouch('handbrake', false)}
-                    onPointerCancel={() => setTouch('handbrake', false)}
+                    role="slider"
+                    aria-label="Hydraulic Drift Handbrake"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(handbrakePull * 100)}
+                    className={`metal-hb-slot ${handbrakePull > 0.12 ? 'engaged' : ''}`}
+                    onPointerDown={(e) => {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                      engineRef.current?.unlockAudio();
+                      const rect = e.currentTarget.getBoundingClientRect();
+                      handbrakePtrRef.current = {
+                        id: e.pointerId,
+                        startY: e.clientY,
+                        maxTravel: Math.max(42, rect.height * 0.45),
+                      };
+                      // Engaging immediately on grip/tap gives instant drift lock, while pulling down modulates smoothly
+                      const initialPull = 0.85;
+                      analogTouchRef.current.handbrake = initialPull;
+                      setHandbrakePull(initialPull);
+                      syncVehicleInputs();
+                    }}
+                    onPointerMove={(e) => {
+                      const ptr = handbrakePtrRef.current;
+                      if (!ptr || ptr.id !== e.pointerId) return;
+                      const dy = e.clientY - ptr.startY;
+                      const pull = Math.max(0.25, Math.min(1, 0.55 + dy / ptr.maxTravel));
+                      analogTouchRef.current.handbrake = pull;
+                      setHandbrakePull(pull);
+                      syncVehicleInputs();
+                    }}
+                    onPointerUp={(e) => {
+                      if (!handbrakePtrRef.current || handbrakePtrRef.current.id !== e.pointerId) return;
+                      handbrakePtrRef.current = null;
+                      analogTouchRef.current.handbrake = 0;
+                      setHandbrakePull(0);
+                      syncVehicleInputs();
+                    }}
+                    onPointerCancel={() => {
+                      handbrakePtrRef.current = null;
+                      analogTouchRef.current.handbrake = 0;
+                      setHandbrakePull(0);
+                      syncVehicleInputs();
+                    }}
                   >
-                    <span>HB</span>
-                    <span>DRIFT</span>
-                  </button>
+                    <MetalHandbrakeLeverSvg pull={handbrakePull} />
+                  </div>
 
                   <div
                     id="touch-brake"

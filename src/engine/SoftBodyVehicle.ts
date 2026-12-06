@@ -1622,6 +1622,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
   }
 
+  /** Returns visible deformable body meshes for Showroom 3D vinyl surface raycasting. */
+  getVisibleBodyMeshes(): Mesh[] {
+    const out: Mesh[] = [];
+    for (let i = 0; i < this.src.parts.length; i++) {
+      const m = this.src.parts[i].mesh;
+      if (m.visible) out.push(m);
+    }
+    return out;
+  }
+
   private collectPaintMaterials(): MeshStandardMaterial[] {
     const out: MeshStandardMaterial[] = [];
     const seen = new Set<Material>();
