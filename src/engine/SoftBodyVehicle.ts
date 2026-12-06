@@ -185,8 +185,8 @@ export const DEFAULT_HANDLING_CONFIG: VehicleHandlingConfig = {
   counterSteerAssist: 0.12,
   maxCounterSteerRad: 0.24,
   maxSteerLowSpeedRad: 0.64,
-  steerSpeedDecayMs: 25.0,
-  driftExtraLockRad: 0.16,
+  steerSpeedDecayMs: 18.8,
+  driftExtraLockRad: 0.36,
   steerTurnInRate: 8.6,
   steerCenteringRate: 12.0,
   yawDamping: 0.55,
@@ -1831,16 +1831,22 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const bodyBeta = this.bodyBetaFilt;
     const absBeta = Math.max(Math.abs(bodyBeta), trueAbsBeta);
     const wheelbase = Math.max(2.0, this.profile.frontAxleZ - this.profile.rearAxleZ);
-    const baseMaxSteer = H.maxSteerLowSpeedRad / (1 + Math.pow(vSteer / H.steerSpeedDecayMs, 1.32));
+    const baseMaxSteer = H.maxSteerLowSpeedRad / (1 + Math.pow(vSteer / H.steerSpeedDecayMs, 2.65));
     let effBaseSteer = baseMaxSteer;
     if (this.escEnabled && inp.handbrake === 0 && this.handbrakeFilt <= 0.05 && vSteer > 10.0) {
-      const optSlip = brakeIn > 0.25 ? 0.24 : Math.max(0.115, 0.155 - vSteer * 0.001);
+      const optSlip = brakeIn > 0.25 ? 0.22 : Math.max(0.04, 0.174 - vSteer * 0.0015);
       const gripOptSteer = Math.atan((wheelbase * 11.8) / Math.max(64, vSteer * vSteer)) + optSlip;
       effBaseSteer = Math.min(baseMaxSteer, gripOptSteer);
     }
-    const isCounterSteering = inp.steer * bodyBeta < 0 && absBeta > 0.14;
-    const driftBonusLock = !this.escEnabled || isCounterSteering ? Math.min(H.driftExtraLockRad, absBeta * 0.65) : 0;
-    const maxSteer = Math.min(0.78, Math.max(0.09, effBaseSteer + driftBonusLock)) * rackEfficiency;
+    const isCounterSteering = inp.steer * bodyBeta < 0 && absBeta > 0.12;
+    const lowSpdDriftGate = Math.max(0, Math.min(1, (36.0 - vSteer) / 8.0));
+    const slideLockTrigger = isCounterSteering
+      ? Math.max(0, absBeta - 0.10) * 0.82
+      : !this.escEnabled
+        ? Math.max(Math.max(0, absBeta - 0.10) * 0.80, this.handbrakeFilt * 0.18) * lowSpdDriftGate
+        : 0;
+    const driftBonusLock = Math.min(H.driftExtraLockRad, slideLockTrigger);
+    const maxSteer = Math.min(0.78, Math.max(0.018, effBaseSteer + driftBonusLock)) * rackEfficiency;
 
     let satAssist = 0;
     if (
@@ -1870,9 +1876,15 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     } else {
       const isCentering = Math.abs(inp.steer) < 0.05 || Math.sign(rawTarget - this.steeringBias) !== Math.sign(this.steerAngle - this.steeringBias);
       const sens = Math.max(0.55, Math.min(1.6, this.steeringSensitivity)) * rackEfficiency;
-      const steerRate = (isCentering
+      const fastDriftActuation = isCounterSteering || (!this.escEnabled && lowSpdDriftGate > 0.2 && (absBeta > 0.20 || this.handbrakeFilt > 0.2));
+      const normalSteerTime = 0.055 + Math.min(0.32, Math.max(0, vSteer - 25.0) * 0.011);
+      const turnInRate = fastDriftActuation
+        ? (H.steerTurnInRate + (1 - Math.min(1, vSteer / 26)) * 2.5) * sens
+        : Math.min(H.steerTurnInRate * 0.90, Math.max(0.075, effBaseSteer / normalSteerTime)) * sens;
+      const centerRate = fastDriftActuation
         ? (H.steerCenteringRate + Math.min(4.8, vSteer * 0.22)) * rackEfficiency
-        : (H.steerTurnInRate + (1 - Math.min(1, vSteer / 26)) * 3.0) * sens) * h;
+        : Math.min(H.steerCenteringRate, Math.max(0.32, (effBaseSteer / normalSteerTime) * 1.65)) * rackEfficiency;
+      const steerRate = (isCentering ? centerRate : turnInRate) * h;
       this.steerAngle += Math.max(-steerRate, Math.min(steerRate, rawTarget - this.steerAngle));
     }
     if (!Number.isFinite(this.steerAngle)) this.steerAngle = 0;
@@ -2285,7 +2297,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const hydroLoss = this.wetness > 0.25 ? Math.min(0.24, Math.max(0, (Math.abs(vForward) - 26.0) * 0.0085) * this.wetness) : 0;
     const wetGrip = Math.max(0.46, (1 - this.wetness * 0.36) * (1 - hydroLoss));
     const wheelInertia = 1.35;
-    const aeroCoeff = this.telemetry.midRearEngine ? 2.6 : 1.75;
+    const aeroCoeff = this.telemetry.midRearEngine ? 1.95 : 1.15;
     const aeroDownWheel = (groundedCount >= 2 && Yy > 0.78 && vForward > 10 && S.lastImpact < 3.5)
       ? Math.min(2600, aeroCoeff * vForward * vForward * 0.25)
       : 0;
@@ -2306,7 +2318,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const rawFzEff = Fs + wArbLoad[w] * 0.25 + dFzLong * H.weightTransferFactor + dFzLat * (H.weightTransferFactor * 0.72);
       const FzEff = Math.max(Fs * 0.45, Math.min(Fs * 1.55, rawFzEff));
       W.load = FzEff;
-      const FzTire = Math.min(nomWheelLoad * 2.6, FzEff + aeroDownWheel);
+      const aeroWheelShare = W.front ? 0.90 : 1.10;
+      const FzTire = Math.min(nomWheelLoad * 2.6, FzEff + aeroDownWheel * aeroWheelShare);
 
       // Realistic tire load sensitivity (diminishing grip returns under heavy load)
       const loadRatio = FzTire / Math.max(500, nomWheelLoad);
@@ -2347,7 +2360,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           const slideBreak = Math.max(0, Math.min(1, (Math.max(absBeta, Math.abs(slipAngle)) - 0.20) / 0.32));
           const throttleDrive = drive > 0.12 ? Math.min(1, (drive - 0.12) / 0.65) : 0;
           if (throttleDrive > 0) {
-            const powerSlide = throttleDrive * Math.max(spinBreak, slideBreak * 0.95, Math.abs(inp.steer) > 0.55 ? 0.68 : 0);
+            const steerKick = Math.abs(inp.steer) > 0.55 ? 0.68 * lowSpdDriftGate : 0;
+            const powerSlide = throttleDrive * Math.max(spinBreak, slideBreak * 0.95, steerKick);
             kineticScale = 1 - Math.min(1, Math.max(spinBreak * 0.90, powerSlide)) * (1 - H.driftRearGripMultiplier);
           } else {
             const coastBreak = Math.max(spinBreak * 0.45, slideBreak * 0.14);
@@ -2440,9 +2454,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       } else {
         const latSat = Math.min(0.75, Math.abs(slipAngle) * 1.15);
         const driveWheelspinActive = W.driven && !this.tcsEnabled && drive > 0.12;
+        const highSlipDrift = absBeta > 0.16 || Math.abs(slipAngle) > 0.18;
         const driftBreakBoost =
-          driveWheelspinActive && (absBeta > 0.16 || Math.abs(slipAngle) > 0.18 || Math.abs(inp.steer) > 0.50)
-            ? Math.min(1, (drive - 0.10) / 0.60)
+          driveWheelspinActive && (highSlipDrift || (Math.abs(inp.steer) > 0.50 && lowSpdDriftGate > 0.1))
+            ? Math.min(1, (drive - 0.10) / 0.60) * (highSlipDrift ? 1.0 : lowSpdDriftGate)
             : 0;
         const fxResistScale = driveWheelspinActive
           ? Math.max(0.24, (1 - latSat * 0.58) * (1 - driftBreakBoost * 0.40) * (0.55 + 0.45 * rearGripScale))
@@ -2557,7 +2572,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       bbFy += Fhy * bbShare;
       bbFz += Fhz * bbShare;
       const cleanDriving = S.lastImpact < 2.2 && Yy > 0.78 && groundedCount >= 3;
-      const bbYawShare = cleanDriving ? (bbShare + (this.yawInertiaComp - 1.0)) : bbShare * 0.55;
+      const highSpdYawScale = vSteer > 30.0 ? Math.max(0.25, 1 - (vSteer - 30.0) / 34.0) : 1.0;
+      const bbYawShare = cleanDriving ? (bbShare + (this.yawInertiaComp - 1.0) * highSpdYawScale) : bbShare * 0.55;
       bbTauYaw += bbYawShare * (rzArm * fLocX - rxArm * fLocZ);
 
       const midSum = (ww[1] + ww[3]) || 1;
@@ -2613,7 +2629,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     if (groundedCount >= 2 && Yy > 0.72 && !this.lateralSledActive && S.lastImpact < 3.5 && this.autopilotSpeed === 0) {
       const straightCruise = Math.abs(inp.steer) < 0.06 && absBeta < 0.06 && !hbActiveGlobal && Math.abs(this.yawRate) < 0.25;
       const baseDampRate = straightCruise ? H.yawDamping : 0.025;
-      let tauYaw = -baseDampRate * 260 * this.yawRate;
+      const highSpdAeroDamp =
+        vSteer > 32.0 && !hbActiveGlobal && absBeta < 0.30
+          ? Math.min(1.0, (vSteer - 32.0) / 28.0) * 1600
+          : 0;
+      let tauYaw = -(baseDampRate * 260 + highSpdAeroDamp) * this.yawRate;
 
       if (this.escEnabled && !hbActiveGlobal) {
         if (escOversteer > 0.02) {
