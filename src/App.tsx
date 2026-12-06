@@ -47,6 +47,7 @@ import {
   createDefaultCustomization,
   loadVehicleCustomization,
   saveVehicleCustomization,
+  setActivePresetId,
   type VehicleCustomization,
 } from './types/customization';
 
@@ -1077,6 +1078,7 @@ export function App(): React.ReactElement {
     const carId = eng?.activeCarId || chosenCarId;
     const target = carOptions.find((c) => c.id === carId);
     const fallbackHex = target?.paint !== undefined ? `#${target.paint.toString(16).padStart(6, '0')}` : '#8e969d';
+    setActivePresetId(carId, null);
     handleCustomizationChange(createDefaultCustomization(fallbackHex));
   };
 
@@ -1267,6 +1269,20 @@ export function App(): React.ReactElement {
               setActiveCustomization(next);
             }
           }}
+          onSelectConfig={(car, cfg, presetId) => {
+            const eng = engineRef.current;
+            setActivePresetId(car.id, presetId);
+            saveVehicleCustomization(car.id, cfg);
+            if (eng) {
+              eng.applyVehicleCustomization(cfg, car.id);
+              if (car.id === eng.activeCarId) {
+                setShowroomMassKg(eng.getVehicleMassKg());
+              }
+            }
+            if (car.id === (eng?.activeCarId || chosenCarId)) {
+              setActiveCustomization(cfg);
+            }
+          }}
           onDeleteSavedCar={(opt) => void handleDeleteSavedCar(opt)}
           confirmLabel={returnScreen === 'paused' ? 'Resume with This Vehicle' : 'Select'}
           onConfirmPlay={(car) => {
@@ -1298,6 +1314,7 @@ export function App(): React.ReactElement {
           customization={activeCustomization}
           onChange={handleCustomizationChange}
           onResetStock={handleResetCustomization}
+          onCaptureThumbnail={() => engineRef.current?.captureConfigThumbnail(0.78) ?? ''}
           onFocusCamera={(focus) => engineRef.current?.setShowroomCameraFocus(focus)}
           onResetCamera={() => engineRef.current?.resetShowroomCamera()}
           onToggleAutoRotate={(enabled) => engineRef.current?.setShowroomAutoRotate(enabled)}

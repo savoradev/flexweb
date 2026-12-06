@@ -27,6 +27,7 @@ import {
   deleteNamedPreset,
   listSavedPresets,
   saveNamedPreset,
+  setActivePresetId,
 } from '../types/customization';
 
 type ShowroomTab = 'paint' | 'livery' | 'wheels' | 'parts' | 'suspension';
@@ -40,6 +41,7 @@ interface CarShowroomProps {
   customization: VehicleCustomization;
   onChange: (next: VehicleCustomization) => void;
   onResetStock: () => void;
+  onCaptureThumbnail?: () => string;
   onFocusCamera: (focus: ShowroomCameraFocus) => void;
   onResetCamera: () => void;
   onToggleAutoRotate: (enabled: boolean) => void;
@@ -397,6 +399,7 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
   onTestBounce,
   onOpenGarage,
   onBack,
+  onCaptureThumbnail,
   onDrive,
 }) => {
   const [activeTab, setActiveTab] = useState<ShowroomTab>('paint');
@@ -533,7 +536,8 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
 
   const handleSavePreset = () => {
     const label = presetName.trim() || `${TIRE_COMPOUND_SPECS[customization.wheels.tireCompound].name.split(' ')[0]} Setup`;
-    const updated = saveNamedPreset(carId, label, customization);
+    const thumb = onCaptureThumbnail?.() || undefined;
+    const updated = saveNamedPreset(carId, label, customization, thumb);
     setPresets(updated);
     setPresetName('');
     setSavedNotice(`Saved "${label}"`);
@@ -1836,9 +1840,27 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                       <button
                         type="button"
                         className="shw-preset-load"
-                        onClick={() => onChange(cloneCustomization(pr.config))}
+                        onClick={() => {
+                          setActivePresetId(carId, pr.id);
+                          onChange(cloneCustomization(pr.config));
+                        }}
                       >
-                        {pr.name}
+                        {pr.thumbnail && (
+                          <img
+                            src={pr.thumbnail}
+                            alt={pr.name}
+                            style={{
+                              width: 44,
+                              height: 25,
+                              objectFit: 'cover',
+                              borderRadius: 4,
+                              marginRight: 8,
+                              verticalAlign: 'middle',
+                              border: '1px solid rgba(255,255,255,0.16)',
+                            }}
+                          />
+                        )}
+                        <span>{pr.name}</span>
                       </button>
                       <button
                         type="button"

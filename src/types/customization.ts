@@ -103,6 +103,7 @@ export interface SavedCustomPreset {
   name: string;
   updatedAt: number;
   config: VehicleCustomization;
+  thumbnail?: string;
 }
 
 export interface PaintPreset {
@@ -466,6 +467,7 @@ export function computeLiveTireStats(custom: VehicleCustomization): {
 
 const ACTIVE_CUSTOM_STORAGE_KEY = 'flexweb_vehicle_custom_v1';
 const SAVED_PRESETS_STORAGE_KEY = 'flexweb_custom_presets_v1';
+const ACTIVE_PRESET_STORAGE_KEY = 'flexweb_active_preset_v1';
 
 function readJsonStorage<T>(key: string): T | null {
   try {
@@ -478,13 +480,25 @@ function readJsonStorage<T>(key: string): T | null {
   }
 }
 
-function writeJsonStorage(key: string, value: unknown): void {
+function writeJsonStorage(key: string, value: unknown): boolean {
   try {
-    if (typeof localStorage === 'undefined') return;
+    if (typeof localStorage === 'undefined') return false;
     localStorage.setItem(key, JSON.stringify(value));
+    return true;
   } catch {
-    // ignore storage restrictions / quota errors
+    return false;
   }
+}
+
+export function getActivePresetId(carId: string): string | null {
+  const store = readJsonStorage<Record<string, string | null>>(ACTIVE_PRESET_STORAGE_KEY);
+  return store?.[carId] ?? null;
+}
+
+export function setActivePresetId(carId: string, presetId: string | null): void {
+  const store = readJsonStorage<Record<string, string | null>>(ACTIVE_PRESET_STORAGE_KEY) ?? {};
+  store[carId] = presetId;
+  writeJsonStorage(ACTIVE_PRESET_STORAGE_KEY, store);
 }
 
 export function loadVehicleCustomization(carId: string, fallbackHex = '#8e969d'): VehicleCustomization {
@@ -518,7 +532,12 @@ export function listSavedPresets(carId: string): SavedCustomPreset[] {
   return Array.isArray(list) ? list : [];
 }
 
-export function saveNamedPreset(carId: string, name: string, cfg: VehicleCustomization): SavedCustomPreset[] {
+export function saveNamedPreset(
+  carId: string,
+  name: string,
+  cfg: VehicleCustomization,
+  thumbnail?: string,
+): SavedCustomPreset[] {
   const store = readJsonStorage<Record<string, SavedCustomPreset[]>>(SAVED_PRESETS_STORAGE_KEY) ?? {};
   const list = Array.isArray(store[carId]) ? store[carId].slice(0, 7) : [];
   const next: SavedCustomPreset = {
@@ -526,10 +545,21 @@ export function saveNamedPreset(carId: string, name: string, cfg: VehicleCustomi
     name: name.trim() || 'Custom Setup',
     updatedAt: Date.now(),
     config: cloneCustomization(cfg),
+    ...(thumbnail ? { thumbnail } : {}),
   };
   const updated = [next, ...list].slice(0, 8);
   store[carId] = updated;
-  writeJsonStorage(SAVED_PRESETS_STORAGE_KEY, store);
+  if (!writeJsonStorage(SAVED_PRESETS_STORAGE_KEY, store)) {
+    // Quota fallback: drop oldest thumbnails and retry so config is always saved
+    for (let i = updated.length - 1; i >= 1; i--) {
+      if (updated[i].thumbnail) {
+        updated[i] = { ...updated[i], thumbnail: undefined };
+        store[carId] = updated;
+        if (writeJsonStorage(SAVED_PRESETS_STORAGE_KEY, store)) break;
+      }
+    }
+  }
+  setActivePresetId(carId, next.id);
   return updated;
 }
 
@@ -539,5 +569,8 @@ export function deleteNamedPreset(carId: string, presetId: string): SavedCustomP
   const updated = list.filter((p) => p.id !== presetId);
   store[carId] = updated;
   writeJsonStorage(SAVED_PRESETS_STORAGE_KEY, store);
+  if (getActivePresetId(carId) === presetId) {
+    setActivePresetId(carId, null);
+  }
   return updated;
 }

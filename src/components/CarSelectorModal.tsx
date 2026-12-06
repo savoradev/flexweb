@@ -4,6 +4,16 @@ import {
   captureMissingVehicleThumbnails,
   getCachedVehicleThumbnails,
 } from '../engine/VehicleThumbnailCapturer';
+import {
+  cloneCustomization,
+  createDefaultCustomization,
+  deleteNamedPreset,
+  getActivePresetId,
+  listSavedPresets,
+  setActivePresetId,
+  type SavedCustomPreset,
+  type VehicleCustomization,
+} from '../types/customization';
 
 const PAINT_SWATCHES = [
   { name: 'Papaya Orange', hex: 0xe06a10, finish: 'Metallic' },
@@ -74,6 +84,7 @@ interface CarSelectorModalProps {
   carThumbs: Record<string, string>;
   onSelectCar: (opt: CarOption) => Promise<void>;
   onPickPaint: (car: CarOption, hex: number) => void;
+  onSelectConfig?: (car: CarOption, cfg: VehicleCustomization, presetId: string | null) => void;
   onDeleteSavedCar: (opt: CarOption) => void;
   onConfirmPlay: (car: CarOption) => void;
   onCustomizeCar?: (car: CarOption) => void;
@@ -95,6 +106,7 @@ export function CarSelectorModal({
   carThumbs,
   onSelectCar,
   onPickPaint,
+  onSelectConfig,
   onDeleteSavedCar,
   onConfirmPlay,
   onCustomizeCar,
@@ -103,9 +115,21 @@ export function CarSelectorModal({
 }: CarSelectorModalProps): React.ReactElement {
   const [pickedCar, setPickedCar] = useState<CarOption | null>(null);
   const [pickedHexByCar, setPickedHexByCar] = useState<Record<string, number>>({});
+  const [pickedPresets, setPickedPresets] = useState<SavedCustomPreset[]>([]);
+  const [activePresetId, setActivePresetIdState] = useState<string | null>(null);
   const [filterMode, setFilterMode] = useState<'all' | 'glb' | 'builtin'>('all');
   const [confirming, setConfirming] = useState(false);
   const [capturedThumbs, setCapturedThumbs] = useState<Record<string, string>>(() => getCachedVehicleThumbnails());
+
+  useEffect(() => {
+    if (!pickedCar) {
+      setPickedPresets([]);
+      setActivePresetIdState(null);
+      return;
+    }
+    setPickedPresets(listSavedPresets(pickedCar.id));
+    setActivePresetIdState(getActivePresetId(pickedCar.id));
+  }, [pickedCar]);
 
   useEffect(() => {
     let alive = true;
@@ -247,18 +271,144 @@ export function CarSelectorModal({
               </button>
             </div>
 
-            <div className="fx-paint-popup-preview">
-              {getThumb(pickedCar) ? (
-                <img src={getThumb(pickedCar)} alt={pickedCar.name} />
-              ) : (
-                <div className="fx-car-tile-fallback">
-                  <span className="fx-car-render-pill">RENDERING 3D…</span>
-                  <strong style={{ color: '#f4f4f5', fontSize: '1rem' }}>
-                    {pickedCar.name.replace(/\s*\((public\/|Saved)\)$/i, '')}
-                  </strong>
+            {(() => {
+              const activePreset = pickedPresets.find((p) => p.id === activePresetId) ?? null;
+              const previewImg = activePreset?.thumbnail || getThumb(pickedCar);
+              return (
+                <div className="fx-paint-popup-preview">
+                  {previewImg ? (
+                    <img src={previewImg} alt={activePreset ? activePreset.name : pickedCar.name} />
+                  ) : (
+                    <div className="fx-car-tile-fallback">
+                      <span className="fx-car-render-pill">RENDERING 3D…</span>
+                      <strong style={{ color: '#f4f4f5', fontSize: '1rem' }}>
+                        {pickedCar.name.replace(/\s*\((public\/|Saved)\)$/i, '')}
+                      </strong>
+                    </div>
+                  )}
+                  <div className="fx-car-media-vignette" aria-hidden="true" />
+                  <span className="fx-preview-config-badge">
+                    {activePreset ? activePreset.name : 'STOCK'}
+                  </span>
                 </div>
-              )}
-              <div className="fx-car-media-vignette" aria-hidden="true" />
+              );
+            })()}
+
+            {/* Visual Saved Configs Photo Picker (1-click switch without opening Customize) */}
+            <div className="fx-config-section">
+              <div className="fx-config-section-head">
+                <span className="popover-label">Saved Configs</span>
+                <span className="fx-config-count">
+                  {pickedPresets.length > 0 ? `${pickedPresets.length} saved` : 'Stock only'}
+                </span>
+              </div>
+              <div className="fx-config-grid">
+                {/* Stock Factory Card */}
+                <button
+                  type="button"
+                  className={`fx-config-card ${activePresetId === null ? 'active' : ''}`}
+                  onClick={() => {
+                    const fallbackHex =
+                      pickedCar.paint !== undefined
+                        ? `#${pickedCar.paint.toString(16).padStart(6, '0')}`
+                        : '#8e969d';
+                    const stockCfg = createDefaultCustomization(fallbackHex);
+                    setActivePresetId(pickedCar.id, null);
+                    setActivePresetIdState(null);
+                    onSelectConfig?.(pickedCar, stockCfg, null);
+                  }}
+                >
+                  <div className="fx-config-thumb">
+                    {getThumb(pickedCar) ? (
+                      <img src={getThumb(pickedCar)} alt="Stock" />
+                    ) : (
+                      <div className="fx-config-thumb-empty">STOCK</div>
+                    )}
+                    {activePresetId === null && <span className="fx-config-active-dot">ACTIVE</span>}
+                  </div>
+                  <span className="fx-config-name">Stock</span>
+                </button>
+
+                {/* User Saved Config Cards with Captured Photo + Name */}
+                {pickedPresets.map((preset) => {
+                  const isActive = activePresetId === preset.id;
+                  const photo = preset.thumbnail || getThumb(pickedCar);
+                  return (
+                    <div
+                      key={preset.id}
+                      role="button"
+                      tabIndex={0}
+                      className={`fx-config-card ${isActive ? 'active' : ''}`}
+                      onClick={() => {
+                        setActivePresetId(pickedCar.id, preset.id);
+                        setActivePresetIdState(preset.id);
+                        onSelectConfig?.(pickedCar, cloneCustomization(preset.config), preset.id);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setActivePresetId(pickedCar.id, preset.id);
+                          setActivePresetIdState(preset.id);
+                          onSelectConfig?.(pickedCar, cloneCustomization(preset.config), preset.id);
+                        }
+                      }}
+                    >
+                      <div className="fx-config-thumb">
+                        {photo ? (
+                          <img src={photo} alt={preset.name} />
+                        ) : (
+                          <div
+                            className="fx-config-thumb-empty"
+                            style={{ background: preset.config.paint.colorHex }}
+                          />
+                        )}
+                        {isActive && <span className="fx-config-active-dot">ACTIVE</span>}
+                        <button
+                          type="button"
+                          className="fx-config-del-btn"
+                          title={`Delete ${preset.name}`}
+                          aria-label={`Delete ${preset.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const nextList = deleteNamedPreset(pickedCar.id, preset.id);
+                            setPickedPresets(nextList);
+                            if (activePresetId === preset.id) {
+                              setActivePresetIdState(null);
+                            }
+                          }}
+                        >
+                          ×
+                        </button>
+                      </div>
+                      <span className="fx-config-name">
+                        <span
+                          className="fx-config-color-pip"
+                          style={{ background: preset.config.paint.colorHex }}
+                        />
+                        <span className="fx-config-name-text">{preset.name}</span>
+                      </span>
+                    </div>
+                  );
+                })}
+
+                {/* Quick "+ New Config" card when user hasn't saved any yet */}
+                {pickedPresets.length === 0 && onCustomizeCar && (
+                  <button
+                    type="button"
+                    className="fx-config-card fx-config-card-add"
+                    onClick={() => {
+                      const target = pickedCar;
+                      setPickedCar(null);
+                      onCustomizeCar(target);
+                    }}
+                  >
+                    <div className="fx-config-thumb fx-config-thumb-add">
+                      <span>+</span>
+                    </div>
+                    <span className="fx-config-name">Create Config</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="bng-detail-paint">

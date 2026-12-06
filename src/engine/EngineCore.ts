@@ -1098,6 +1098,70 @@ export class EngineCore {
     }
   }
 
+  /**
+   * Captures a compact 320x180 3/4 studio photograph of the active customized vehicle
+   * for saved config cards in the Vehicle Selector popup.
+   */
+  captureConfigThumbnail(quality = 0.78): string {
+    if (!this.showroomMode) {
+      return this.captureStudioPortrait(quality);
+    }
+    try {
+      const W = 320;
+      const H = 180;
+      const prevCamPos = this.camera.position.clone();
+      const prevCamQuat = this.camera.quaternion.clone();
+      const prevCamUp = this.camera.up.clone();
+      const prevFov = this.camera.fov;
+      const prevAspect = this.camera.aspect;
+
+      // Place camera at a clean front-3/4 hero angle relative to current turntable yaw
+      const yaw = this.showroomTurntableYaw;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+      const lx = 2.85;
+      const lz = 4.25;
+      const camX = lx * cosY + lz * sinY;
+      const camZ = -lx * sinY + lz * cosY;
+
+      this.camera.fov = 38;
+      this.camera.aspect = W / H;
+      this.camera.up.set(0, 1, 0);
+      this.camera.position.set(camX, SHOWROOM_STAGE_Y + 1.38, camZ);
+      this.camera.lookAt(0, SHOWROOM_STAGE_Y + 0.62, 0);
+      this.camera.updateProjectionMatrix();
+
+      this.renderer.render(this.scene, this.camera);
+
+      let dataUrl = '';
+      if (typeof document !== 'undefined') {
+        const thumbCanvas = document.createElement('canvas');
+        thumbCanvas.width = W;
+        thumbCanvas.height = H;
+        const ctx = thumbCanvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#0b0f17';
+          ctx.fillRect(0, 0, W, H);
+          ctx.drawImage(this.renderer.domElement, 0, 0, W, H);
+          dataUrl = thumbCanvas.toDataURL('image/jpeg', quality);
+        }
+      }
+
+      // Restore live showroom camera immediately so no frame ever flashes
+      this.camera.fov = prevFov;
+      this.camera.aspect = prevAspect;
+      this.camera.up.copy(prevCamUp);
+      this.camera.position.copy(prevCamPos);
+      this.camera.quaternion.copy(prevCamQuat);
+      this.camera.updateProjectionMatrix();
+      this.renderer.render(this.scene, this.camera);
+
+      return dataUrl;
+    } catch {
+      return '';
+    }
+  }
+
   setMenuDemoMode(active: boolean): void {
     this.menuDemoMode = active;
     if (!active) {
