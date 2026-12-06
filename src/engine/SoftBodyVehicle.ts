@@ -2233,24 +2233,28 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const dFzLongWheel = (this.totalMass * this.longAccelFilt * cgH) / (2 * wheelbase); // + shifts to rear, - shifts to front
     const dFzLatTotal = (this.totalMass * this.latAccelFilt * cgH) / trackWidth;        // + shifts to right (outside in left turn)
 
-    // ---- ESC (Electronic Stability Control): Targeted Single-Wheel Micro-Braking
+    // ---- ESC (Electronic Stability Control): Active Oversteer Prevention & Outer-Front Wheel Micro-Braking
     this.escActive = false;
     this.tcsActive = false;
     let escBrakeFL = 0, escBrakeFR = 0, escBrakeRL = 0, escBrakeRR = 0;
+    let escIntensity = 0;
+    let escYawErr = 0;
     const hbActiveGlobal = this.handbrakeFilt > 0.05 && Math.abs(vForward) > 2.0;
-    const allowSpinOrHandbrake = hbActiveGlobal || absBeta > 1.05 || vForward < 3.5;
-    if (this.escEnabled && !allowSpinOrHandbrake && this.autopilotSpeed === 0 && !this.lateralSledActive && vForward > 8.0 && groundedCount >= 3) {
-      const physMaxYaw = (this.tireMu * (1 - this.wetness * 0.30) * 9.81) / Math.max(8.0, vForward);
+    if (this.escEnabled && !hbActiveGlobal && this.autopilotSpeed === 0 && !this.lateralSledActive && vForward > 3.5 && groundedCount >= 2 && S.lastImpact < 3.5) {
+      const physMaxYaw = (this.tireMu * (1 - this.wetness * 0.30) * 9.81) / Math.max(5.5, vForward);
       const targetYaw = Math.max(-physMaxYaw, Math.min(physMaxYaw, (vForward * Math.tan(this.steerAngle)) / wheelbase));
       const yawErr = this.yawRate - targetYaw;
-      const unstableSlide = absBeta > 0.28 || Math.abs(yawErr) > 0.55;
-      if (Math.abs(yawErr) > 0.42 && unstableSlide) {
+      escYawErr = yawErr;
+      if (absBeta > 0.09 || Math.abs(yawErr) > 0.18) {
         this.escActive = true;
-        const escIntensity = Math.min(1.0, (Math.abs(yawErr) - 0.42) * 1.1);
-        const escForce = escIntensity * this.maxBrakeForce * 0.28;
-        const isOversteer = Math.abs(this.yawRate) > Math.abs(targetYaw) + 0.24 || (Math.sign(this.yawRate) !== Math.sign(targetYaw) && Math.abs(this.yawRate) > 0.38);
+        escIntensity = Math.min(1.0, Math.max(Math.max(0, Math.abs(yawErr) - 0.16) * 1.4, Math.max(0, absBeta - 0.09) * 3.0));
+        const escForce = escIntensity * this.maxBrakeForce * 0.80;
+        const isOversteer =
+          Math.abs(this.yawRate) > Math.abs(targetYaw) + 0.15 ||
+          (Math.sign(this.yawRate) !== Math.sign(targetYaw) && Math.abs(this.yawRate) > 0.20) ||
+          absBeta > 0.09;
         if (isOversteer) {
-          if (yawErr > 0) escBrakeFR = escForce;
+          if (yawErr > 0 || bodyBeta < -0.09) escBrakeFR = escForce;
           else escBrakeFL = escForce;
         }
       }
@@ -2314,20 +2318,22 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const hbLatScale = this.handbrakeFilt > 0.005
           ? (1 - this.handbrakeFilt * (1 - H.handbrakeRearGripMultiplier))
           : 1.0;
-        // Static-to-kinetic tire friction transition with strong Throttle ON vs OFF contrast:
-        // Pressing throttle while sliding spins rear wheels & unlocks drift grip (driftRearGripMultiplier);
-        // releasing throttle stops wheelspin quickly and restores rear grip so the car straightens/decelerates.
-        const spinBreak = Math.max(0, Math.min(1, (Math.abs(W.slipRatio) - 0.12) / 0.36));
-        const slideBreak = Math.max(0, Math.min(1, (Math.max(absBeta, Math.abs(slipAngle)) - 0.20) / 0.32));
-        const throttleDrive = drive > 0.12 ? Math.min(1, (drive - 0.12) / 0.65) : 0;
-        let kineticScale: number;
-        if (throttleDrive > 0) {
-          const powerSlide = throttleDrive * Math.max(spinBreak, slideBreak * 0.95, (!this.tcsEnabled && Math.abs(inp.steer) > 0.55 ? 0.68 : 0));
-          const tcsDamp = this.tcsEnabled && absBeta < 0.22 ? 0.20 : 1.0;
-          kineticScale = 1 - Math.min(1, Math.max(spinBreak * 0.90, powerSlide)) * tcsDamp * (1 - H.driftRearGripMultiplier);
+        let kineticScale = 1.0;
+        if (this.tcsEnabled) {
+          // TCS keeps rear tires locked in high static cornering bite so throttle never kicks the tail out
+          kineticScale = 1 - Math.max(0, Math.min(1, (Math.abs(W.slipRatio) - 0.18) / 0.50)) * 0.12;
         } else {
-          const coastBreak = Math.max(spinBreak * 0.45, slideBreak * 0.14);
-          kineticScale = 1 - coastBreak * (1 - H.driftRearGripMultiplier);
+          // Static-to-kinetic tire friction transition with strong Throttle ON vs OFF contrast (only when TCS is OFF):
+          const spinBreak = Math.max(0, Math.min(1, (Math.abs(W.slipRatio) - 0.12) / 0.36));
+          const slideBreak = Math.max(0, Math.min(1, (Math.max(absBeta, Math.abs(slipAngle)) - 0.20) / 0.32));
+          const throttleDrive = drive > 0.12 ? Math.min(1, (drive - 0.12) / 0.65) : 0;
+          if (throttleDrive > 0) {
+            const powerSlide = throttleDrive * Math.max(spinBreak, slideBreak * 0.95, Math.abs(inp.steer) > 0.55 ? 0.68 : 0);
+            kineticScale = 1 - Math.min(1, Math.max(spinBreak * 0.90, powerSlide)) * (1 - H.driftRearGripMultiplier);
+          } else {
+            const coastBreak = Math.max(spinBreak * 0.45, slideBreak * 0.14);
+            kineticScale = 1 - coastBreak * (1 - H.driftRearGripMultiplier);
+          }
         }
         rearGripScale = Math.min(hbLatScale, kineticScale);
       }
@@ -2366,18 +2372,20 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       if (W.driven) {
         const halfShaftFactor = axDmg > 0.78 ? 0 : Math.max(0.15, 1 - axDmg * 0.88);
         df = driveForce * 0.5 * halfShaftFactor;
-        if (this.tcsEnabled && !hbActiveGlobal && Math.abs(drive) > 0.12) {
-          const driftTcsRelax = absBeta > 0.22 ? Math.min(1, (absBeta - 0.22) / 0.12) : 0;
-          if (driftTcsRelax < 1) {
-            const tractionCap = FxPeak * (0.96 + driftTcsRelax * 1.4);
-            if (Math.abs(df) > tractionCap) {
-              if (driftTcsRelax < 0.5) this.tcsActive = true;
-              df = Math.sign(df) * tractionCap;
-            }
+        if (this.tcsEnabled && !hbActiveGlobal && Math.abs(drive) > 0.08) {
+          const latMargin = Math.max(0.18, 1 - Math.abs(slipAngle) * 1.5 - absBeta * 0.90);
+          const tractionCap = FxPeak * 0.86 * latMargin;
+          if (Math.abs(df) > tractionCap) {
+            this.tcsActive = true;
+            df = Math.sign(df) * tractionCap;
+          }
+          if (Math.abs(kappa) > 0.10) {
+            this.tcsActive = true;
+            df *= Math.max(0.04, 1 - (Math.abs(kappa) - 0.10) * 4.2);
           }
         }
-        if (this.escActive && Math.abs(drive) > 0.2) {
-          df *= 0.92;
+        if (this.escActive && Math.abs(drive) > 0.08) {
+          df *= Math.max(0.05, 1 - escIntensity * 0.95);
         }
       }
 
@@ -2411,9 +2419,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         Fx = 0;
       } else {
         const latSat = Math.min(0.75, Math.abs(slipAngle) * 1.15);
-        const driveWheelspinActive = W.driven && drive > 0.12;
+        const driveWheelspinActive = W.driven && !this.tcsEnabled && drive > 0.12;
         const driftBreakBoost =
-          driveWheelspinActive && (absBeta > 0.16 || Math.abs(slipAngle) > 0.18 || (!this.tcsEnabled && Math.abs(inp.steer) > 0.50))
+          driveWheelspinActive && (absBeta > 0.16 || Math.abs(slipAngle) > 0.18 || Math.abs(inp.steer) > 0.50)
             ? Math.min(1, (drive - 0.10) / 0.60)
             : 0;
         const fxResistScale = driveWheelspinActive
@@ -2440,13 +2448,15 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           }
         }
         const targetOmega = vLong / Math.max(0.18, effRadius);
-        const allowFullDriftSpin = W.driven && (!this.tcsEnabled || absBeta > 0.22);
+        const allowFullDriftSpin = W.driven && !this.tcsEnabled;
         const maxSpin = allowFullDriftSpin
           ? Math.max(Math.abs(targetOmega) + 28, gearRedlineOmega * 1.04)
-          : Math.max(Math.abs(targetOmega) + (this.tcsEnabled ? 8 : 32), this.tcsEnabled ? 42 : gearRedlineOmega * 1.04);
+          : W.driven && this.tcsEnabled
+            ? Math.max(Math.abs(targetOmega) + 3.0, 4.0)
+            : Math.max(Math.abs(targetOmega) + 32, gearRedlineOmega * 1.04);
         if (nextOmega > maxSpin) nextOmega = maxSpin;
         else if (nextOmega < -maxSpin) nextOmega = -maxSpin;
-        if (W.driven && drive > 0.25 && Math.abs(nextOmega) >= gearRedlineOmega * 0.97) {
+        if (W.driven && !this.tcsEnabled && drive > 0.25 && Math.abs(nextOmega) >= gearRedlineOmega * 0.97) {
           const revBounce = gearRedlineOmega * (0.985 + 0.015 * Math.sin(this.revLimiterPhase * Math.PI * 2));
           nextOmega = Math.sign(nextOmega) * Math.min(Math.abs(nextOmega), revBounce);
         }
@@ -2479,7 +2489,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const ellip = Math.sqrt(nx * nx + ny * ny);
         if (ellip > 1.0) {
           const invE = 1.0 / ellip;
-          const fxDriftFloor = (W.driven && drive > 0.15 && absBeta > 0.18) ? Fx * Math.min(0.86, 0.58 + drive * 0.28) : 0;
+          const fxDriftFloor = (W.driven && !this.tcsEnabled && !this.escActive && drive > 0.15 && absBeta > 0.18) ? Fx * Math.min(0.86, 0.58 + drive * 0.28) : 0;
           Fx *= invE;
           if (Math.abs(fxDriftFloor) > Math.abs(Fx)) Fx = fxDriftFloor;
           Fy *= invE;
@@ -2584,6 +2594,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const straightCruise = Math.abs(inp.steer) < 0.06 && absBeta < 0.06 && !hbActiveGlobal && Math.abs(this.yawRate) < 0.25;
       const baseDampRate = straightCruise ? H.yawDamping : 0.025;
       let tauYaw = -baseDampRate * 260 * this.yawRate;
+
+      if (this.escEnabled && this.escActive && !hbActiveGlobal) {
+        const escTau = Math.max(-12000, Math.min(12000, -3200 * escYawErr + 7500 * bodyBeta));
+        tauYaw += escTau * escIntensity;
+      }
 
       if (Math.abs(this.yawRate) > 3.5) {
         tauYaw -= H.overRotationDamping * 120 * (this.yawRate - Math.sign(this.yawRate) * 3.5);
@@ -3025,7 +3040,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const drivenWheelRpm = drivenOmegaAvg * (60 / (2 * Math.PI));
     const chassisRpm = 850 + chassisWheelRpm * GEAR_RATIOS[gIdx] * rpmScale;
     const drivenRpm = 850 + drivenWheelRpm * GEAR_RATIOS[gIdx] * rpmScale;
-    const inDriftOrSpin = Math.abs(this.bodyBetaFilt) > 0.20 || drivenWheelRpm > chassisWheelRpm * 1.22 + 55;
+    const inDriftOrSpin = !this.tcsEnabled && (Math.abs(this.bodyBetaFilt) > 0.20 || drivenWheelRpm > chassisWheelRpm * 1.22 + 55);
     const autoForwardActive =
       (this.transmissionMode === 'auto' && this.gear === 1) ||
       (this.transmissionMode === 'semi' && this.manualGear > 0);
