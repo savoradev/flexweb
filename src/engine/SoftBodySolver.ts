@@ -67,17 +67,17 @@ export interface ZoneParams {
  *  4. Outer Sheet-Metal (Fenders, Doors, Hood) + Hinges & Latches.
  */
 export const DEFAULT_ZONES: ZoneParams[] = [
-  /* 0: Cabin          */ { spring: 4.5e6, damp: 9600, plasticThreshold: 0.009, hardening: 0.20, breakStrain: 0 },
-  /* 1: Longeron       */ { spring: 3.5e6, damp: 8600, plasticThreshold: 0.015, hardening: 0.24, breakStrain: 0 },
-  /* 2: Crumple        */ { spring: 1.45e6, damp: 7400, plasticThreshold: 0.0062, hardening: 0.08, breakStrain: 0 },
-  /* 3: Fender         */ { spring: 4.8e5, damp: 2800, plasticThreshold: 0.0048, hardening: 0.07, breakStrain: 0 },
-  /* 4: Hood           */ { spring: 5.4e5, damp: 8800, plasticThreshold: 0.0058, hardening: 0.12, breakStrain: 0 },
-  /* 5: Trunk          */ { spring: 1.45e6, damp: 6500, plasticThreshold: 0.020, hardening: 0.22, breakStrain: 0 },
-  /* 6: Bumper         */ { spring: 1.40e6, damp: 9600, plasticThreshold: 0.018, hardening: 0.22, breakStrain: 0 },
-  /* 7: Hinge          */ { spring: 1.9e6, damp: 2800, plasticThreshold: 0.048, hardening: 0.0, breakStrain: 0.42 },
-  /* 8: Latch          */ { spring: 6.0e5, damp: 1650, plasticThreshold: 0.025, hardening: 0.0, breakStrain: 0.14 },
-  /* 9: Suspension     */ { spring: 3.4e6, damp: 3200, plasticThreshold: 0.032, hardening: 0.65, breakStrain: 0.28 },
-  /* 10: EngineSubframe*/ { spring: 6.4e6, damp: 11500, plasticThreshold: 0.065, hardening: 0.90, breakStrain: 0 },
+  /* 0: Cabin          */ { spring: 1.15e7, damp: 18500, plasticThreshold: 0.042, hardening: 0.55, breakStrain: 0 },
+  /* 1: Longeron       */ { spring: 7.2e6, damp: 14500, plasticThreshold: 0.032, hardening: 0.42, breakStrain: 0 },
+  /* 2: Crumple        */ { spring: 2.85e6, damp: 11500, plasticThreshold: 0.024, hardening: 0.24, breakStrain: 0 },
+  /* 3: Fender         */ { spring: 1.65e6, damp: 7200, plasticThreshold: 0.022, hardening: 0.20, breakStrain: 0 },
+  /* 4: Hood           */ { spring: 1.75e6, damp: 12500, plasticThreshold: 0.024, hardening: 0.26, breakStrain: 0 },
+  /* 5: Trunk          */ { spring: 2.40e6, damp: 10500, plasticThreshold: 0.032, hardening: 0.34, breakStrain: 0 },
+  /* 6: Bumper         */ { spring: 2.15e6, damp: 12000, plasticThreshold: 0.028, hardening: 0.30, breakStrain: 0 },
+  /* 7: Hinge          */ { spring: 3.6e6, damp: 6200, plasticThreshold: 0.068, hardening: 0.0, breakStrain: 0.55 },
+  /* 8: Latch          */ { spring: 1.45e6, damp: 4200, plasticThreshold: 0.052, hardening: 0.0, breakStrain: 0.24 },
+  /* 9: Suspension     */ { spring: 5.8e6, damp: 6400, plasticThreshold: 0.052, hardening: 0.80, breakStrain: 0.38 },
+  /* 10: EngineSubframe*/ { spring: 1.25e7, damp: 19500, plasticThreshold: 0.095, hardening: 1.00, breakStrain: 0 },
 ];
 
 export const BEAM_BROKEN = 1;
@@ -619,7 +619,14 @@ export class SoftBodySolver {
       const denomEl = w + alpha;
       const prevLam = lambda[j];
       let lamEl = prevLam + (-C - alpha * prevLam) / denomEl;
-      const deformCap = beamDeform[j] * h2;
+      const z = zone[j];
+      // Low-speed elastic protection (< ~28 km/h): bumps & curb hits absorb energy elastically
+      // through bumpers & suspension without plastically folding structural steel panels.
+      const lowSpeedElasticBoost =
+        !this.pressActive && this.lastImpact < 7.8 && z !== Zone.Bumper && z !== Zone.Latch
+          ? 2.2
+          : 1.0;
+      const deformCap = beamDeform[j] * lowSpeedElasticBoost * h2;
       let corr: number;
 
       if (lamEl <= deformCap && lamEl >= -deformCap) {
@@ -628,30 +635,31 @@ export class SoftBodySolver {
         const dlDamp = (-gamma * vrel) / ((1 + gamma) * w + alpha);
         corr = (lamEl - prevLam) + dlDamp;
       } else {
-        const z = zone[j];
         const L0 = restLength0[j];
         const minL = minLen[j];
         const maxL = maxLen[j];
         const sign = lamEl > 0 ? 1 : -1;
-        const excess = (Math.abs(lamEl) - deformCap) * denomEl;
+        const absLam = Math.abs(lamEl);
+        const excess = (absLam - deformCap) * denomEl;
         const oldL = L;
-        // Accordion buckling in crumple zones & longitudinal hood columns absorbs axial compression plastically (minimal rubbery bounce)
-        // Stamped sheet-metal panels (hood / trunk lid) use a high plasticity ratio (~0.88–0.92): almost all
-        // yield excess becomes permanent set, leaving very little elastic springback to "jelly" around.
+        // Progressive stamped-steel plasticity: converts actual over-yield strain into permanent set
+        // without instantaneous low-speed collapse, ramping accordion buckling smoothly at medium/high impact speeds.
         const isHoodAxialBuckle = (fl & BEAM_HOOD_LONG) !== 0 && sign > 0;
         const isSheetPanel = z === Zone.Hood || z === Zone.Trunk;
         const buckleRelax = isHoodAxialBuckle
-          ? 0.92
+          ? 0.90
           : z === Zone.Hood
-            ? 0.90
+            ? 0.88
             : z === Zone.Trunk
-              ? 0.88
+              ? 0.86
               : (z === Zone.Crumple && sign > 0)
-                ? 0.88
+                ? 0.85
                 : (z === Zone.Fender && sign > 0)
-                  ? 0.84
-                  : 0.78;
-        L -= sign * (excess + (deformCap * buckleRelax) * denomEl);
+                  ? 0.80
+                  : 0.72;
+        const overRatio = Math.min(1.0, (absLam - deformCap) / (deformCap + 1e-9));
+        const progRelax = buckleRelax * overRatio * 0.45;
+        L -= sign * (excess * 0.92 + (deformCap * progRelax) * denomEl);
         if (L < minL) L = minL;
         else if (L > maxL) L = maxL;
 
@@ -665,7 +673,7 @@ export class SoftBodySolver {
           zoneDamage[z] += plastic;
           this.plasticWork += (deformCap * invH2) * plastic;
         }
-        lamEl = sign * deformCap * (1 - buckleRelax);
+        lamEl = sign * deformCap * Math.max(0.08, 1 - progRelax);
 
         if (fl & BEAM_BREAKABLE) {
           const invL0 = invRest0[j];
@@ -688,8 +696,8 @@ export class SoftBodySolver {
         }
 
         lambda[j] = lamEl;
-        // Near-critical damping while a sheet panel is yielding: it bends crisply once and does not rebound
-        const gYield = gamma * (isSheetPanel ? 4.2 : 2.6);
+        // Near-critical damping while steel yields: bends crisply once and stays bent without jelly springback
+        const gYield = gamma * (isSheetPanel ? 5.2 : 3.4);
         const dlDamp = (-gYield * vrel) / ((1 + gYield) * w + alpha);
         corr = (lamEl - prevLam) + dlDamp;
       }
@@ -818,6 +826,7 @@ export class SoftBodySolver {
   }
 
   private nearRollers = false;
+  private pressActive = false;
 
   private solveCollisions(h: number, runColtris: boolean): void {
     const world = this.world;
@@ -830,6 +839,7 @@ export class SoftBodySolver {
 
     let hammerShoveX = 0, hammerShoveY = 0, hammerShoveZ = 0, hammerHits = 0;
     let pressCrushedNodes = 0;
+    this.pressActive = false;
 
     for (let i = 0; i < this.nodeCount; i++) {
       if (invMass[i] === 0 || nodeDetached[i] !== 0) continue;
@@ -1098,6 +1108,7 @@ export class SoftBodySolver {
 
     // Post-press stability damping: bleed off residual elastic spring energy across the crushed chassis so it never jitters
     if (pressCrushedNodes > 0) {
+      this.pressActive = true;
       for (let i = 0; i < this.nodeCount; i++) {
         if (invMass[i] === 0 || nodeDetached[i] !== 0) continue;
         this.vx[i] *= 0.90;

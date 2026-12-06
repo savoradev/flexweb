@@ -545,7 +545,7 @@ export class EngineCore {
     // Internal boot placeholder hidden until first GLB car (BMW M4 CSL / Dodge Demon / McLaren P1) loads
     const src = createProceduralVehicleSource('Loading Vehicle', 0x8e969d);
     this.vehicle = new SoftBodyVehicle(src, this.arena);
-    const maxSubstepsPerFrame = this.isMobilePhone || this.constrained ? 6 : 8;
+    const maxSubstepsPerFrame = this.isMobilePhone || this.constrained ? 8 : 10;
     this.vehicle.solver.substeps = maxSubstepsPerFrame;
     this.vehicle.root.visible = false;
     this.scene.add(this.vehicle.root);

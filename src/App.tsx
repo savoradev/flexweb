@@ -1406,6 +1406,7 @@ export function App(): React.ReactElement {
           touchEnabled={touchEnabled}
           onContinue={() => setScreen('playing')}
           onOpenMap={() => setScreen('mapview')}
+          onOpenMapSelect={() => setScreen('maps')}
           onOpenCars={() => { setReturnScreen('paused'); setScreen('cars'); }}
           onOpenSettings={() => { setReturnScreen('paused'); setScreen('settings'); }}
           onToggleTouch={() => setTouchEnabled((v) => !v)}

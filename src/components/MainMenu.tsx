@@ -74,7 +74,33 @@ export function MainMenu({
                   </span>
                   <span className="aaa-btn-copy">
                     <strong>PLAY</strong>
-                    <small>Crash Test &amp; Proving Ground</small>
+                    <small>Proving Ground, GP Circuit &amp; Maps</small>
+                  </span>
+                </span>
+              </button>
+
+              <button
+                id="menu-racing-btn"
+                type="button"
+                className="aaa-skew-btn"
+                onClick={() => onLaunchRacingTrack(racingAiCount)}
+              >
+                <span className="aaa-unskew">
+                  <span className="aaa-btn-icon">
+                    <svg viewBox="0 0 20 20" aria-hidden="true">
+                      <path
+                        d="M4 3v14M4 4h11l-2.2 3.5L15 11H4"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.9"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  </span>
+                  <span className="aaa-btn-copy">
+                    <strong>RACING CIRCUIT</strong>
+                    <small>Grand Prix Track · {racingAiCount} AI {racingAiCount === 1 ? 'Racer' : 'Racers'}</small>
                   </span>
                 </span>
               </button>

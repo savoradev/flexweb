@@ -60,8 +60,8 @@ export interface DeformBinding {
 export class MeshDeformer {
   readonly bindings: DeformBinding[] = [];
   readonly pool = new TypedArrayPool();
-  dirtyEpsilon = 0.0022;
-  laplacianLambda = 0.45;
+  dirtyEpsilon = 0.0032;
+  laplacianLambda = 0.26;
   lastSkinnedVerts = 0;
   totalVehicleVerts = 0;
 
@@ -328,12 +328,14 @@ export class MeshDeformer {
       // Convert squared distances of top-5 to Euclidean distances
       for (let k = 0; k < 5; k++) if (Number.isFinite(bestD[k])) bestD[k] = Math.sqrt(bestD[k]);
 
-      const R = Number.isFinite(bestD[4]) ? bestD[4] : (Number.isFinite(bestD[3]) ? bestD[3] * 1.5 + 0.05 : 1);
+      const rawR = Number.isFinite(bestD[4]) ? bestD[4] : (Number.isFinite(bestD[3]) ? bestD[3] * 1.5 + 0.05 : 1);
+      const R = Math.min(rawR, bestD[0] * 1.85 + 0.34);
       let sum = 0;
       for (let k = 0; k < 4; k++) {
         if (bestI[k] < 0) { weights[u * 4 + k] = 0; nodesIdx[u * 4 + k] = bestI[0] < 0 ? 0 : bestI[0]; continue; }
         const d = Math.max(bestD[k], 1e-4);
-        const w = Math.pow(Math.max(0, R - d) / (R * d), 2) + 1e-9;
+        const q = Math.max(0, R - d) / (R * d);
+        const w = q * q * q + 1e-9;
         weights[u * 4 + k] = w; nodesIdx[u * 4 + k] = bestI[k]; sum += w;
       }
       for (let k = 0; k < 4; k++) {
@@ -716,8 +718,8 @@ export class MeshDeformer {
       disp[u3 + 2] = dz;
       const d2 = dx * dx + dy * dy + dz * dz;
       if (d2 > maxD2) maxD2 = d2;
-      // Activate geometric crease normal blending once vertex displacement exceeds ~1.8 cm
-      crease[u] = d2 > 0.00032 ? Math.min(0.88, (Math.sqrt(d2) - 0.018) * 7.5) : 0;
+      // Activate geometric crease normal blending once vertex displacement exceeds ~2.2 cm
+      crease[u] = d2 > 0.00048 ? Math.min(0.88, (Math.sqrt(d2) - 0.022) * 7.5) : 0;
     }
 
     B.maxDeformSq = maxD2;
@@ -728,7 +730,7 @@ export class MeshDeformer {
 
     // Targeted local computeVertexNormals strictly on triangles touching deformed vertices (throttled to every 2nd frame on Low Settings)
     const allowNormalsThisFrame = !this.lowQualityNormals || ((this.normalFrameCounter++ & 1) === 0);
-    const recomputeLocalNormals = allowNormalsThisFrame && maxD2 > 0.00032 && maxFrameDeltaSq > 2e-5 && B.triU.length > 0;
+    const recomputeLocalNormals = allowNormalsThisFrame && maxD2 > 0.00048 && maxFrameDeltaSq > 2e-5 && B.triU.length > 0;
     const uNrm = B.uniqueNrm;
     if (recomputeLocalNormals) {
       let minCreaseU = uCount, maxCreaseU = -1;

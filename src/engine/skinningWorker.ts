@@ -151,12 +151,14 @@ function computePartBinding(
     }
     for (let k = 0; k < 5; k++) if (Number.isFinite(bestD[k])) bestD[k] = Math.sqrt(bestD[k]);
 
-    const R = Number.isFinite(bestD[4]) ? bestD[4] : (Number.isFinite(bestD[3]) ? bestD[3] * 1.5 + 0.05 : 1);
+    const rawR = Number.isFinite(bestD[4]) ? bestD[4] : (Number.isFinite(bestD[3]) ? bestD[3] * 1.5 + 0.05 : 1);
+    const R = Math.min(rawR, bestD[0] * 1.85 + 0.34);
     let sum = 0;
     for (let k = 0; k < 4; k++) {
       if (bestI[k] < 0) { weights[u * 4 + k] = 0; nodesIdx[u * 4 + k] = bestI[0] < 0 ? 0 : bestI[0]; continue; }
       const d = Math.max(bestD[k], 1e-4);
-      const w = Math.pow(Math.max(0, R - d) / (R * d), 2) + 1e-9;
+      const q = Math.max(0, R - d) / (R * d);
+      const w = q * q * q + 1e-9;
       weights[u * 4 + k] = w; nodesIdx[u * 4 + k] = bestI[k]; sum += w;
     }
     for (let k = 0; k < 4; k++) {

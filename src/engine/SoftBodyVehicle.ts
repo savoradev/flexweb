@@ -32,7 +32,7 @@ import { REPLAY_WHEEL_STRIDE } from './ReplayRecorder';
 
 const GEAR_RATIOS = [3.55, 2.42, 1.78, 1.36, 1.08, 0.88, 0.72] as const;
 /** Front-latch release threshold (normal impact speed in m/s on a front node, ~48 km/h). Below this the hood stays locked flat. */
-const HOOD_LATCH_BREAK_IMPULSE = 13.5;
+const HOOD_LATCH_BREAK_IMPULSE = 19.5;
 
 let sharedTailGlowTex: CanvasTexture | null = null;
 function getSharedTaillightGlowTexture(): CanvasTexture {
@@ -767,84 +767,84 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const dScale = rearStation ? 1.8 : 1.0;
       const pScale = rearStation ? 1.9 : 1.0;
 
-      // 1. Inner Roll-Cage & Floor Core Bracing (ultra-rigid in Cabin so roof/pillars never collapse on side pole impacts)
+      // 1. Inner Roll-Cage & Floor Core Bracing (rigid steel safety cell — never wobbles or collapses on normal driving/bumps)
       const coreNodes = coreRing.map((k) => A[k]).filter((v) => v >= 0);
       for (let i = 0; i < coreNodes.length; i++) {
         for (let j = i + 1; j < coreNodes.length; j++) {
-          addBeam(coreNodes[i], coreNodes[j], coreZone, 0, isCabin ? 1.15 : 1.0, dScale, isCabin ? 1.25 : pScale);
+          addBeam(coreNodes[i], coreNodes[j], coreZone, 0, isCabin ? 1.35 : 1.05, isCabin ? 1.35 * dScale : dScale, isCabin ? 1.45 : pScale);
         }
       }
 
-      // 2. Outer Side Body Skins (SideL = [7,8], SideR = [3,4]) connected inward via deformable lateral crush struts
-      const latSpring = isCabin ? 0.34 : rearStation ? 0.95 : 0.62;
-      const latDamp = isCabin ? 1.45 : 1.25 * dScale;
-      const latPlastic = isCabin ? 0.42 : rearStation ? 1.5 : 0.72;
+      // 2. Outer Side Body Skins (SideL = [7,8], SideR = [3,4]) connected inward via steel-stiffened lateral crush struts
+      const latSpring = isCabin ? 0.92 : rearStation ? 1.15 : 0.88;
+      const latDamp = isCabin ? 1.85 : 1.50 * dScale;
+      const latPlastic = isCabin ? 1.35 : rearStation ? 1.65 : 1.05;
       // vertical side skin ribs
-      addBeam(A[3], A[4], Zone.Fender, BEAM_COLLIDE, 0.85, dScale, latPlastic * 1.15);
-      addBeam(A[7], A[8], Zone.Fender, BEAM_COLLIDE, 0.85, dScale, latPlastic * 1.15);
+      addBeam(A[3], A[4], Zone.Fender, BEAM_COLLIDE, 1.15, dScale * 1.25, latPlastic * 1.20);
+      addBeam(A[7], A[8], Zone.Fender, BEAM_COLLIDE, 1.15, dScale * 1.25, latPlastic * 1.20);
       // right outer skin -> right inner sill (A[2]) & center tunnel (A[1])
       addBeam(A[3], A[2], Zone.Fender, 0, latSpring, latDamp, latPlastic);
       addBeam(A[4], A[2], Zone.Fender, 0, latSpring, latDamp, latPlastic);
-      addBeam(A[3], A[1], Zone.Fender, 0, latSpring * 0.85, latDamp, latPlastic);
-      addBeam(A[4], A[1], Zone.Fender, 0, latSpring * 0.75, latDamp, latPlastic);
-      if (A[5] >= 0) addBeam(A[4], A[5], Zone.Fender, 0, 0.42, latDamp, 0.55);
+      addBeam(A[3], A[1], Zone.Fender, 0, latSpring * 0.90, latDamp, latPlastic);
+      addBeam(A[4], A[1], Zone.Fender, 0, latSpring * 0.82, latDamp, latPlastic);
+      if (A[5] >= 0) addBeam(A[4], A[5], Zone.Fender, 0, 0.82, latDamp, 1.15);
       // left outer skin -> left inner sill (A[0]) & center tunnel (A[1])
       addBeam(A[8], A[0], Zone.Fender, 0, latSpring, latDamp, latPlastic);
       addBeam(A[7], A[0], Zone.Fender, 0, latSpring, latDamp, latPlastic);
-      addBeam(A[8], A[1], Zone.Fender, 0, latSpring * 0.85, latDamp, latPlastic);
-      addBeam(A[7], A[1], Zone.Fender, 0, latSpring * 0.75, latDamp, latPlastic);
-      if (A[6] >= 0) addBeam(A[7], A[6], Zone.Fender, 0, 0.42, latDamp, 0.55);
+      addBeam(A[8], A[1], Zone.Fender, 0, latSpring * 0.90, latDamp, latPlastic);
+      addBeam(A[7], A[1], Zone.Fender, 0, latSpring * 0.82, latDamp, latPlastic);
+      if (A[6] >= 0) addBeam(A[7], A[6], Zone.Fender, 0, 0.82, latDamp, 1.15);
 
       if (s + 1 < S) {
         const B = stations[s + 1];
         const nextCabin = stationCoreZone[s + 1] === Zone.Cabin;
-        const segLatSpring = (isCabin || nextCabin) ? 0.32 : latSpring;
-        const segLatPlastic = (isCabin || nextCabin) ? 0.42 : latPlastic;
+        const segLatSpring = (isCabin || nextCabin) ? 0.88 : latSpring;
+        const segLatPlastic = (isCabin || nextCabin) ? 1.30 : latPlastic;
 
         // Inner core longitudinal & diagonal shear bracing
         for (const k of coreRing) {
-          if (A[k] >= 0 && B[k] >= 0) addBeam(A[k], B[k], undefined, BEAM_COLLIDE, 1.0, dScale, pScale);
+          if (A[k] >= 0 && B[k] >= 0) addBeam(A[k], B[k], undefined, BEAM_COLLIDE, 1.08, dScale * 1.15, pScale);
         }
         const corePairs: [number, number][] = [[0, 1], [1, 2], [0, 2], [5, 6], [0, 6], [2, 5], [1, 5], [1, 6]];
         for (const [p, q] of corePairs) {
-          if (A[p] >= 0 && B[q] >= 0) addBeam(A[p], B[q], undefined, 0, 1.0, dScale, pScale);
-          if (A[q] >= 0 && B[p] >= 0) addBeam(A[q], B[p], undefined, 0, 1.0, dScale, pScale);
+          if (A[p] >= 0 && B[q] >= 0) addBeam(A[p], B[q], undefined, 0, 1.08, dScale * 1.15, pScale);
+          if (A[q] >= 0 && B[p] >= 0) addBeam(A[q], B[p], undefined, 0, 1.08, dScale * 1.15, pScale);
         }
         // Roof A-pillar / C-pillar transitions into inner floor longerons & belt shoulders
         for (const k of [5, 6]) {
           const sill = k === 5 ? 2 : 0;
           const shoulder = k === 5 ? 4 : 7;
           if (A[k] >= 0 && B[k] < 0) {
-            addBeam(A[k], B[sill], Zone.Cabin, 0, 1.1, dScale, pScale);
-            addBeam(A[k], B[1], Zone.Cabin, 0, 1.0, dScale, pScale);
-            addBeam(A[k], B[shoulder], Zone.Fender, 0, 0.55, dScale, pScale);
+            addBeam(A[k], B[sill], Zone.Cabin, 0, 1.25, dScale * 1.2, pScale * 1.2);
+            addBeam(A[k], B[1], Zone.Cabin, 0, 1.15, dScale * 1.2, pScale * 1.2);
+            addBeam(A[k], B[shoulder], Zone.Fender, 0, 0.85, dScale * 1.2, pScale * 1.1);
           }
           if (B[k] >= 0 && A[k] < 0) {
-            addBeam(B[k], A[sill], Zone.Cabin, 0, 1.1, dScale, pScale);
-            addBeam(B[k], A[1], Zone.Cabin, 0, 1.0, dScale, pScale);
-            addBeam(B[k], A[shoulder], Zone.Fender, 0, 0.55, dScale, pScale);
+            addBeam(B[k], A[sill], Zone.Cabin, 0, 1.25, dScale * 1.2, pScale * 1.2);
+            addBeam(B[k], A[1], Zone.Cabin, 0, 1.15, dScale * 1.2, pScale * 1.2);
+            addBeam(B[k], A[shoulder], Zone.Fender, 0, 0.85, dScale * 1.2, pScale * 1.1);
           }
         }
 
         // Outer side skin longitudinal & shear diagonals (with BEAM_COLLIDE so poles/bollards catch side beams)
         for (const k of sideRing) {
-          addBeam(A[k], B[k], Zone.Fender, BEAM_COLLIDE, 0.65, dScale, segLatPlastic);
+          addBeam(A[k], B[k], Zone.Fender, BEAM_COLLIDE, 0.95, dScale * 1.2, segLatPlastic);
         }
-        addBeam(A[3], B[4], Zone.Fender, BEAM_COLLIDE, 0.58, dScale, segLatPlastic);
-        addBeam(A[4], B[3], Zone.Fender, BEAM_COLLIDE, 0.58, dScale, segLatPlastic);
-        addBeam(A[7], B[8], Zone.Fender, BEAM_COLLIDE, 0.58, dScale, segLatPlastic);
-        addBeam(A[8], B[7], Zone.Fender, BEAM_COLLIDE, 0.58, dScale, segLatPlastic);
+        addBeam(A[3], B[4], Zone.Fender, BEAM_COLLIDE, 0.85, dScale * 1.2, segLatPlastic);
+        addBeam(A[4], B[3], Zone.Fender, BEAM_COLLIDE, 0.85, dScale * 1.2, segLatPlastic);
+        addBeam(A[7], B[8], Zone.Fender, BEAM_COLLIDE, 0.85, dScale * 1.2, segLatPlastic);
+        addBeam(A[8], B[7], Zone.Fender, BEAM_COLLIDE, 0.85, dScale * 1.2, segLatPlastic);
 
         // Diagonal lateral crush struts from outer side skin to adjacent station inner floor sill
         addBeam(A[3], B[2], Zone.Fender, 0, segLatSpring, latDamp, segLatPlastic);
         addBeam(B[3], A[2], Zone.Fender, 0, segLatSpring, latDamp, segLatPlastic);
-        addBeam(A[4], B[2], Zone.Fender, 0, segLatSpring * 0.85, latDamp, segLatPlastic);
-        addBeam(B[4], A[2], Zone.Fender, 0, segLatSpring * 0.85, latDamp, segLatPlastic);
+        addBeam(A[4], B[2], Zone.Fender, 0, segLatSpring * 0.88, latDamp, segLatPlastic);
+        addBeam(B[4], A[2], Zone.Fender, 0, segLatSpring * 0.88, latDamp, segLatPlastic);
 
         addBeam(A[8], B[0], Zone.Fender, 0, segLatSpring, latDamp, segLatPlastic);
         addBeam(B[8], A[0], Zone.Fender, 0, segLatSpring, latDamp, segLatPlastic);
-        addBeam(A[7], B[0], Zone.Fender, 0, segLatSpring * 0.85, latDamp, segLatPlastic);
-        addBeam(B[7], A[0], Zone.Fender, 0, segLatSpring * 0.85, latDamp, segLatPlastic);
+        addBeam(A[7], B[0], Zone.Fender, 0, segLatSpring * 0.88, latDamp, segLatPlastic);
+        addBeam(B[7], A[0], Zone.Fender, 0, segLatSpring * 0.88, latDamp, segLatPlastic);
 
         // Surface Collision Triangles (`coltris`) along left/right flanks, sills, and roof
         addColQuad(A[8], A[7], B[7], B[8]); // Left flank outer skin
@@ -856,25 +856,25 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
       }
 
-      // Next-neighbour bending beams (softer in front/rear crumple zones so accordion folding progresses smoothly)
+      // Next-neighbour bending beams (progressive in crumple zones, rigid in cabin)
       if (s + 2 < S) {
         const C = stations[s + 2];
         const isCrumpleSpan = coreZone === Zone.Crumple || stationCoreZone[s + 2] === Zone.Crumple;
-        const bendScale = isCrumpleSpan ? 0.36 : rearStation ? 0.85 : 0.58;
+        const bendScale = isCrumpleSpan ? 0.52 : rearStation ? 0.95 : 0.78;
         for (const k of coreRing) {
-          if (A[k] >= 0 && C[k] >= 0) addBeam(A[k], C[k], undefined, 0, bendScale, dScale, pScale);
+          if (A[k] >= 0 && C[k] >= 0) addBeam(A[k], C[k], undefined, 0, bendScale, dScale * 1.15, pScale);
         }
         for (const k of sideRing) {
-          if (A[k] >= 0 && C[k] >= 0) addBeam(A[k], C[k], Zone.Fender, 0, rearStation ? 0.65 : 0.35, dScale, latPlastic);
+          if (A[k] >= 0 && C[k] >= 0) addBeam(A[k], C[k], Zone.Fender, 0, rearStation ? 0.80 : 0.58, dScale * 1.15, latPlastic);
         }
       }
     }
     // Cross-diagonal survival cell X-brace across cabin floor & roof corners
-    addBeam(stations[firstCabin][0], stations[lastCabin][2], Zone.Cabin, BEAM_UNBREAKABLE, 1.25, 1.2, 1.4);
-    addBeam(stations[firstCabin][2], stations[lastCabin][0], Zone.Cabin, BEAM_UNBREAKABLE, 1.25, 1.2, 1.4);
+    addBeam(stations[firstCabin][0], stations[lastCabin][2], Zone.Cabin, BEAM_UNBREAKABLE, 1.45, 1.4, 1.65);
+    addBeam(stations[firstCabin][2], stations[lastCabin][0], Zone.Cabin, BEAM_UNBREAKABLE, 1.45, 1.4, 1.65);
     if (stations[firstCabin][5] >= 0 && stations[lastCabin][6] >= 0) {
-      addBeam(stations[firstCabin][5], stations[lastCabin][6], Zone.Cabin, BEAM_UNBREAKABLE, 1.15, 1.2, 1.4);
-      addBeam(stations[firstCabin][6], stations[lastCabin][5], Zone.Cabin, BEAM_UNBREAKABLE, 1.15, 1.2, 1.4);
+      addBeam(stations[firstCabin][5], stations[lastCabin][6], Zone.Cabin, BEAM_UNBREAKABLE, 1.40, 1.4, 1.65);
+      addBeam(stations[firstCabin][6], stations[lastCabin][5], Zone.Cabin, BEAM_UNBREAKABLE, 1.40, 1.4, 1.65);
     }
 
     this.refNodes = [stations[firstCabin][0], stations[firstCabin][2], stations[lastCabin][0], stations[lastCabin][2]];
@@ -3388,7 +3388,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const ox = F[0], oy = F[1], oz = F[2];
       const R = this.restLocal;
       const refCx = this.refRestCentroid[0], refCz = this.refRestCentroid[2];
-      if (!this.frontImpacted && S.lastImpact > 2.2) {
+      if (!this.frontImpacted && S.lastImpact > 8.8) {
         const frontZoneZ = this.profile.frontAxleZ + 0.15;
         for (let i = 0; i < S.nodeCount; i++) {
           if (!S.cObstacle[i]) continue;
@@ -3407,12 +3407,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const isRear = grp === DeformGroup.Trunk || grp === DeformGroup.BumperR;
         const isHood = grp === DeformGroup.Hood;
         if (isHood) {
-          // After an impact ends, keep velocity-only seat damping active so the hood never rings or oscillates!
-          if (this.frontImpacted && S.lastImpact > 1.8) continue;
+          // After a real frontal impact (>32 km/h), keep velocity-only seat damping active so the hood never rings or oscillates!
+          if (this.frontImpacted && S.lastImpact > 7.5) continue;
         } else if (!isRear) {
-          if (S.lastImpact >= 0.8) continue;
+          if (S.lastImpact >= 7.5) continue;
           const z = grp === DeformGroup.BumperF ? Zone.Bumper : Zone.Fender;
-          if (S.zoneDamage[z] > 0.002) continue;
+          if (S.zoneDamage[z] > 0.015) continue;
         }
         const pairedSide = grp === DeformGroup.DoorL ? DeformGroup.SideL : grp === DeformGroup.DoorR ? DeformGroup.SideR : -1;
         let directHit = false;
@@ -3421,9 +3421,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
         if (directHit) continue;
 
-        const kSeat = isRear ? 32000 : isHood ? 24000 : 28000;
-        const cSeat = isRear ? 340 : isHood ? 280 : 300;
-        const hasCrashed = S.peakImpact > 1.5;
+        const kSeat = isRear ? 46000 : isHood ? 42000 : 44000;
+        const cSeat = isRear ? 460 : isHood ? 420 : 440;
+        const hasCrashed = S.peakImpact > 9.5;
         let sumFx = 0, sumFy = 0, sumFz = 0;
         for (let i = 0; i < S.nodeCount; i++) {
           if (S.group[i] !== grp) continue;
@@ -3463,7 +3463,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
     }
 
-    // Hood frontal crash response: V-fold buckle ONLY during active impact + aerodynamic wind lift when unlatched!
+    // Hood frontal crash response: V-fold buckle ONLY during significant (>48 km/h) active impact + aerodynamic wind lift when unlatched!
     if (this.frontImpacted) {
       const hoodPart = this.parts[0];
       const hoodUnlatched = hoodPart.state === 'unlatched';
@@ -3482,9 +3482,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           }
           const chord = Math.sqrt((px[col[4]] - px[col[0]]) ** 2 + (py[col[4]] - py[col[0]]) ** 2 + (pz[col[4]] - pz[col[0]]) ** 2);
           const kappa = 1 - chord / this.hoodColumnRest[c];
-          // Apply V-fold upward buckle ONLY during an active frontal impact (never continuously after the crash!)
-          if (S.lastImpact > 3.5 && kappa > 0.065 && len > 0) {
-            const f = Math.min(1, (kappa - 0.065) * 5.2) * 2600;
+          // Apply V-fold upward buckle ONLY during medium/high-speed active frontal impacts (> ~48 km/h)
+          if (S.lastImpact > 13.5 && kappa > 0.085 && len > 0) {
+            const f = Math.min(1, (kappa - 0.085) * 4.8) * 2600;
             fx[col[1]] += Yx * f * 0.6; fy[col[1]] += Yy * f * 0.6; fz[col[1]] += Yz * f * 0.6;
             fx[col[2]] += Yx * f; fy[col[2]] += Yy * f; fz[col[2]] += Yz * f;
             fx[col[3]] += Yx * f * 0.6; fy[col[3]] += Yy * f * 0.6; fz[col[3]] += Yz * f * 0.6;
@@ -4023,11 +4023,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const frontZoneZ = this.profile.frontAxleZ - 0.15;
     const rearZoneZ = this.profile.rearAxleZ + 0.15;
     this.frontContactNow = false;
+    const significantHit = S.lastImpact > 8.8; // ~32 km/h: below this, bumps absorb elastically without unlocking panel crumple
     for (let i = 0; i < S.nodeCount; i++) {
       if (!S.cObstacle[i]) continue;
       const g = S.group[i];
       const isFrontNode = g === DeformGroup.Hood || g === DeformGroup.BumperF || (g === NODE_BODY && R[i * 3 + 2] > frontZoneZ);
       if (isFrontNode) this.frontContactNow = true;
+      if (!significantHit) continue;
       if (!this.frontImpacted && isFrontNode) {
         this.frontImpacted = true;
       }
@@ -4611,7 +4613,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
         const doorPopOpen =
           latchBroken >= 2 ||
-          (p.state === 'attached' && ((directDoorHit && S.lastImpact > 12.0) || (this.frontImpacted && S.lastImpact > 14.5)));
+          (p.state === 'attached' && ((directDoorHit && S.lastImpact > 16.5) || (this.frontImpacted && S.lastImpact > 24.0)));
         if (doorPopOpen) {
           const wasAttached = p.state === 'attached';
           for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
@@ -4643,7 +4645,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             hingeBroken++;
           } else if (directTrunkHit) {
             const r0 = rest0[b] || 1;
-            if (Math.abs(rest[b] - r0) / r0 > 0.38) {
+            if (Math.abs(rest[b] - r0) / r0 > 0.42) {
               flags[b] |= BEAM_BROKEN;
               hingeBroken++;
             }
@@ -4656,7 +4658,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             latchBroken++;
           } else {
             const r0 = rest0[b] || 1;
-            if (Math.abs(rest[b] - r0) / r0 > 0.08) {
+            if (Math.abs(rest[b] - r0) / r0 > 0.14) {
               flags[b] |= BEAM_BROKEN;
               latchBroken++;
             }
@@ -4670,7 +4672,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
           this.detachPartToPool(pIdx);
-        } else if (latchBroken >= 3 || (p.state === 'attached' && directTrunkHit && S.lastImpact > 16.0)) {
+        } else if (latchBroken >= 3 || (p.state === 'attached' && directTrunkHit && S.lastImpact > 19.5)) {
           for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
           p.state = 'unlatched';
         }
@@ -4696,7 +4698,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           if (flags[b] & BEAM_BROKEN) continue;
           const r0 = rest0[b] || 1;
           const pDef = Math.abs(rest[b] - r0) / r0;
-          const shearLimit = this.isLatchBeam[b] ? 0.22 : 0.36;
+          const shearLimit = this.isLatchBeam[b] ? 0.30 : 0.44;
           if (pDef > shearLimit) flags[b] |= BEAM_BROKEN;
         }
         let intact = 0, leftIntact = 0, rightIntact = 0;
@@ -4712,12 +4714,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         if (
           intact === 0 ||
           (leftIntact === 0 && rightIntact === 0 && intact <= 2) ||
-          (directHit && S.lastImpact > 34.0 && bumperZoneDmg > 0.32 && intact <= Math.floor(p.beams.length * 0.45))
+          (directHit && S.lastImpact > 28.0 && bumperZoneDmg > 0.30 && intact <= Math.floor(p.beams.length * 0.45))
         ) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
           this.detachPartToPool(pIdx);
-        } else if (anyCornerBroken || intact <= Math.floor(p.beams.length * 0.72)) {
+        } else if (anyCornerBroken || intact <= Math.floor(p.beams.length * 0.68)) {
           p.state = 'unlatched';
         }
       }
@@ -4727,22 +4729,22 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const P = this.profile;
     const beltMidY = P.beltY(0) + 0.18;
     // Windshield (0)
-    if (!this.glassShattered[0] && (S.zoneDamageRatio(Zone.Cabin) > 0.07 || (this.frontImpacted && S.peakImpact > 14.5 && S.zoneDamageRatio(Zone.Longeron) > 0.14))) {
+    if (!this.glassShattered[0] && (S.zoneDamageRatio(Zone.Cabin) > 0.10 || (this.frontImpacted && S.peakImpact > 18.5 && S.zoneDamageRatio(Zone.Longeron) > 0.16))) {
       this.glassShattered[0] = 1;
       this.spawnWindowBurst(0, beltMidY + 0.06, P.cowlZ - 0.22, 0, 0.72, 0.68, 36);
     }
     // Left side window (1)
-    if (!this.glassShattered[1] && (this.parts[4].state !== 'attached' || (this.leftImpacted && S.lastImpact > 10.5))) {
+    if (!this.glassShattered[1] && (this.parts[4].state !== 'attached' || (this.leftImpacted && S.lastImpact > 15.0))) {
       this.glassShattered[1] = 1;
       this.spawnWindowBurst(P.width * 0.44, beltMidY, (P.cowlZ + P.rearAxleZ) * 0.5, 0.92, 0.38, 0, 28);
     }
     // Right side window (2)
-    if (!this.glassShattered[2] && (this.parts[5].state !== 'attached' || (this.rightImpacted && S.lastImpact > 10.5))) {
+    if (!this.glassShattered[2] && (this.parts[5].state !== 'attached' || (this.rightImpacted && S.lastImpact > 15.0))) {
       this.glassShattered[2] = 1;
       this.spawnWindowBurst(-P.width * 0.44, beltMidY, (P.cowlZ + P.rearAxleZ) * 0.5, -0.92, 0.38, 0, 28);
     }
     // Rear window (3)
-    if (!this.glassShattered[3] && (this.parts[1].state !== 'attached' || (this.rearImpacted && S.peakImpact > 13.5))) {
+    if (!this.glassShattered[3] && (this.parts[1].state !== 'attached' || (this.rearImpacted && S.peakImpact > 17.5))) {
       this.glassShattered[3] = 1;
       this.spawnWindowBurst(0, beltMidY + 0.04, P.deckZ + 0.18, 0, 0.74, -0.66, 28);
     }
