@@ -8,7 +8,7 @@ import {
 } from './ProceduralCar';
 import { LiveryRenderer, applyCylindricalLiveryUV, restoreOriginalUV } from './LiveryRenderer';
 import { SharedAftermarketWheelSet, buildSharedAftermarketWheelSet } from './WheelBuilder';
-import { BuiltAeroKit, buildAeroBodyKit } from './BodyKitBuilder';
+import { BuiltAeroKit, VehicleSurfaceFit, buildAeroBodyKit, measureVehicleSurfaceFit } from './BodyKitBuilder';
 import {
   BODY_KIT_OPTIONS,
   RemovedPartsConfig,
@@ -133,7 +133,9 @@ export interface VehicleVisualSource {
   materials: CarMaterials;
   paintMaterials?: MeshStandardMaterial[];
   taillightMaterials?: MeshStandardMaterial[];
+  reverseMaterials?: MeshStandardMaterial[];
   headlightMaterials?: MeshStandardMaterial[];
+  drlMaterials?: MeshStandardMaterial[];
   dispose(): void;
 }
 
@@ -548,6 +550,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   private activeCustomWheelKey = '';
   private aeroKit: BuiltAeroKit | null = null;
   private activeAeroKey = '';
+  private surfaceFit: VehicleSurfaceFit | null = null;
   private customAeroDownforceCoef = 0;
   private showroomPoseActive = false;
   private showroomStageY = 0;
@@ -1585,7 +1588,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         this.aeroKit = null;
       }
       this.activeAeroKey = key;
-      const built = buildAeroBodyKit(this.profile, aero, cfg.paint, lowSpec);
+      if (!this.surfaceFit) {
+        this.surfaceFit = measureVehicleSurfaceFit(this.src.parts, this.profile);
+      }
+      const built = buildAeroBodyKit(this.profile, this.surfaceFit, aero, cfg.paint, lowSpec);
       if (built) {
         this.aeroKit = built;
         this.root.add(built.group);
@@ -1961,6 +1967,28 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.showroomTurntableY = 0;
     this.deformer.restore(this.restLocal);
     this.applyStrippedPartsToSolver();
+    if (this.src.drlMaterials) {
+      for (let i = 0; i < this.src.drlMaterials.length; i++) {
+        this.src.drlMaterials[i].emissiveIntensity = 2.4;
+      }
+    }
+    if (this.src.headlightMaterials) {
+      const hlE = this.headlightsOn ? 2.8 : 0.06;
+      for (let i = 0; i < this.src.headlightMaterials.length; i++) {
+        this.src.headlightMaterials[i].emissiveIntensity = hlE;
+      }
+    }
+    if (this.src.taillightMaterials) {
+      for (let i = 0; i < this.src.taillightMaterials.length; i++) {
+        this.src.taillightMaterials[i].emissive?.setHex(0xff1a1a);
+        this.src.taillightMaterials[i].emissiveIntensity = 2.2;
+      }
+    }
+    if (this.src.reverseMaterials) {
+      for (let i = 0; i < this.src.reverseMaterials.length; i++) {
+        this.src.reverseMaterials[i].emissiveIntensity = 0;
+      }
+    }
     this.updateShowroomPose(0, 0);
   }
 
@@ -5481,11 +5509,17 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.headlightL.intensity = hlLActive ? 38.0 : 0;
     this.headlightR.intensity = hlRActive ? 38.0 : 0;
     const anyHeadlightActive = hlLActive || hlRActive;
+    const anyDrlIntact = !this.headlightBrokenL || !this.headlightBrokenR;
+    if (this.src.drlMaterials) {
+      const drlEmissive = !anyDrlIntact ? 0 : (this.headlightBrokenL || this.headlightBrokenR) ? 1.5 : 2.4;
+      for (let i = 0; i < this.src.drlMaterials.length; i++) {
+        this.src.drlMaterials[i].emissiveIntensity = drlEmissive;
+      }
+    }
     if (this.src.headlightMaterials) {
-      const hlEmissive = hlLActive && hlRActive ? 4.8 : anyHeadlightActive ? 2.4 : 0.08;
+      const hlEmissive = hlLActive && hlRActive ? 3.2 : anyHeadlightActive ? 1.8 : 0.06;
       for (let i = 0; i < this.src.headlightMaterials.length; i++) {
-        const hm = this.src.headlightMaterials[i];
-        hm.emissiveIntensity = hlEmissive;
+        this.src.headlightMaterials[i].emissiveIntensity = hlEmissive;
       }
     }
 
@@ -5493,10 +5527,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const brakeLit = effBrakeIn > 0.05 || (this.replayBrakeOverride < 0 && this.input.handbrake > 0);
     const speedKmhNow = Math.abs(this.speed) * 3.6;
     const absFlash = this.replayBrakeOverride < 0 && this.absActive && speedKmhNow > 25 && Math.sin(this.absPhase * 0.55) > 0;
-    // Modern LED taillight signature: rich crimson running-light glow in dark/headlights/rain, intense flare on brake
+    // Crisp L-shaped LED taillight tubes: 2.2 steady glow, intensifying cleanly on braking/ABS
     const runningOn = hlOn || this.wetness > 0.15;
-    const tailEmissive = absFlash ? 11.0 : brakeLit ? 7.8 : runningOn ? 3.0 : 1.15;
-    const tailHex = absFlash ? 0xff3a1e : brakeLit ? 0xff1800 : runningOn ? 0xff1600 : 0xb80d00;
+    const tailEmissive = absFlash ? 6.8 : brakeLit ? 4.8 : runningOn ? 2.6 : 2.2;
+    const tailHex = absFlash ? 0xff3a1e : brakeLit ? 0xff1c08 : 0xff1a1a;
     this.src.materials.taillight.emissive.setHex(tailHex);
     this.src.materials.taillight.emissiveIntensity = tailEmissive;
     if (this.src.taillightMaterials) {
@@ -5504,6 +5538,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const tm = this.src.taillightMaterials[i];
         tm.emissive?.setHex(tailHex);
         tm.emissiveIntensity = tailEmissive;
+      }
+    }
+    if (this.src.reverseMaterials) {
+      const revLit = this.telemetry.gear === 'R' ? 2.6 : 0;
+      for (let i = 0; i < this.src.reverseMaterials.length; i++) {
+        this.src.reverseMaterials[i].emissiveIntensity = revLit;
       }
     }
     // Subtle crimson road-reflection pool low & aft behind rear bumper (never hits license plate or washes out paint)
@@ -6498,11 +6538,67 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   const materials = createCarMaterials(defaultPaint);
   const paintMaterials: MeshStandardMaterial[] = [materials.paint];
   const taillightMaterials: MeshStandardMaterial[] = [];
+  const reverseMaterials: MeshStandardMaterial[] = [];
   const headlightMaterials: MeshStandardMaterial[] = [];
+  const drlMaterials: MeshStandardMaterial[] = [];
   const seenMats = new Set<Material>();
   const replacedMats = new Map<Material, Material>();
   const rearTaillightClones = new Map<Material, MeshStandardMaterial>();
+  const rearReverseClones = new Map<Material, MeshStandardMaterial>();
   const frontHeadlightClones = new Map<Material, MeshStandardMaterial>();
+  const frontDrlClones = new Map<Material, MeshStandardMaterial>();
+  const smokedTailLensMat = new MeshPhysicalMaterial({
+    name: 'SmokedTaillightGlass',
+    color: 0x260606,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+    metalness: 0.10,
+    roughness: 0.05,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.025,
+    reflectivity: 1.0,
+    transparent: true,
+    opacity: 0.36,
+    envMapIntensity: 2.0,
+    depthWrite: false,
+    side: DoubleSide,
+  });
+  const smokedHeadLensMat = new MeshPhysicalMaterial({
+    name: 'SmokedHeadlightGlass',
+    color: 0x121820,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+    metalness: 0.12,
+    roughness: 0.04,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.02,
+    reflectivity: 1.0,
+    transparent: true,
+    opacity: 0.22,
+    envMapIntensity: 2.1,
+    depthWrite: false,
+    side: DoubleSide,
+  });
+  const darkLightHousingMat = new MeshStandardMaterial({
+    name: 'DarkLightHousing',
+    color: 0x090a0d,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+    metalness: 0.25,
+    roughness: 0.38,
+    envMapIntensity: 0.7,
+  });
+  const unlitReflectorMat = new MeshPhysicalMaterial({
+    name: 'UnlitLightReflector',
+    color: 0x22252b,
+    emissive: 0x000000,
+    emissiveIntensity: 0,
+    metalness: 0.72,
+    roughness: 0.16,
+    clearcoat: 0.65,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.4,
+  });
   const dodgeGlassMat = isDodgeDemon
     ? new MeshPhysicalMaterial({
         name: 'DodgeTintedGlass',
@@ -6532,8 +6628,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
         continue;
       }
       const sm = m as MeshStandardMaterial;
-      // On Dodge Challenger SRT Demon, ONLY replace the 3 exact greenhouse window panes (windshield, side windows,
-      // rear window — mat "material" strictly inside upper greenhouse bounds) without polluting shared materials!
+      // On Vanguard Dominator / Dodge Challenger, ONLY replace the 3 exact greenhouse window panes
       const isDodgeGreenhousePane =
         isDodgeDemon &&
         dodgeGlassMat !== null &&
@@ -6548,32 +6643,96 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
         continue;
       }
 
-      // Check rear taillight & front headlight emitter meshes BEFORE `seenMats.has(m)`:
-      // fixes BMW M4 `ARm4_trunklight_snake` / `ARm4_taillight_R_snake` (sharing `ARm4_headsignal_L_alt.001`),
-      // BMW `ARm4_lowbeam` (shared with rear trunk license-plate lamp), and Dodge `GLSS` / `lightglass`!
-      const matAndPath = `${sm.name || ''} ${e.path || ''}`;
+      // Multi-layer LED Light Signature classification (Bavaria K4 GT / BMW M4 F82 + all GLBs):
+      // Strictly separate smoked outer covers, dark internal housings, L-shaped LED taillight tubes,
+      // clear reverse strip, hexagonal Angel-Eye DRLs, and distinct inner projector lenses!
+      const matName = sm.name || '';
+      const pathStr = e.path || '';
+      const matAndPath = `${matName} ${pathStr}`;
       const isRearZone = e.box.max.z < -profile.halfL * 0.30;
       const isFrontZone = e.box.min.z > profile.halfL * 0.30;
-      const isTintedCover = /ARm4_glass_head_tinted|taillightglass|trunklight.*tinted|headlightglass/i.test(matAndPath);
 
-      const isRearTaillightMesh =
+      // 1. Outer smoked taillight cover glass (zero global emissive — keeps housing dark!)
+      const isRearSmokedCover =
         isRearZone &&
-        !isTintedCover &&
-        !/brakepedal|brakedisc|caliper|reflector_bumper/i.test(matAndPath) &&
-        (/taillight|tail_?light|rear_?light|red_?light|brake_?light|redglass|trunklight_?snake|taillight.*snake|ARm4_taillight|ARm4_chmsl/i.test(matAndPath) ||
-          (isDodgeDemon && /^GLSS$/i.test(sm.name) && e.box.max.z < -profile.halfL * 0.55));
+        (/taillightglass|trunklight.*tinted|ARm4_glass_head_tinted/i.test(matAndPath) ||
+          (/glass/i.test(matName) && /taillight|trunklight/i.test(pathStr)));
+      if (isRearSmokedCover) {
+        list[mi] = smokedTailLensMat;
+        continue;
+      }
 
-      if (isRearTaillightMesh && sm.isMeshStandardMaterial) {
+      // 2. Outer clear/smoked headlight cover glass (zero global emissive!)
+      const isFrontSmokedCover =
+        isFrontZone &&
+        (/headlightglass|ARm4_headlight.*ARm4_glass|ARm4_glass_head/i.test(matAndPath) ||
+          (/^ARm4_glass$|^ARm4_Light_D$/i.test(matName) && /headlight/i.test(pathStr)));
+      if (isFrontSmokedCover) {
+        list[mi] = smokedHeadLensMat;
+        continue;
+      }
+
+      // 3. Dark internal light housings (NEVER apply emissive to common_black inside lights!)
+      const isLightDarkHousing =
+        (isRearZone || isFrontZone) &&
+        /common_black/i.test(matName) &&
+        /headlight|taillight|trunklight/i.test(pathStr);
+      if (isLightDarkHousing) {
+        list[mi] = darkLightHousingMat;
+        continue;
+      }
+
+      // 4. Reverse light strip (unlit clear/silver unless gear === 'R')
+      const isRearReverseMesh =
+        isRearZone &&
+        (/ARm4_rev|reverse_?light|reverselight/i.test(matAndPath));
+      if (isRearReverseMesh && sm.isMeshStandardMaterial) {
+        let revMat = rearReverseClones.get(m);
+        if (!revMat) {
+          revMat = sm.clone();
+          revMat.name = `${matName || 'Reverse'}_RearRevLED`;
+          revMat.visible = true;
+          revMat.color?.setHex(0xd8e0ea);
+          revMat.emissive?.setHex(0xffffff);
+          revMat.emissiveIntensity = 0;
+          revMat.toneMapped = false;
+          revMat.roughness = 0.10;
+          revMat.metalness = 0.35;
+          revMat.needsUpdate = true;
+          rearReverseClones.set(m, revMat);
+          reverseMaterials.push(revMat);
+        }
+        list[mi] = revMat;
+        continue;
+      }
+
+      // 5. Unlit turn-signal / reflector inserts inside headlight or taillight housings
+      const isUnlitLightInsert =
+        (isRearZone || isFrontZone) &&
+        (/ARm4_headsignal|ARm4_tailsignal|^hedlight_o$/i.test(matName) ||
+          (/signal/i.test(matName) && /headlight|taillight|trunklight/i.test(pathStr)));
+      if (isUnlitLightInsert) {
+        list[mi] = unlitReflectorMat;
+        continue;
+      }
+
+      // 6. Sharp L-shaped LED taillight tubes (ONLY the actual LED tube sub-mesh glows crimson!)
+      const isRearTaillightTube =
+        isRearZone &&
+        !/brakepedal|brakedisc|caliper|reflector_bumper|common_black|signal|rev/i.test(matName) &&
+        (/ARm4_taillight_alt|ARm4_chmsl|taillight|tail_?light|rear_?light|red_?light|brake_?light|redglass/i.test(matName) ||
+          (isDodgeDemon && /^GLSS$/i.test(matName) && e.box.max.z < -profile.halfL * 0.55));
+      if (isRearTaillightTube && sm.isMeshStandardMaterial) {
         let tlMat = rearTaillightClones.get(m);
         if (!tlMat) {
           tlMat = sm.clone();
-          tlMat.name = `${sm.name || 'Taillight'}_RearLED`;
+          tlMat.name = `${matName || 'Taillight'}_RearLED`;
           tlMat.visible = true;
-          tlMat.color?.setHex(0xff1400);
-          tlMat.emissive?.setHex(0xff1400);
-          tlMat.emissiveIntensity = 1.5;
+          tlMat.color?.setHex(0xff1a1a);
+          tlMat.emissive?.setHex(0xff1a1a);
+          tlMat.emissiveIntensity = 2.2;
           tlMat.toneMapped = false;
-          tlMat.roughness = Math.min(tlMat.roughness ?? 0.12, 0.10);
+          tlMat.roughness = 0.08;
           tlMat.needsUpdate = true;
           rearTaillightClones.set(m, tlMat);
           taillightMaterials.push(tlMat);
@@ -6582,23 +6741,47 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
         continue;
       }
 
-      const isFrontHeadlightMesh =
+      // 7. Front Angular/Hexagonal Twin Angel-Eye DRL Rings (`ARm4_runninglight`, `drl`, `daytime`)
+      const isFrontDrlMesh =
         isFrontZone &&
-        !isTintedCover &&
-        !/tail|rear|brake|rev|turn|signal|ARm4_glass_head/i.test(matAndPath) &&
-        (/headlight|hedlight|front_?light|runninglight|lowbeam|highbeam|drl|daytime|xenon|led_?front|ARm4_headlight|ARm4_drl|ARm4_beam|ARm4_lowbeam|ARm4_highbeam|ARm4_runninglight|^lightglass$/i.test(matAndPath) ||
-          (/Light_D|lamp|light/i.test(sm.name) && e.box.min.z > profile.halfL * 0.45));
+        /ARm4_runninglight|runninglight|drl|daytime|angel|corona/i.test(matName);
+      if (isFrontDrlMesh && sm.isMeshStandardMaterial) {
+        let drlMat = frontDrlClones.get(m);
+        if (!drlMat) {
+          drlMat = sm.clone();
+          drlMat.name = `${matName || 'DRL'}_FrontDRL`;
+          drlMat.visible = true;
+          drlMat.color?.setHex(0xffffff);
+          drlMat.emissive?.setHex(0xe8f4ff);
+          drlMat.emissiveIntensity = 2.4;
+          drlMat.toneMapped = false;
+          drlMat.roughness = 0.06;
+          drlMat.needsUpdate = true;
+          frontDrlClones.set(m, drlMat);
+          drlMaterials.push(drlMat);
+        }
+        list[mi] = drlMat;
+        continue;
+      }
 
-      if (isFrontHeadlightMesh && sm.isMeshStandardMaterial) {
+      // 8. Front Inner Projector Lenses (`ARm4_lowbeam`, `ARm4_highbeam`, generic headlight emitters)
+      const isFrontProjectorMesh =
+        isFrontZone &&
+        !/tail|rear|brake|rev|turn|signal|glass|common_black|hedlight_o/i.test(matName) &&
+        (/ARm4_lowbeam|ARm4_highbeam|lowbeam|highbeam|xenon|led_?front|headlight|^lightglass$/i.test(matName) ||
+          (/lamp|light/i.test(matName) && !/Light_D/i.test(matName) && e.box.min.z > profile.halfL * 0.45));
+      if (isFrontProjectorMesh && sm.isMeshStandardMaterial) {
         let hlMat = frontHeadlightClones.get(m);
         if (!hlMat) {
           hlMat = sm.clone();
-          hlMat.name = `${sm.name || 'Headlight'}_FrontLED`;
+          hlMat.name = `${matName || 'Projector'}_FrontBeam`;
           hlMat.visible = true;
-          hlMat.emissive?.setHex(0xeef6ff);
-          hlMat.emissiveIntensity = 0.12;
+          hlMat.color?.setHex(0x1b2330);
+          hlMat.emissive?.setHex(0xe8f4ff);
+          hlMat.emissiveIntensity = 0.06;
           hlMat.toneMapped = false;
-          hlMat.roughness = Math.min(hlMat.roughness ?? 0.08, 0.08);
+          hlMat.roughness = 0.06;
+          hlMat.metalness = 0.45;
           hlMat.needsUpdate = true;
           frontHeadlightClones.set(m, hlMat);
           headlightMaterials.push(hlMat);
@@ -6680,13 +6863,6 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
         sm.metalness = 0.92;
         sm.roughness = 0.42;
         sm.envMapIntensity = 1.25;
-      } else if (isTintedCover) {
-        // Make outer smoked taillight/headlight lens cover crystal-clear so glowing OLED/LED emitters behind it pop cleanly
-        sm.transparent = true;
-        sm.opacity = 0.14;
-        sm.depthWrite = false;
-        sm.roughness = 0.04;
-        if (/tail|trunk/i.test(matAndPath)) sm.color?.setHex(0x28080a);
       }
       list[mi].needsUpdate = true;
     }
@@ -7336,9 +7512,20 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     materials,
     paintMaterials,
     taillightMaterials,
+    reverseMaterials,
     headlightMaterials,
+    drlMaterials,
     dispose() {
       for (const m of Object.values(materials) as Material[]) m.dispose();
+      smokedTailLensMat.dispose();
+      smokedHeadLensMat.dispose();
+      darkLightHousingMat.dispose();
+      unlitReflectorMat.dispose();
+      dodgeGlassMat?.dispose();
+      for (const m of taillightMaterials) m.dispose();
+      for (const m of reverseMaterials) m.dispose();
+      for (const m of headlightMaterials) m.dispose();
+      for (const m of drlMaterials) m.dispose();
     },
   };
 }

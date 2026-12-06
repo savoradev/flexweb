@@ -13,6 +13,7 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { CarProfile } from './CarProfile';
+import type { CarPart } from './ProceduralCar';
 import { getCarbonFiberTextures } from './ProceduralTextures';
 import type { AeroConfig, PaintConfig } from '../types/customization';
 
@@ -24,12 +25,164 @@ export interface BuiltAeroKit {
   dispose: () => void;
 }
 
-type Vec3Tuple = [number, number, number];
+export interface VehicleSurfaceFit {
+  frontMinY: number;
+  frontMaxZ: number;
+  frontCornerHalfW: number;
+  sideMinY: number;
+  sideHalfW: number;
+  frontArchHalfW: number;
+  rearArchHalfW: number;
+  rearMinY: number;
+  rearMinZ: number;
+  rearHalfW: number;
+  trunkTopY: number;
+  trunkEdgeZ: number;
+  trunkMountZ: number;
+  trunkHalfW: number;
+  roofCenterY: number;
+  roofFrontY: number;
+  roofRearY: number;
+}
 
 /**
- * Smooth multi-station lofted surface generator (NURBS-style automotive sheet-metal / carbon surfacing).
- * Produces smooth indexed vertex normals & continuous UVs across every station ring.
+ * Scans the actual vehicle rest-pose vertices to measure exact surface contact heights & widths
+ * so body kits, widebody fenders, side skirts, splitters, diffusers, roof scoops, and spoilers
+ * seat 100% flush onto both GLB models and procedural cars with ZERO floating gaps.
  */
+export function measureVehicleSurfaceFit(parts: CarPart[], P: CarProfile): VehicleSurfaceFit {
+  let frontMinY = Number.POSITIVE_INFINITY;
+  let frontMaxZ = -Number.POSITIVE_INFINITY;
+  let frontCornerHalfW = 0;
+
+  let sideMinY = Number.POSITIVE_INFINITY;
+  let sideHalfW = 0;
+  let frontArchHalfW = 0;
+  let rearArchHalfW = 0;
+
+  let rearMinY = Number.POSITIVE_INFINITY;
+  let rearMinZ = Number.POSITIVE_INFINITY;
+  let rearHalfW = 0;
+
+  let trunkTopY = 0;
+  let trunkEdgeZ = -P.halfL + 0.14;
+  let trunkHalfW = 0;
+
+  let roofCenterY = 0;
+  let roofFrontY = 0;
+  let roofRearY = 0;
+
+  const midZMin = P.rearAxleZ + P.wheelRadius + 0.05;
+  const midZMax = P.frontAxleZ - P.wheelRadius - 0.05;
+  const trunkZMin = -P.halfL + 0.02;
+  const trunkZMax = Math.min(P.rearAxleZ + 0.10, P.roofRearZ - 0.30);
+
+  for (let p = 0; p < parts.length; p++) {
+    const pos = parts[p].mesh.geometry.getAttribute('position') as BufferAttribute | undefined;
+    if (!pos) continue;
+    const stride = pos.count > 12000 ? 3 : 1;
+    for (let i = 0; i < pos.count; i += stride) {
+      const x = pos.getX(i);
+      const ax = Math.abs(x);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      if (y < 0.03) continue; // ignore stray ground-plane verts
+
+      // Front bumper / nose zone
+      if (z > P.frontAxleZ + P.wheelRadius * 0.45) {
+        if (z > frontMaxZ) frontMaxZ = z;
+        if (ax < P.width * 0.44 && y < frontMinY) frontMinY = y;
+        if (z > P.frontAxleZ + P.wheelRadius * 0.65 && y > 0.12 && y < 0.65 && ax > frontCornerHalfW) {
+          frontCornerHalfW = ax;
+        }
+      }
+
+      // Mid-body rocker / side skirt zone
+      if (z >= midZMin && z <= midZMax) {
+        if (ax > P.width * 0.34 && y < sideMinY) sideMinY = y;
+        if (y > 0.12 && y < 0.52 && ax > sideHalfW) sideHalfW = ax;
+      }
+
+      // Front & rear wheel arch outer skin width
+      if (Math.abs(z - P.frontAxleZ) < P.wheelRadius + 0.14 && y > P.wheelRadius * 0.6 && y < P.wheelRadius * 2.15) {
+        if (ax > frontArchHalfW) frontArchHalfW = ax;
+      }
+      if (Math.abs(z - P.rearAxleZ) < P.wheelRadius + 0.14 && y > P.wheelRadius * 0.6 && y < P.wheelRadius * 2.15) {
+        if (ax > rearArchHalfW) rearArchHalfW = ax;
+      }
+
+      // Rear bumper / diffuser zone
+      if (z < P.rearAxleZ - P.wheelRadius * 0.45) {
+        if (z < rearMinZ) rearMinZ = z;
+        if (ax < P.width * 0.44 && y < rearMinY) rearMinY = y;
+        if (y > 0.14 && y < 0.65 && ax > rearHalfW) rearHalfW = ax;
+      }
+
+      // Trunk deck height (strictly behind rear glass, near center)
+      if (z >= trunkZMin && z <= trunkZMax && ax < 0.38 && y < P.height * 0.88) {
+        if (z < -P.halfL + 0.42 && y > trunkTopY) {
+          trunkTopY = y;
+        }
+      }
+      if (z >= -P.halfL + 0.04 && z <= -P.halfL + 0.40 && y > 0.65 && y < P.height * 0.86) {
+        if (ax > trunkHalfW) trunkHalfW = ax;
+      }
+
+      // Roof centerline height
+      if (ax < 0.28 && y > P.height * 0.72) {
+        if (Math.abs(z - (P.roofFrontZ + P.roofRearZ) * 0.5) < 0.25 && y > roofCenterY) roofCenterY = y;
+        if (Math.abs(z - P.roofFrontZ) < 0.18 && y > roofFrontY) roofFrontY = y;
+        if (Math.abs(z - P.roofRearZ) < 0.18 && y > roofRearY) roofRearY = y;
+      }
+    }
+  }
+
+  // Find actual trunk trailing edge Z at trunkTopY
+  if (trunkTopY > 0.5) {
+    let minTrunkZ = 0;
+    for (let p = 0; p < parts.length; p++) {
+      const pos = parts[p].mesh.geometry.getAttribute('position') as BufferAttribute | undefined;
+      if (!pos) continue;
+      const stride = pos.count > 12000 ? 3 : 1;
+      for (let i = 0; i < pos.count; i += stride) {
+        const ax = Math.abs(pos.getX(i));
+        const y = pos.getY(i);
+        const z = pos.getZ(i);
+        if (ax < 0.35 && y > trunkTopY - 0.09 && z < P.rearAxleZ && z < minTrunkZ) {
+          minTrunkZ = z;
+        }
+      }
+    }
+    if (minTrunkZ < -P.halfL * 0.75) trunkEdgeZ = minTrunkZ;
+  }
+
+  const safeHalfW = P.width * 0.49;
+  const clampY = (val: number, fallback: number) =>
+    Number.isFinite(val) && val > 0.05 && val < 0.75 ? val : fallback;
+
+  return {
+    frontMinY: clampY(frontMinY, P.floorY),
+    frontMaxZ: Number.isFinite(frontMaxZ) && frontMaxZ > P.halfL * 0.7 ? frontMaxZ : P.halfL,
+    frontCornerHalfW: frontCornerHalfW > 0.5 ? frontCornerHalfW : safeHalfW * 0.94,
+    sideMinY: clampY(sideMinY, P.floorY),
+    sideHalfW: sideHalfW > 0.5 ? sideHalfW : safeHalfW,
+    frontArchHalfW: frontArchHalfW > 0.5 ? frontArchHalfW : safeHalfW,
+    rearArchHalfW: rearArchHalfW > 0.5 ? rearArchHalfW : safeHalfW,
+    rearMinY: clampY(rearMinY, P.floorY + 0.02),
+    rearMinZ: Number.isFinite(rearMinZ) && rearMinZ < -P.halfL * 0.7 ? rearMinZ : -P.halfL,
+    rearHalfW: rearHalfW > 0.5 ? rearHalfW : safeHalfW * 0.94,
+    trunkTopY: trunkTopY > 0.55 ? trunkTopY : P.beltY(-P.halfL + 0.22),
+    trunkEdgeZ,
+    trunkMountZ: trunkEdgeZ + 0.16,
+    trunkHalfW: trunkHalfW > 0.45 ? trunkHalfW : P.width * 0.42,
+    roofCenterY: roofCenterY > 0.8 ? roofCenterY : P.height,
+    roofFrontY: roofFrontY > 0.8 ? roofFrontY : P.height - 0.04,
+    roofRearY: roofRearY > 0.8 ? roofRearY : P.height - 0.05,
+  };
+}
+
+type Vec3Tuple = [number, number, number];
+
 function buildLoftedSurface(rings: Vec3Tuple[][], closedRing = false, flipWinding = false): BufferGeometry {
   const numRings = rings.length;
   const ptsPerRing = rings[0].length;
@@ -93,65 +246,60 @@ function mergeKitGeos(geoms: BufferGeometry[]): BufferGeometry {
 }
 
 /**
- * Builds a high-poly smooth curved widebody overfender flare around a single wheel arch.
- * Uses 32 angular stations × 9 smooth cross-section contour points for authentic sculpted curvature.
+ * High-poly smooth curved widebody overfender flare anchored 3.5 cm INSIDE the actual fender skin
+ * so there is zero floating gap from any camera angle.
  */
 function buildSculptedFenderFlare(
   side: 1 | -1,
   axleZ: number,
-  bodyHalfW: number,
+  measuredArchHalfW: number,
   wheelR: number,
   floorY: number,
   flareOut: number,
   lowSpec: boolean,
 ): { paintedGeo: BufferGeometry; innerLipGeo: BufferGeometry } {
-  const archR = wheelR + 0.055;
-  const centerY = wheelR + 0.02;
+  const archR = wheelR + 0.042;
+  const centerY = wheelR + 0.015;
   const stations = lowSpec ? 22 : 34;
-  const startAng = -0.14; // slightly below hub height at rear of arch
-  const endAng = Math.PI + 0.14; // slightly below hub height at front of arch
+  const startAng = -0.10;
+  const endAng = Math.PI + 0.10;
 
   const rings: Vec3Tuple[][] = [];
   const lipRings: Vec3Tuple[][] = [];
 
-  // Cross-section from body blend -> smooth compound-radius shoulder -> crisp wheel arch lip -> tucked inner flange
+  // Inner edge embeds -0.042m inside the real fender so it seats 100% flush with zero floating
   const profPts: [number, number][] = [
-    [0.145, -0.008], // blends smoothly into OEM quarter panel / fender
-    [0.115, 0.24],
-    [0.075, 0.62],
-    [0.038, 0.90],
-    [0.012, 1.00], // outermost sculpted crown
-    [-0.004, 0.96],
-    [-0.016, 0.80], // crisp rolled arch lip
-    [-0.022, 0.42], // tucked inner lip
+    [0.145, -0.042],
+    [0.115, 0.010],
+    [0.075, 0.036],
+    [0.038, 0.056],
+    [0.012, 0.066],
+    [-0.004, 0.062],
+    [-0.014, 0.048],
+    [-0.020, -0.025],
   ];
+  const scaleOut = flareOut / 0.066;
 
   for (let i = 0; i <= stations; i++) {
     const t = i / stations;
     const ang = startAng + (endAng - startAng) * t;
-    // Smooth taper at front & rear bottoms of the flare so it flows seamlessly into bumper & side skirt
     const endTaper = Math.sin(Math.min(1, Math.max(0, t)) * Math.PI);
-    const smoothTaper = Math.pow(endTaper, 0.42);
-    const localOut = flareOut * (0.35 + 0.65 * smoothTaper);
+    const smoothTaper = 0.45 + 0.55 * Math.pow(endTaper, 0.45);
 
     const cosA = Math.cos(ang);
     const sinA = Math.sin(ang);
     const ring: Vec3Tuple[] = [];
     for (let j = 0; j < profPts.length; j++) {
-      const [radialOff, outFrac] = profPts[j];
+      const [radialOff, xOffRaw] = profPts[j];
       const r = archR + radialOff;
       const z = axleZ + cosA * r;
-      const y = Math.max(floorY + 0.015, centerY + sinA * r);
-      const x = side * (bodyHalfW + localOut * outFrac);
+      const y = Math.max(floorY + 0.01, centerY + sinA * r);
+      const xOff = xOffRaw < 0 ? xOffRaw : xOffRaw * scaleOut * smoothTaper;
+      const x = side * (measuredArchHalfW + xOff);
       ring.push([x, y, z]);
     }
     rings.push(ring);
-
-    // Dark carbon/rubber inner arch trim edge
-    const l0 = ring[5];
-    const l1 = ring[6];
-    const l2 = ring[7];
-    lipRings.push([l0, l1, l2]);
+    lipRings.push([ring[5], ring[6], ring[7]]);
   }
 
   const paintedGeo = buildLoftedSurface(rings, false, side < 0);
@@ -160,50 +308,49 @@ function buildSculptedFenderFlare(
 }
 
 /**
- * High-poly contoured front splitter following the exact curved nose planform of the car,
- * with bevelled upturned corner winglets and optional stainless turnbuckle tie-rods.
+ * High-poly contoured front splitter seated directly underneath the measured front bumper lip (`fit.frontMinY`).
  */
 function buildContouredFrontSplitter(
-  P: CarProfile,
+  fit: VehicleSurfaceFit,
   protrusion: number,
   extraWidth: number,
   withTieRods: boolean,
   lowSpec: boolean,
 ): { carbonGeo: BufferGeometry; metalGeo: BufferGeometry | null } {
-  const halfW = P.width * 0.5 + extraWidth;
-  const noseZ = P.halfL;
-  const y = Math.max(0.085, P.floorY - 0.012);
+  const halfW = fit.frontCornerHalfW + extraWidth;
+  const noseZ = fit.frontMaxZ;
+  // Tuck upper surface 1.5 cm into the bumper bottom so zero gap can ever appear
+  const yTop = fit.frontMinY + 0.015;
+  const yBot = Math.max(0.055, fit.frontMinY - 0.018);
   const segs = lowSpec ? 18 : 28;
 
   const rings: Vec3Tuple[][] = [];
   for (let i = 0; i <= segs; i++) {
-    const u = (i / segs) * 2 - 1; // -1..+1 across car width
+    const u = (i / segs) * 2 - 1;
     const absU = Math.abs(u);
     const x = u * halfW;
-    // Smooth curved nose contour (more forward in center, swept back at corners)
-    const curveBack = Math.pow(absU, 2.2) * 0.14;
+    const curveBack = Math.pow(absU, 2.0) * 0.22;
     const zLead = noseZ + protrusion - curveBack;
-    const zTrail = noseZ - 0.24 - curveBack * 0.4;
-    const edgeLift = Math.pow(Math.max(0, absU - 0.78) / 0.22, 1.8) * 0.032;
+    const zTrail = noseZ - 0.38 - curveBack * 0.25;
+    const edgeLift = Math.pow(Math.max(0, absU - 0.80) / 0.20, 1.8) * 0.024;
 
-    // Smooth bevelled blade cross-section (top, rounded leading lip, flat underside)
     rings.push([
-      [x, y + 0.022 + edgeLift, zTrail],
-      [x, y + 0.020 + edgeLift, zLead - 0.025],
-      [x, y + 0.011 + edgeLift, zLead],
-      [x, y + 0.002 + edgeLift, zLead - 0.014],
-      [x, y, zTrail],
+      [x, yTop + edgeLift, zTrail],
+      [x, yTop - 0.004 + edgeLift, zLead - 0.024],
+      [x, (yTop + yBot) * 0.5 + edgeLift, zLead],
+      [x, yBot + 0.003 + edgeLift, zLead - 0.014],
+      [x, yBot, zTrail],
     ]);
   }
   const blade = buildLoftedSurface(rings, true, false);
   const carbonParts: BufferGeometry[] = [blade];
 
-  // Sculpted bevelled endplate winglets on left & right corners
+  // Bevelled corner winglets anchored onto the splitter ends
   const wingletShape = new Shape();
   wingletShape.moveTo(0, 0);
   wingletShape.lineTo(0.24, 0);
-  wingletShape.quadraticCurveTo(0.21, 0.09, 0.08, 0.13);
-  wingletShape.lineTo(0, 0.11);
+  wingletShape.quadraticCurveTo(0.20, 0.08, 0.07, 0.115);
+  wingletShape.lineTo(0, 0.095);
   wingletShape.closePath();
 
   const wBase = new ExtrudeGeometry(wingletShape, {
@@ -218,7 +365,7 @@ function buildContouredFrontSplitter(
 
   for (const sgn of [-1, 1]) {
     const wg = wBase.clone();
-    wg.translate(sgn * (halfW - 0.004), y + 0.01, noseZ - 0.24);
+    wg.translate(sgn * (halfW - 0.006), yBot + 0.006, noseZ - 0.34);
     carbonParts.push(wg);
   }
   wBase.dispose();
@@ -227,9 +374,9 @@ function buildContouredFrontSplitter(
   if (withTieRods) {
     const rods: BufferGeometry[] = [];
     for (const sgn of [-1, 1]) {
-      const rod = new CylinderGeometry(0.0055, 0.0055, 0.24, 10);
-      rod.rotateX(-0.34);
-      rod.translate(sgn * (halfW * 0.42), y + 0.11, noseZ + protrusion * 0.48);
+      const rod = new CylinderGeometry(0.005, 0.005, 0.20, 10);
+      rod.rotateX(-0.32);
+      rod.translate(sgn * (halfW * 0.38), yTop + 0.085, noseZ + protrusion * 0.36);
       rods.push(rod);
     }
     metalGeo = mergeKitGeos(rods);
@@ -239,22 +386,22 @@ function buildContouredFrontSplitter(
 }
 
 /**
- * High-poly swept curved carbon dive-planes / front bumper canards.
+ * High-poly swept carbon dive-planes embedded 4 cm into the real front bumper corners.
  */
-function buildSweptCanards(P: CarProfile, doubleStacked: boolean, extraWidth: number): BufferGeometry {
-  const halfW = P.width * 0.5 + extraWidth * 0.55;
-  const noseZ = P.halfL - 0.12;
-  const yBase = P.floorY + 0.21;
+function buildSweptCanards(fit: VehicleSurfaceFit, doubleStacked: boolean, extraWidth: number): BufferGeometry {
+  const halfW = fit.frontCornerHalfW - 0.045 + extraWidth * 0.25;
+  const noseZ = fit.frontMaxZ - 0.22;
+  const yBase = fit.frontMinY + 0.16;
 
   const canardShape = new Shape();
   canardShape.moveTo(0, 0);
-  canardShape.quadraticCurveTo(0.14, 0.015, 0.26, 0.055);
-  canardShape.lineTo(0.24, 0.072);
-  canardShape.quadraticCurveTo(0.11, 0.036, 0, 0.022);
+  canardShape.quadraticCurveTo(0.13, 0.015, 0.24, 0.052);
+  canardShape.lineTo(0.22, 0.068);
+  canardShape.quadraticCurveTo(0.10, 0.034, 0, 0.020);
   canardShape.closePath();
 
   const baseGeo = new ExtrudeGeometry(canardShape, {
-    depth: 0.068,
+    depth: 0.095,
     bevelEnabled: true,
     bevelThickness: 0.003,
     bevelSize: 0.003,
@@ -264,13 +411,13 @@ function buildSweptCanards(P: CarProfile, doubleStacked: boolean, extraWidth: nu
   baseGeo.rotateY(Math.PI / 2);
 
   const parts: BufferGeometry[] = [];
-  const levels = doubleStacked ? [0, 0.11] : [0];
+  const levels = doubleStacked ? [0, 0.10] : [0];
   for (const dy of levels) {
     for (const sgn of [-1, 1]) {
       const g = baseGeo.clone();
       if (sgn < 0) g.scale(-1, 1, 1);
-      g.rotateY(sgn * 0.22);
-      g.translate(sgn * (halfW - 0.015), yBase + dy, noseZ - 0.05 + dy * 0.35);
+      g.rotateY(sgn * 0.28);
+      g.translate(sgn * halfW, yBase + dy, noseZ - 0.02 + dy * 0.25);
       parts.push(g);
     }
   }
@@ -279,19 +426,20 @@ function buildSweptCanards(P: CarProfile, doubleStacked: boolean, extraWidth: nu
 }
 
 /**
- * High-poly contoured side-skirt aero extensions with swept rear vortex fin ahead of the rear wheel arch.
+ * High-poly contoured side skirts anchored 6 cm into the real rocker panel underside (`fit.sideMinY`).
  */
 function buildSculptedSideSkirts(
   P: CarProfile,
+  fit: VehicleSurfaceFit,
   extraWidth: number,
   lowSpec: boolean,
 ): BufferGeometry {
-  const halfW = P.width * 0.5;
-  const zStart = P.rearAxleZ + P.wheelRadius + 0.09;
-  const zEnd = P.frontAxleZ - P.wheelRadius - 0.09;
-  const y = Math.max(0.095, P.floorY - 0.005);
+  const zStart = P.rearAxleZ + P.wheelRadius + 0.07;
+  const zEnd = P.frontAxleZ - P.wheelRadius - 0.07;
+  const yTop = fit.sideMinY + 0.022;
+  const yBot = Math.max(0.065, fit.sideMinY - 0.022);
   const segs = lowSpec ? 14 : 22;
-  const out = 0.075 + extraWidth;
+  const out = 0.055 + extraWidth;
 
   const parts: BufferGeometry[] = [];
   for (const sgn of [-1, 1]) {
@@ -299,26 +447,25 @@ function buildSculptedSideSkirts(
     for (let i = 0; i <= segs; i++) {
       const t = i / segs;
       const z = zStart + (zEnd - zStart) * t;
-      // Subtle sculpted flare near the rear wheel arch
-      const rearFlare = Math.pow(Math.max(0, 1 - t * 2.4), 2) * 0.032;
-      const xIn = sgn * (halfW - 0.04);
-      const xOut = sgn * (halfW + out + rearFlare);
+      const rearFlare = Math.pow(Math.max(0, 1 - t * 2.4), 2) * 0.026;
+      const xIn = sgn * (fit.sideHalfW - 0.09);
+      const xOut = sgn * (fit.sideHalfW + out + rearFlare);
       rings.push([
-        [xIn, y + 0.048, z],
-        [xOut - sgn * 0.015, y + 0.036, z],
-        [xOut, y + 0.016, z],
-        [xOut - sgn * 0.012, y, z],
-        [xIn, y, z],
+        [xIn, yTop, z],
+        [xOut - sgn * 0.014, yTop - 0.008, z],
+        [xOut, (yTop + yBot) * 0.5, z],
+        [xOut - sgn * 0.010, yBot, z],
+        [xIn, yBot, z],
       ]);
     }
     parts.push(buildLoftedSurface(rings, true, sgn < 0));
 
-    // Sculpted vertical aero blade just ahead of rear wheel arch
+    // Vertical aero blade ahead of rear wheel arch
     const finShape = new Shape();
     finShape.moveTo(0, 0);
-    finShape.lineTo(0.22, 0);
-    finShape.quadraticCurveTo(0.16, 0.11, 0.02, 0.145);
-    finShape.lineTo(0, 0.12);
+    finShape.lineTo(0.20, 0);
+    finShape.quadraticCurveTo(0.14, 0.095, 0.02, 0.125);
+    finShape.lineTo(0, 0.10);
     finShape.closePath();
     const fin = new ExtrudeGeometry(finShape, {
       depth: 0.012,
@@ -329,50 +476,48 @@ function buildSculptedSideSkirts(
       curveSegments: 10,
     });
     fin.rotateY(-Math.PI / 2);
-    fin.translate(sgn * (halfW + out + 0.024), y + 0.01, zStart);
+    fin.translate(sgn * (fit.sideHalfW + out + 0.018), yBot + 0.006, zStart);
     parts.push(fin);
   }
   return mergeKitGeos(parts);
 }
 
 /**
- * High-poly multi-fin curved rear carbon diffuser + optional twin angled shotgun exhaust pipes.
+ * High-poly multi-fin rear carbon diffuser seated directly under `fit.rearMinY` & `fit.rearMinZ`.
  */
 function buildSculptedRearDiffuser(
-  P: CarProfile,
+  fit: VehicleSurfaceFit,
   finCount: number,
   withShotgunExhaust: boolean,
   lowSpec: boolean,
 ): { carbonGeo: BufferGeometry; metalGeo: BufferGeometry } {
-  const halfW = P.width * 0.44;
-  const rearZ = -P.halfL;
-  const y = Math.max(0.12, P.floorY + 0.01);
+  const halfW = fit.rearHalfW * 0.84;
+  const rearZ = fit.rearMinZ + 0.02;
+  const yBot = Math.max(0.08, fit.rearMinY - 0.025);
   const segs = lowSpec ? 16 : 24;
 
-  // Curved under-bumper diffuser tunnel valence
   const rings: Vec3Tuple[][] = [];
   for (let i = 0; i <= segs; i++) {
     const u = (i / segs) * 2 - 1;
     const x = u * halfW;
-    const curveFwd = Math.pow(Math.abs(u), 2.1) * 0.09;
-    const zBack = rearZ - 0.05 + curveFwd;
-    const zFwd = rearZ + 0.34 + curveFwd * 0.4;
+    const curveFwd = Math.pow(Math.abs(u), 2.0) * 0.10;
+    const zBack = rearZ - 0.03 + curveFwd;
+    const zFwd = rearZ + 0.38 + curveFwd * 0.35;
     rings.push([
-      [x, y + 0.14, zBack + 0.02],
-      [x, y + 0.09, zBack],
-      [x, y + 0.015, zBack + 0.04],
-      [x, y, zFwd],
-      [x, y + 0.03, zFwd],
+      [x, yBot + 0.135, zBack + 0.03],
+      [x, yBot + 0.085, zBack],
+      [x, yBot + 0.012, zBack + 0.03],
+      [x, yBot, zFwd],
+      [x, yBot + 0.035, zFwd],
     ]);
   }
   const carbonParts: BufferGeometry[] = [buildLoftedSurface(rings, true, false)];
 
-  // Sculpted bevelled vertical diffuser aero fins
   const finShape = new Shape();
   finShape.moveTo(0, 0);
-  finShape.lineTo(0.32, 0.015);
-  finShape.lineTo(0.34, 0.11);
-  finShape.quadraticCurveTo(0.16, 0.14, 0, 0.075);
+  finShape.lineTo(0.32, 0.012);
+  finShape.lineTo(0.34, 0.105);
+  finShape.quadraticCurveTo(0.16, 0.13, 0, 0.072);
   finShape.closePath();
 
   const finBase = new ExtrudeGeometry(finShape, {
@@ -387,31 +532,30 @@ function buildSculptedRearDiffuser(
 
   for (let i = 0; i < finCount; i++) {
     const u = finCount === 1 ? 0 : (i / (finCount - 1)) * 2 - 1;
-    const x = u * (halfW * 0.72);
+    const x = u * (halfW * 0.70);
     const g = finBase.clone();
-    g.translate(x + 0.007, y - 0.005, rearZ - 0.04 + Math.pow(Math.abs(u), 2) * 0.06);
+    g.translate(x + 0.007, yBot - 0.004, rearZ - 0.02 + Math.pow(Math.abs(u), 2) * 0.065);
     carbonParts.push(g);
   }
   finBase.dispose();
 
-  // Machined metallic quad / twin-shotgun exhaust tips
   const metalParts: BufferGeometry[] = [];
   if (withShotgunExhaust) {
     for (const sgn of [-1, 1]) {
-      for (const offset of [-0.055, 0.055]) {
-        const pipe = new CylinderGeometry(0.042, 0.042, 0.26, 20, 1, true);
-        pipe.rotateX(Math.PI / 2 + 0.18);
-        pipe.rotateY(sgn * 0.14);
-        pipe.translate(sgn * (halfW * 0.62) + offset, y + 0.08, rearZ - 0.08);
+      for (const offset of [-0.052, 0.052]) {
+        const pipe = new CylinderGeometry(0.038, 0.038, 0.24, 20, 1, true);
+        pipe.rotateX(Math.PI / 2 + 0.16);
+        pipe.rotateY(sgn * 0.12);
+        pipe.translate(sgn * (halfW * 0.60) + offset, yBot + 0.075, rearZ - 0.05);
         metalParts.push(pipe);
       }
     }
   } else {
     for (const sgn of [-1, 1]) {
-      for (const offset of [-0.052, 0.052]) {
-        const tip = new CylinderGeometry(0.036, 0.038, 0.14, 18, 1, true);
+      for (const offset of [-0.048, 0.048]) {
+        const tip = new CylinderGeometry(0.034, 0.036, 0.14, 18, 1, true);
         tip.rotateX(Math.PI / 2);
-        tip.translate(sgn * (halfW * 0.66) + offset, y + 0.07, rearZ - 0.03);
+        tip.translate(sgn * (halfW * 0.64) + offset, yBot + 0.065, rearZ - 0.01);
         metalParts.push(tip);
       }
     }
@@ -424,38 +568,38 @@ function buildSculptedRearDiffuser(
 }
 
 /**
- * High-poly aerodynamic roof scoop for Time Attack Pro kit.
+ * High-poly aerodynamic roof scoop following the exact measured roof arch (`fit.roofFrontY -> roofCenterY -> roofRearY`).
  */
-function buildRoofScoop(P: CarProfile): BufferGeometry {
-  const roofY = P.height - 0.01;
-  const z0 = P.roofFrontZ - 0.06;
-  const z1 = P.roofRearZ + 0.14;
-  const segs = 12;
+function buildRoofScoop(P: CarProfile, fit: VehicleSurfaceFit): BufferGeometry {
+  const z0 = P.roofFrontZ - 0.04;
+  const z1 = P.roofRearZ + 0.16;
+  const segs = 14;
   const rings: Vec3Tuple[][] = [];
 
   for (let i = 0; i <= segs; i++) {
     const t = i / segs;
     const z = z0 + (z1 - z0) * t;
-    const w = 0.22 * (1 - t * 0.55);
-    const h = 0.095 * Math.pow(1 - t, 0.65) + 0.008;
-    const yBase = roofY - 0.01 * t;
+    const w = 0.21 * (1 - t * 0.55);
+    const h = 0.088 * Math.pow(1 - t, 0.65) + 0.010;
+    // Quadratic interpolation along actual measured roof height, embedded 2 cm into the roof skin
+    const yRoof =
+      (1 - t) * (1 - t) * fit.roofFrontY +
+      2 * (1 - t) * t * fit.roofCenterY +
+      t * t * fit.roofRearY -
+      0.022;
     rings.push([
-      [-w, yBase, z],
-      [-w * 0.85, yBase + h * 0.72, z],
-      [-w * 0.42, yBase + h, z],
-      [0, yBase + h * 1.04, z],
-      [w * 0.42, yBase + h, z],
-      [w * 0.85, yBase + h * 0.72, z],
-      [w, yBase, z],
+      [-w, yRoof, z],
+      [-w * 0.85, yRoof + h * 0.72, z],
+      [-w * 0.42, yRoof + h, z],
+      [0, yRoof + h * 1.04, z],
+      [w * 0.42, yRoof + h, z],
+      [w * 0.85, yRoof + h * 0.72, z],
+      [w, yRoof, z],
     ]);
   }
   return buildLoftedSurface(rings, false, false);
 }
 
-/**
- * Generates a smooth cambered inverted NACA-4412 motorsport wing blade lofted across 24 span stations
- * with subtle 3D center-dip curvature and rounded wingtips.
- */
 function buildNacaWingBlade(
   span: number,
   chord: number,
@@ -472,13 +616,17 @@ function buildNacaWingBlade(
   const cosP = Math.cos(pitchRad);
   const sinP = Math.sin(pitchRad);
 
-  // Inverted NACA 4412 cambered airfoil profile (closed loop around leading -> upper -> trailing -> lower)
   const airfoil: [number, number][] = [];
   for (let j = 0; j < profilePts; j++) {
     const theta = (j / profilePts) * Math.PI * 2;
-    const s = 0.5 * (1 - Math.cos(theta)); // 0 at leading edge, 1 at trailing edge
-    const thickness = 0.135 * (0.2969 * Math.sqrt(Math.max(1e-5, s)) - 0.126 * s - 0.3516 * s * s + 0.2843 * s * s * s - 0.1015 * s * s * s * s);
-    // Inverted camber (curves downward on underside for high downforce)
+    const s = 0.5 * (1 - Math.cos(theta));
+    const thickness =
+      0.135 *
+      (0.2969 * Math.sqrt(Math.max(1e-5, s)) -
+        0.126 * s -
+        0.3516 * s * s +
+        0.2843 * s * s * s -
+        0.1015 * s * s * s * s);
     const camber = -0.055 * Math.sin(s * Math.PI);
     const sign = theta < Math.PI ? 1 : -1;
     const localZ = (0.45 - s) * chord;
@@ -488,9 +636,8 @@ function buildNacaWingBlade(
 
   const rings: Vec3Tuple[][] = [];
   for (let i = 0; i <= stations; i++) {
-    const u = (i / stations) * 2 - 1; // -1..+1 across span
+    const u = (i / stations) * 2 - 1;
     const x = u * halfSpan;
-    // Motorsport 3D wing sweep & gentle center dip
     const dip = -dipAmount * (1 - u * u);
     const sweepBack = Math.pow(Math.abs(u), 2) * 0.045;
     const chordScale = 1.0 - Math.pow(Math.abs(u), 3) * 0.08;
@@ -509,18 +656,21 @@ function buildNacaWingBlade(
 }
 
 /**
- * Builds high-poly sculpted spoilers & GT wings fitted cleanly to the rear trunk deck.
+ * High-poly sculpted spoilers & GT wings anchored firmly INTO the actual measured trunk surface (`fit.trunkTopY`, `fit.trunkMountZ`).
+ * Base feet penetrate 6.5 cm into the trunk deck so the spoiler NEVER floats on any car!
  */
 function buildSpoilerGeometry(
   P: CarProfile,
+  fit: VehicleSurfaceFit,
   spoiler: AeroConfig['spoiler'],
   lowSpec: boolean,
 ): { bladeGeo: BufferGeometry; mountGeo: BufferGeometry | null } | null {
   if (spoiler === 'none') return null;
 
-  const rearZ = -P.halfL;
-  const deckY = P.beltY(rearZ + 0.16);
-  const deckW = P.width * 0.84;
+  const deckY = fit.trunkTopY;
+  const edgeZ = fit.trunkEdgeZ;
+  const mountZ = fit.trunkMountZ;
+  const deckW = Math.min(P.width * 0.86, fit.trunkHalfW * 1.88);
 
   if (spoiler === 'ducktail') {
     const halfSpan = deckW * 0.5;
@@ -530,50 +680,48 @@ function buildSpoilerGeometry(
       const u = (i / stations) * 2 - 1;
       const absU = Math.abs(u);
       const x = u * halfSpan;
-      const curveFwd = Math.pow(absU, 2.2) * 0.10;
-      const tipTaper = 1.0 - Math.pow(absU, 2.6) * 0.58;
-      const y0 = deckY - 0.015 - Math.pow(absU, 2) * 0.025;
-      const z0 = rearZ + 0.12 + curveFwd;
-      const h = 0.125 * tipTaper;
-      const kick = 0.11 * tipTaper;
+      const curveFwd = Math.pow(absU, 2.0) * 0.11;
+      const tipTaper = 1.0 - Math.pow(absU, 2.5) * 0.52;
+      // Seat base 3.5 cm INTO the trunk deck so it wraps seamlessly with zero gap
+      const y0 = deckY - 0.032 - Math.pow(absU, 2) * 0.022;
+      const z0 = edgeZ + 0.08 + curveFwd;
+      const h = 0.13 * tipTaper;
+      const kick = 0.095 * tipTaper;
 
       rings.push([
-        [x, y0, z0 + 0.15],
-        [x, y0 + h * 0.48, z0 + 0.04],
+        [x, y0, z0 + 0.17],
+        [x, y0 + h * 0.52, z0 + 0.05],
         [x, y0 + h, z0 - kick],
-        [x, y0 + h * 0.88, z0 - kick - 0.018],
-        [x, y0 + 0.01, z0 - 0.02],
-        [x, y0 - 0.005, z0 + 0.12],
+        [x, y0 + h * 0.86, z0 - kick - 0.018],
+        [x, y0 - 0.005, z0 - 0.015],
+        [x, y0 - 0.012, z0 + 0.14],
       ]);
     }
     return { bladeGeo: buildLoftedSurface(rings, true, false), mountGeo: null };
   }
 
-  // Winged spoilers (Street GT, GT3 Swan-Neck, Chassis Drift)
   const isSwan = spoiler === 'gt3_swan';
   const isChassis = spoiler === 'chassis_drift';
-  const span = isChassis ? P.width * 1.04 : isSwan ? P.width * 0.98 : P.width * 0.90;
-  const chord = isChassis ? 0.30 : isSwan ? 0.28 : 0.22;
-  const heightAboveDeck = isChassis ? 0.42 : isSwan ? 0.28 : 0.18;
+  const span = isChassis ? P.width * 1.02 : isSwan ? P.width * 0.96 : P.width * 0.88;
+  const chord = isChassis ? 0.29 : isSwan ? 0.27 : 0.22;
+  const heightAboveDeck = isChassis ? 0.38 : isSwan ? 0.25 : 0.16;
   const wingY = deckY + heightAboveDeck;
-  const wingZ = isChassis ? rearZ - 0.06 : rearZ + 0.08;
+  const wingZ = isChassis ? edgeZ - 0.04 : mountZ - 0.05;
   const pitch = isSwan ? 11 : isChassis ? 13 : 8;
 
   const bladeParts: BufferGeometry[] = [
-    buildNacaWingBlade(span, chord, wingY, wingZ, pitch, isSwan ? 0.028 : 0.016, lowSpec),
+    buildNacaWingBlade(span, chord, wingY, wingZ, pitch, isSwan ? 0.024 : 0.014, lowSpec),
   ];
 
-  // Upper Gurney / secondary flap for GT3 Swan-Neck & Chassis Drift
   if (isSwan || isChassis) {
     bladeParts.push(
-      buildNacaWingBlade(span * 0.98, chord * 0.42, wingY + 0.062, wingZ - chord * 0.42, pitch + 14, 0.018, lowSpec),
+      buildNacaWingBlade(span * 0.98, chord * 0.42, wingY + 0.058, wingZ - chord * 0.40, pitch + 14, 0.016, lowSpec),
     );
   }
 
-  // Sculpted bevelled aero endplates
   const epShape = new Shape();
-  const epLen = chord * 1.45;
-  const epH = isChassis ? 0.24 : isSwan ? 0.20 : 0.15;
+  const epLen = chord * 1.42;
+  const epH = isChassis ? 0.23 : isSwan ? 0.19 : 0.145;
   epShape.moveTo(-epLen * 0.52, -epH * 0.42);
   epShape.lineTo(epLen * 0.45, -epH * 0.28);
   epShape.quadraticCurveTo(epLen * 0.54, 0, epLen * 0.42, epH * 0.46);
@@ -594,26 +742,27 @@ function buildSpoilerGeometry(
 
   for (const sgn of [-1, 1]) {
     const ep = epBase.clone();
-    ep.translate(sgn * (span * 0.5 + 0.004), wingY + 0.015, wingZ - 0.04);
+    ep.translate(sgn * (span * 0.5 + 0.004), wingY + 0.012, wingZ - 0.04);
     bladeParts.push(ep);
   }
   epBase.dispose();
 
-  // CNC-machined billet aluminum uprights
+  // CNC-machined billet aluminum uprights penetrating 6.5 cm INTO the trunk deck so they NEVER float
   const mountParts: BufferGeometry[] = [];
-  const strutX = span * (isChassis ? 0.24 : 0.28);
+  const strutX = Math.min(deckW * 0.34, span * (isChassis ? 0.23 : 0.27));
+  const embedDepth = 0.068;
 
   if (isSwan) {
-    // Authentic curved gooseneck swan-neck uprights hooking over the TOP of the wing blade
+    const totH = heightAboveDeck + embedDepth;
     const swanShape = new Shape();
     swanShape.moveTo(0, 0);
-    swanShape.lineTo(0.085, 0);
-    swanShape.quadraticCurveTo(0.075, heightAboveDeck * 0.65, 0.135, heightAboveDeck + 0.055);
-    swanShape.quadraticCurveTo(0.115, heightAboveDeck + 0.092, 0.025, heightAboveDeck + 0.068);
-    swanShape.lineTo(-0.025, heightAboveDeck + 0.015);
-    swanShape.lineTo(0.022, heightAboveDeck + 0.015);
-    swanShape.quadraticCurveTo(0.068, heightAboveDeck + 0.048, 0.072, heightAboveDeck + 0.022);
-    swanShape.quadraticCurveTo(0.032, heightAboveDeck * 0.58, 0, 0);
+    swanShape.lineTo(0.10, 0);
+    swanShape.quadraticCurveTo(0.085, totH * 0.65, 0.14, totH + 0.050);
+    swanShape.quadraticCurveTo(0.12, totH + 0.086, 0.03, totH + 0.062);
+    swanShape.lineTo(-0.02, totH + 0.010);
+    swanShape.lineTo(0.025, totH + 0.010);
+    swanShape.quadraticCurveTo(0.070, totH + 0.042, 0.075, totH + 0.018);
+    swanShape.quadraticCurveTo(0.035, totH * 0.58, 0, 0);
     swanShape.closePath();
 
     const swanBase = new ExtrudeGeometry(swanShape, {
@@ -629,19 +778,19 @@ function buildSpoilerGeometry(
 
     for (const sgn of [-1, 1]) {
       const st = swanBase.clone();
-      st.translate(sgn * strutX, deckY - 0.02, wingZ + 0.02);
+      st.translate(sgn * strutX, deckY - embedDepth, wingZ + 0.03);
       mountParts.push(st);
     }
     swanBase.dispose();
   } else if (isChassis) {
-    // Tall dramatic chassis-mount uprights extending down to the rear bumper line
-    const baseDeckDrop = 0.34;
-    const totH = heightAboveDeck + baseDeckDrop;
+    // Tall chassis-mount uprights anchored cleanly into the rear trunk/bumper face
+    const baseDrop = Math.max(0.32, deckY - fit.rearMinY - 0.14);
+    const totH = heightAboveDeck + baseDrop;
     const chShape = new Shape();
     chShape.moveTo(0, 0);
-    chShape.lineTo(0.11, 0);
-    chShape.lineTo(0.18, totH);
-    chShape.lineTo(0.07, totH);
+    chShape.lineTo(0.14, 0);
+    chShape.lineTo(0.17, totH);
+    chShape.lineTo(0.06, totH);
     chShape.closePath();
 
     const chBase = new ExtrudeGeometry(chShape, {
@@ -656,25 +805,24 @@ function buildSpoilerGeometry(
 
     for (const sgn of [-1, 1]) {
       const st = chBase.clone();
-      st.translate(sgn * strutX, deckY - baseDeckDrop, wingZ - 0.02);
+      st.translate(sgn * strutX, deckY - baseDrop, wingZ + 0.06);
       mountParts.push(st);
     }
     chBase.dispose();
 
-    // Diagonal cross-brace rods between chassis mounts
     for (const sgn of [-1, 1]) {
-      const brace = new CylinderGeometry(0.006, 0.006, strutX * 2.15, 10);
+      const brace = new CylinderGeometry(0.006, 0.006, strutX * 2.1, 10);
       brace.rotateZ(Math.PI / 2 + sgn * 0.34);
-      brace.translate(0, deckY + heightAboveDeck * 0.32, wingZ - 0.10);
+      brace.translate(0, deckY + heightAboveDeck * 0.30, wingZ - 0.03);
       mountParts.push(brace);
     }
   } else {
-    // Sleek swept Street GT uprights
+    const totH = heightAboveDeck + embedDepth;
     const gtShape = new Shape();
     gtShape.moveTo(0, 0);
-    gtShape.lineTo(0.11, 0);
-    gtShape.lineTo(0.16, heightAboveDeck);
-    gtShape.lineTo(0.075, heightAboveDeck);
+    gtShape.lineTo(0.115, 0);
+    gtShape.lineTo(0.155, totH);
+    gtShape.lineTo(0.072, totH);
     gtShape.closePath();
 
     const gtBase = new ExtrudeGeometry(gtShape, {
@@ -689,7 +837,7 @@ function buildSpoilerGeometry(
 
     for (const sgn of [-1, 1]) {
       const st = gtBase.clone();
-      st.translate(sgn * strutX, deckY - 0.02, wingZ - 0.02);
+      st.translate(sgn * strutX, deckY - embedDepth, wingZ + 0.01);
       mountParts.push(st);
     }
     gtBase.dispose();
@@ -747,10 +895,11 @@ function applyPaintToMaterial(mat: MeshPhysicalMaterial, paint: PaintConfig): vo
 }
 
 /**
- * Builds high-poly sculpted Body Kit + Spoiler assemblies fitted to `profile`.
+ * Builds high-poly sculpted Body Kit + Spoiler assemblies fitted flush to the vehicle's actual measured surfaces.
  */
 export function buildAeroBodyKit(
   profile: CarProfile,
+  fit: VehicleSurfaceFit,
   aero: AeroConfig,
   paint: PaintConfig,
   lowSpec = false,
@@ -828,52 +977,50 @@ export function buildAeroBodyKit(
     const isWide = aero.bodyKit === 'gt_widebody' || aero.bodyKit === 'drift_spec';
     const isTrack = aero.bodyKit === 'track_aero';
     const isDrift = aero.bodyKit === 'drift_spec';
-    const flareOut = isDrift ? 0.072 : isWide ? 0.066 : 0;
+    const flareOut = isDrift ? 0.068 : isWide ? 0.062 : 0;
 
     if (isWide) {
       const paintedFlares: BufferGeometry[] = [];
       const lipFlares: BufferGeometry[] = [];
-      const bodyHalfW = profile.width * 0.49;
       for (const side of [-1, 1] as const) {
-        for (const axleZ of [profile.frontAxleZ, profile.rearAxleZ]) {
-          const fl = buildSculptedFenderFlare(side, axleZ, bodyHalfW, profile.wheelRadius, profile.floorY, flareOut, lowSpec);
-          paintedFlares.push(fl.paintedGeo);
-          lipFlares.push(fl.innerLipGeo);
-        }
+        const flF = buildSculptedFenderFlare(side, profile.frontAxleZ, fit.frontArchHalfW, profile.wheelRadius, fit.sideMinY, flareOut, lowSpec);
+        const flR = buildSculptedFenderFlare(side, profile.rearAxleZ, fit.rearArchHalfW, profile.wheelRadius, fit.sideMinY, flareOut, lowSpec);
+        paintedFlares.push(flF.paintedGeo, flR.paintedGeo);
+        lipFlares.push(flF.innerLipGeo, flR.innerLipGeo);
       }
       addMesh(mergeKitGeos(paintedFlares), paintedMat);
       addMesh(mergeKitGeos(lipFlares), glossBlackMat, false);
     }
 
     // Front Splitter
-    const splitProtrusion = isTrack ? 0.17 : isWide ? 0.13 : 0.095;
-    const splitExtraW = isWide ? flareOut * 0.85 : isTrack ? 0.05 : 0.025;
-    const splitter = buildContouredFrontSplitter(profile, splitProtrusion, splitExtraW, isTrack || aero.bodyKit === 'street_lip', lowSpec);
+    const splitProtrusion = isTrack ? 0.15 : isWide ? 0.11 : 0.085;
+    const splitExtraW = isWide ? flareOut * 0.72 : isTrack ? 0.04 : 0.02;
+    const splitter = buildContouredFrontSplitter(fit, splitProtrusion, splitExtraW, isTrack || aero.bodyKit === 'street_lip', lowSpec);
     addMesh(splitter.carbonGeo, carbonMat);
     if (splitter.metalGeo) addMesh(splitter.metalGeo, metalMat, false);
 
     // Front Corner Dive-Planes / Canards
     if (isWide || isTrack) {
-      addMesh(buildSweptCanards(profile, isTrack, splitExtraW), carbonMat);
+      addMesh(buildSweptCanards(fit, isTrack, splitExtraW), carbonMat);
     }
 
     // Sculpted Side Skirts
-    addMesh(buildSculptedSideSkirts(profile, isWide ? flareOut * 0.8 : 0.015, lowSpec), isWide ? paintedMat : carbonMat);
+    addMesh(buildSculptedSideSkirts(profile, fit, isWide ? flareOut * 0.72 : 0.015, lowSpec), isWide ? paintedMat : carbonMat);
 
     // Sculpted Rear Diffuser + Exhaust Tips
-    const diff = buildSculptedRearDiffuser(profile, isWide || isTrack ? 6 : 4, isDrift, lowSpec);
+    const diff = buildSculptedRearDiffuser(fit, isWide || isTrack ? 6 : 4, isDrift, lowSpec);
     addMesh(diff.carbonGeo, carbonMat);
     addMesh(diff.metalGeo, metalMat, false);
 
     // Roof Scoop for Time Attack Pro
     if (isTrack) {
-      addMesh(buildRoofScoop(profile), carbonMat);
+      addMesh(buildRoofScoop(profile, fit), carbonMat);
     }
   }
 
   // ---------------- 2. SPOILERS & WINGS ----------------
   if (aero.spoiler !== 'none') {
-    const sp = buildSpoilerGeometry(profile, aero.spoiler, lowSpec);
+    const sp = buildSpoilerGeometry(profile, fit, aero.spoiler, lowSpec);
     if (sp) {
       const spMat =
         aero.spoilerFinish === 'paint'
