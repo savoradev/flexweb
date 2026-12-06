@@ -677,7 +677,7 @@ export class RacingTrack implements LoadedModMap {
       const dz0 = z - this.spZ[hint];
       if (dx0 * dx0 + dz0 * dz0 < 48) {
         const lat = Math.abs(dx0 * this.nrmX[hint] + dz0 * this.nrmZ[hint]);
-        out.mu = lat <= TRACK_HALF_WIDTH + 0.4 ? 1.04 : lat <= RUNOFF_HALF_WIDTH + 0.5 ? 0.78 : 0.58;
+        out.mu = lat <= TRACK_HALF_WIDTH + 0.4 ? 1.00 : lat <= RUNOFF_HALF_WIDTH + 0.5 ? 0.78 : 0.58;
         return;
       }
     }
@@ -685,7 +685,7 @@ export class RacingTrack implements LoadedModMap {
     this.groundSplineHint = this.projectToSpline(x, z, this.groundSplineHint, this.playerProjScratch);
     const absLat = Math.abs(this.playerProjScratch.latOffset);
     if (absLat <= TRACK_HALF_WIDTH + 0.4) {
-      out.mu = 1.04;
+      out.mu = 1.00;
     } else if (absLat <= RUNOFF_HALF_WIDTH + 0.5) {
       out.mu = 0.78;
     } else {
