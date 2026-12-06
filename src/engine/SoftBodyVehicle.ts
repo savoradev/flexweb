@@ -8,8 +8,11 @@ import {
 } from './ProceduralCar';
 import { LiveryRenderer, applyCylindricalLiveryUV, restoreOriginalUV } from './LiveryRenderer';
 import { SharedAftermarketWheelSet, buildSharedAftermarketWheelSet } from './WheelBuilder';
+import { BuiltAeroKit, buildAeroBodyKit } from './BodyKitBuilder';
 import {
+  BODY_KIT_OPTIONS,
   RemovedPartsConfig,
+  SPOILER_OPTIONS,
   TIRE_COMPOUND_SPECS,
   VehicleCustomization,
   cloneCustomization,
@@ -543,6 +546,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   private readonly customWheelGroups: (Group | null)[] = [null, null, null, null];
   private readonly stockWheelChildren: Object3D[][] = [[], [], [], []];
   private activeCustomWheelKey = '';
+  private aeroKit: BuiltAeroKit | null = null;
+  private activeAeroKey = '';
+  private customAeroDownforceCoef = 0;
   private showroomPoseActive = false;
   private showroomStageY = 0;
   private showroomBounceY = 0;
@@ -1553,15 +1559,39 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     return cloneCustomization(this.currentCustomization);
   }
 
-  /** Applies live Paint, Livery CanvasTexture, Wheels/Tires physics, Removable Body Parts & Suspension tuning. */
+  /** Applies live Paint, Livery CanvasTexture, Wheels/Tires physics, Body Kit & Spoiler Aero, Removable Body Parts & Suspension tuning. */
   applyCustomization(cfg: VehicleCustomization, lowSpec = false): void {
     this.currentCustomization = cloneCustomization(cfg);
     this.applyPaintAndLivery(this.currentCustomization, lowSpec);
     this.applyWheelsAndTires(this.currentCustomization, lowSpec);
+    this.applyAeroAndBodyKit(this.currentCustomization, lowSpec);
     this.applyRemovedParts(this.currentCustomization.removedParts);
     this.applySuspensionTuning(this.currentCustomization);
     if (this.showroomPoseActive) {
       this.updateShowroomPose(0, this.showroomTurntableY);
+    }
+  }
+
+  private applyAeroAndBodyKit(cfg: VehicleCustomization, lowSpec: boolean): void {
+    const aero = cfg.aero ?? { bodyKit: 'stock', spoiler: 'none', spoilerFinish: 'carbon' };
+    const kitSpec = BODY_KIT_OPTIONS.find((k) => k.id === aero.bodyKit) ?? BODY_KIT_OPTIONS[0];
+    const spSpec = SPOILER_OPTIONS.find((sp) => sp.id === aero.spoiler) ?? SPOILER_OPTIONS[0];
+    this.customAeroDownforceCoef = kitSpec.downforceCoef + spSpec.rearDownforceCoef;
+
+    const key = `${aero.bodyKit}:${aero.spoiler}:${aero.spoilerFinish}:${lowSpec ? 1 : 0}`;
+    if (this.activeAeroKey !== key) {
+      if (this.aeroKit) {
+        this.aeroKit.dispose();
+        this.aeroKit = null;
+      }
+      this.activeAeroKey = key;
+      const built = buildAeroBodyKit(this.profile, aero, cfg.paint, lowSpec);
+      if (built) {
+        this.aeroKit = built;
+        this.root.add(built.group);
+      }
+    } else if (this.aeroKit) {
+      this.aeroKit.syncPaint(cfg.paint);
     }
   }
 
@@ -3233,13 +3263,14 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
     }
 
-    // Horizontal aerodynamic drag + high-speed downforce stability
+    // Horizontal aerodynamic drag + high-speed downforce stability (including custom body kit & spoiler aero)
     const drag = 0.42 / this.totalMass;
     const vHoriz = Math.sqrt(bvx * bvx + bvz * bvz);
-    if (vHoriz > 1 || aeroDownWheel > 50) {
+    const customAeroDown = this.customAeroDownforceCoef > 0 ? this.customAeroDownforceCoef * vHoriz * vHoriz * 1.65 : 0;
+    if (vHoriz > 1 || aeroDownWheel > 50 || customAeroDown > 20) {
       const list = this.bodyNodeList;
       const invBodyMass = 1 / this.bodyMassSum;
-      const aeroDownTotal = aeroDownWheel > 50 ? aeroDownWheel * 1.4 : 0;
+      const aeroDownTotal = (aeroDownWheel > 50 ? aeroDownWheel * 1.4 : 0) + customAeroDown;
       for (let k = 0; k < list.length; k++) {
         const i = list[k];
         if (vHoriz > 1) {
@@ -5753,6 +5784,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.liveryRenderer = null;
     this.customWheelSet?.dispose();
     this.customWheelSet = null;
+    this.aeroKit?.dispose();
+    this.aeroKit = null;
     this.tailHaloMat.dispose();
     this.root.removeFromParent();
     this.glass.dispose();

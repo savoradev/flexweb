@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import type { ShowroomCameraFocus } from '../engine/EngineCore';
 import {
+  AeroFinish,
+  BODY_KIT_OPTIONS,
   LIVERY_PATTERN_OPTIONS,
   LiveryLayer,
   LiveryLayerKind,
@@ -13,6 +15,7 @@ import {
   RIM_STYLE_OPTIONS,
   RimFinish,
   RimStyleId,
+  SPOILER_OPTIONS,
   SUSPENSION_PRESETS,
   SavedCustomPreset,
   TIRE_COMPOUND_SPECS,
@@ -50,7 +53,7 @@ const TAB_META: { id: ShowroomTab; label: string; focus: ShowroomCameraFocus }[]
   { id: 'paint', label: 'Paint', focus: 'hero' },
   { id: 'livery', label: 'Livery', focus: 'hero' },
   { id: 'wheels', label: 'Wheels & Tires', focus: 'wheels' },
-  { id: 'parts', label: 'Body Parts', focus: 'hero' },
+  { id: 'parts', label: 'Body & Aero', focus: 'hero' },
   { id: 'suspension', label: 'Suspension', focus: 'stance' },
 ];
 
@@ -1482,12 +1485,104 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
               </div>
             )}
 
-            {/* ---------------- 4. BODY PARTS TAB ---------------- */}
+            {/* ---------------- 4. BODY KITS, SPOILERS & PANELS TAB ---------------- */}
             {activeTab === 'parts' && (
               <div className="shw-section-stack">
+                {/* High-Poly Sculpted Body Kits */}
                 <div className="shw-group">
                   <div className="shw-group-head">
-                    <span>Removable Aero &amp; Body Panels</span>
+                    <span>Body Kits (Aero &amp; Widebody)</span>
+                  </div>
+                  <div className="shw-card-list">
+                    {BODY_KIT_OPTIONS.map((kit) => {
+                      const active = (customization.aero?.bodyKit ?? 'stock') === kit.id;
+                      return (
+                        <button
+                          key={kit.id}
+                          type="button"
+                          className={`shw-option-card ${active ? 'active' : ''}`}
+                          onClick={() => {
+                            updateCustom((d) => {
+                              d.aero.bodyKit = kit.id;
+                            });
+                            setActiveAngle('hero');
+                            onFocusCamera('hero');
+                          }}
+                        >
+                          <div className="shw-option-row">
+                            <span className="shw-option-title">{kit.name}</span>
+                            {kit.downforceCoef > 0 && (
+                              <span className="shw-mono-tag">+{Math.round(kit.downforceCoef * 100)} DF</span>
+                            )}
+                          </div>
+                          <div className="shw-option-sub">{kit.subtitle}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* High-Poly Spoilers & GT Wings */}
+                <div className="shw-group">
+                  <div className="shw-group-head">
+                    <span>Spoilers &amp; GT Wings</span>
+                  </div>
+                  <div className="shw-card-list">
+                    {SPOILER_OPTIONS.map((sp) => {
+                      const active = (customization.aero?.spoiler ?? 'none') === sp.id;
+                      return (
+                        <button
+                          key={sp.id}
+                          type="button"
+                          className={`shw-option-card ${active ? 'active' : ''}`}
+                          onClick={() => {
+                            updateCustom((d) => {
+                              d.aero.spoiler = sp.id;
+                            });
+                            setActiveAngle('rear');
+                            onFocusCamera('rear');
+                          }}
+                        >
+                          <div className="shw-option-row">
+                            <span className="shw-option-title">{sp.name}</span>
+                            {sp.rearDownforceCoef > 0 && (
+                              <span className="shw-mono-tag">+{Math.round(sp.rearDownforceCoef * 100)} DF</span>
+                            )}
+                          </div>
+                          <div className="shw-option-sub">{sp.subtitle}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {(customization.aero?.spoiler ?? 'none') !== 'none' && (
+                    <div className="shw-pill-row" style={{ marginTop: 4 }}>
+                      {([
+                        { id: 'carbon', label: 'Carbon Fiber' },
+                        { id: 'paint', label: 'Body Paint' },
+                        { id: 'gloss_black', label: 'Gloss Black' },
+                      ] as { id: AeroFinish; label: string }[]).map((fin) => (
+                        <button
+                          key={fin.id}
+                          type="button"
+                          className={`shw-pill-btn ${(customization.aero?.spoilerFinish ?? 'carbon') === fin.id ? 'active' : ''}`}
+                          onClick={() =>
+                            updateCustom((d) => {
+                              d.aero.spoilerFinish = fin.id;
+                            })
+                          }
+                        >
+                          {fin.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Removable Weight-Reduction Panels */}
+                <div className="shw-group">
+                  <div className="shw-group-head">
+                    <span>Removable Body Panels</span>
                     <div className="shw-inline-btns">
                       <button
                         type="button"

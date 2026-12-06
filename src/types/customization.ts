@@ -79,10 +79,21 @@ export interface SuspensionConfig {
   damperRebound: number; // 0.55 .. 1.75 multiplier
 }
 
+export type BodyKitId = 'stock' | 'street_lip' | 'gt_widebody' | 'track_aero' | 'drift_spec';
+export type SpoilerId = 'none' | 'ducktail' | 'street_gt' | 'gt3_swan' | 'chassis_drift';
+export type AeroFinish = 'carbon' | 'paint' | 'gloss_black';
+
+export interface AeroConfig {
+  bodyKit: BodyKitId;
+  spoiler: SpoilerId;
+  spoilerFinish: AeroFinish;
+}
+
 export interface VehicleCustomization {
   paint: PaintConfig;
   livery: LiveryConfig;
   wheels: WheelConfig;
+  aero: AeroConfig;
   removedParts: RemovedPartsConfig;
   suspension: SuspensionConfig;
 }
@@ -319,6 +330,37 @@ export const SUSPENSION_PRESETS: { name: string; suspension: SuspensionConfig }[
   },
 ];
 
+export interface BodyKitOption {
+  id: BodyKitId;
+  name: string;
+  subtitle: string;
+  downforceCoef: number;
+  wideTrackExtra: number;
+}
+
+export const BODY_KIT_OPTIONS: BodyKitOption[] = [
+  { id: 'stock', name: 'Factory Stock', subtitle: 'Original clean OEM bodywork', downforceCoef: 0, wideTrackExtra: 0 },
+  { id: 'street_lip', name: 'Street Carbon Aero', subtitle: 'Contoured carbon splitter, side blades & rear diffuser', downforceCoef: 0.22, wideTrackExtra: 0 },
+  { id: 'gt_widebody', name: 'GT3 Widebody', subtitle: 'Sculpted widebody fenders, dive-planes & 6-fin diffuser', downforceCoef: 0.42, wideTrackExtra: 0.042 },
+  { id: 'track_aero', name: 'Time Attack Pro', subtitle: 'Extended carbon splitter, twin canards, tie-rods & roof scoop', downforceCoef: 0.58, wideTrackExtra: 0.025 },
+  { id: 'drift_spec', name: 'Drift Street Wide', subtitle: 'Flared widebody arches, aggressive skirts & twin angled pipes', downforceCoef: 0.28, wideTrackExtra: 0.045 },
+];
+
+export interface SpoilerOption {
+  id: SpoilerId;
+  name: string;
+  subtitle: string;
+  rearDownforceCoef: number;
+}
+
+export const SPOILER_OPTIONS: SpoilerOption[] = [
+  { id: 'none', name: 'No Spoiler', subtitle: 'Clean stock trunk deck', rearDownforceCoef: 0 },
+  { id: 'ducktail', name: 'Carbon Ducktail', subtitle: 'Sculpted trunk-hugging lip spoiler', rearDownforceCoef: 0.16 },
+  { id: 'street_gt', name: 'Street GT Wing', subtitle: 'Cambered NACA airfoil wing on billet uprights', rearDownforceCoef: 0.38 },
+  { id: 'gt3_swan', name: 'GT3 Swan-Neck', subtitle: 'Top-mount curved gooseneck carbon race wing', rearDownforceCoef: 0.62 },
+  { id: 'chassis_drift', name: 'Chassis Drift Wing', subtitle: 'Tall wide dual-plane chassis-mount drift wing', rearDownforceCoef: 0.54 },
+];
+
 export function cloneCustomization(cfg: VehicleCustomization): VehicleCustomization {
   return {
     paint: { ...cfg.paint },
@@ -327,6 +369,7 @@ export function cloneCustomization(cfg: VehicleCustomization): VehicleCustomizat
       layers: cfg.livery.layers.map((l) => ({ ...l })),
     },
     wheels: { ...cfg.wheels },
+    aero: { ...(cfg.aero ?? { bodyKit: 'stock', spoiler: 'none', spoilerFinish: 'carbon' }) },
     removedParts: { ...cfg.removedParts },
     suspension: { ...cfg.suspension },
   };
@@ -355,6 +398,11 @@ export function createDefaultCustomization(defaultHex = '#8e969d'): VehicleCusto
       tireCompound: 'street',
       wheelSizeScale: 1.0,
       wheelOffset: 0,
+    },
+    aero: {
+      bodyKit: 'stock',
+      spoiler: 'none',
+      spoilerFinish: 'carbon',
     },
     removedParts: {
       hood: false,
@@ -394,6 +442,10 @@ export function computeLiveTireStats(custom: VehicleCustomization): {
   const strippedKg = computeStrippedMassKg(custom.removedParts);
   const weightBonus = Math.min(8, strippedKg * 0.045);
 
+  const kitSpec = BODY_KIT_OPTIONS.find((k) => k.id === custom.aero?.bodyKit) ?? BODY_KIT_OPTIONS[0];
+  const spSpec = SPOILER_OPTIONS.find((sp) => sp.id === custom.aero?.spoiler) ?? SPOILER_OPTIONS[0];
+  const aeroGripBonus = Math.round((kitSpec.downforceCoef + spSpec.rearDownforceCoef) * 6.5);
+
   const fCam = s.frontCamberDeg;
   const rCam = s.rearCamberDeg;
   const frontOptBonus = fCam < -0.5 && fCam > -4.5 ? Math.min(4, Math.abs(fCam) * 1.1) : -Math.max(0, Math.abs(fCam) - 4.5) * 1.8;
@@ -406,9 +458,9 @@ export function computeLiveTireStats(custom: VehicleCustomization): {
 
   const clampPct = (v: number) => Math.max(8, Math.min(100, Math.round(v)));
   return {
-    grip: clampPct(spec.grip + frontOptBonus - rearStanceDrop * 0.7 + lowCgBonus * 0.5 + weightBonus * 0.4),
+    grip: clampPct(spec.grip + aeroGripBonus + frontOptBonus - rearStanceDrop * 0.7 + lowCgBonus * 0.5 + weightBonus * 0.4),
     driftability: clampPct(spec.driftability + rearStanceDrop * 1.2 + frontDriftSplit + weightBonus * 0.6),
-    response: clampPct(spec.response + stiffResp + lowCgBonus + weightBonus * 0.8),
+    response: clampPct(spec.response + aeroGripBonus * 0.4 + stiffResp + lowCgBonus + weightBonus * 0.8),
   };
 }
 
@@ -448,6 +500,7 @@ export function loadVehicleCustomization(carId: string, fallbackHex = '#8e969d')
       layers: Array.isArray(saved.livery?.layers) ? saved.livery.layers.map((l) => ({ ...l })) : [],
     },
     wheels: { ...def.wheels, ...(saved.wheels ?? {}) },
+    aero: { ...def.aero, ...(saved.aero ?? {}) },
     removedParts: { ...def.removedParts, ...(saved.removedParts ?? {}) },
     suspension: { ...def.suspension, ...(saved.suspension ?? {}) },
   };
