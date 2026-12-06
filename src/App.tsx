@@ -1148,12 +1148,10 @@ export function App(): React.ReactElement {
 
   const launchRacingTrackPlay = async (aiCount = racingAiCount) => {
     const eng = engineRef.current;
-    const targetCar =
-      carOptions.find((c) => c.id === chosenCarId) ??
-      GITHUB_CAR_OPTIONS[0];
-    if (eng && targetCar && eng.activeCarId !== targetCar.id) {
-      await handleSelectCar(targetCar);
-    }
+    // Cancel any background menu crash-showcase cycle immediately so it cannot restoreStockMap() mid-launch
+    loadSeqRef.current++;
+    setRacingAiCount(aiCount);
+    setScreen('playing');
     if (eng) {
       eng.unlockAudio();
       eng.setShowroomMode(false);
@@ -1161,10 +1159,26 @@ export function App(): React.ReactElement {
       eng.setOverheadMapMode(false);
       eng.loop.paused = false;
       eng.loop.timeScale = 1.0;
-      eng.loadRacingTrack(aiCount);
-      setActiveMapId('racing-track');
     }
-    setScreen('playing');
+    const targetCar =
+      carOptions.find((c) => c.id === chosenCarId) ??
+      GITHUB_CAR_OPTIONS[0];
+    if (eng && targetCar && eng.activeCarId !== targetCar.id) {
+      try {
+        await handleSelectCar(targetCar);
+      } catch (err) {
+        console.warn('[FlexWeb] Car switch before race failed, continuing with active car:', err);
+      }
+    }
+    if (eng) {
+      try {
+        eng.loadRacingTrack(aiCount);
+        setActiveMapId('racing-track');
+        setStats(eng.collectStats());
+      } catch (err) {
+        console.error('[FlexWeb] Failed to load Racing Track:', err);
+      }
+    }
   };
 
   const launchModMapPlay = async (map: SavedMapMetadata) => {

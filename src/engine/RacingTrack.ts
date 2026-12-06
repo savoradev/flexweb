@@ -884,20 +884,24 @@ export class RacingTrack implements LoadedModMap {
       for (const sgn of [-1, 1] as const) {
         const innerOff = TRACK_HALF_WIDTH - 0.1;
         const outerOff = RUNOFF_HALF_WIDTH + 0.55;
-        runoffGeos.push(this.buildSplineStripGeometry(innerOff * sgn, outerOff * sgn, 0.008, sgn > 0, 1.0));
+        const raw = this.buildSplineStripGeometry(innerOff * sgn, outerOff * sgn, 0.008, sgn > 0, 1.0);
+        runoffGeos.push(prepForMerge(raw));
+        raw.dispose();
       }
       const mergedRunoff = mergeGeometries(runoffGeos, false);
       runoffGeos.forEach((rg) => rg.dispose());
-      const runoffMat = new MeshStandardMaterial({
-        color: 0x3b4048,
-        map: asphaltPack.map,
-        roughness: 0.96,
-        metalness: 0.02,
-        envMapIntensity: 0.06,
-      });
-      const runoffMesh = new Mesh(mergedRunoff, runoffMat);
-      runoffMesh.receiveShadow = true;
-      g.add(runoffMesh);
+      if (mergedRunoff) {
+        const runoffMat = new MeshStandardMaterial({
+          color: 0x3b4048,
+          map: asphaltPack.map,
+          roughness: 0.96,
+          metalness: 0.02,
+          envMapIntensity: 0.06,
+        });
+        const runoffMesh = new Mesh(mergedRunoff, runoffMat);
+        runoffMesh.receiveShadow = true;
+        g.add(runoffMesh);
+      }
     }
 
     // 4. Crisp White Track Edge Lines & Starting Grid Boxes (1 draw call)
@@ -906,7 +910,9 @@ export class RacingTrack implements LoadedModMap {
       for (const sgn of [-1, 1] as const) {
         const o0 = sgn * (TRACK_HALF_WIDTH - 0.36);
         const o1 = sgn * (TRACK_HALF_WIDTH - 0.14);
-        whiteGeos.push(this.buildSplineStripGeometry(Math.min(o0, o1), Math.max(o0, o1), 0.024, false, 1.0));
+        const raw = this.buildSplineStripGeometry(Math.min(o0, o1), Math.max(o0, o1), 0.024, false, 1.0);
+        whiteGeos.push(prepForMerge(raw));
+        raw.dispose();
       }
 
       // 5 Staggered Starting Grid Boxes along Main Straight
@@ -943,12 +949,14 @@ export class RacingTrack implements LoadedModMap {
 
       const mergedWhite = mergeGeometries(whiteGeos, false);
       whiteGeos.forEach((wg) => wg.dispose());
-      const whiteMesh = new Mesh(
-        mergedWhite,
-        new MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.06 }),
-      );
-      whiteMesh.receiveShadow = true;
-      g.add(whiteMesh);
+      if (mergedWhite) {
+        const whiteMesh = new Mesh(
+          mergedWhite,
+          new MeshStandardMaterial({ color: 0xf1f5f9, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.06 }),
+        );
+        whiteMesh.receiveShadow = true;
+        g.add(whiteMesh);
+      }
     }
 
     // 5. Red-and-White Serrated Apex Curbs on All Corners (1 draw call)
@@ -1090,13 +1098,15 @@ export class RacingTrack implements LoadedModMap {
 
       const gantrySteel = mergeGeometries(gantrySteelGeos, false);
       gantrySteelGeos.forEach((gg) => gg.dispose());
-      const steelMesh = new Mesh(
-        gantrySteel,
-        new MeshStandardMaterial({ color: 0x334155, metalness: 0.72, roughness: 0.38 }),
-      );
-      steelMesh.castShadow = !lowSpec;
-      steelMesh.receiveShadow = true;
-      g.add(steelMesh);
+      if (gantrySteel) {
+        const steelMesh = new Mesh(
+          gantrySteel,
+          new MeshStandardMaterial({ color: 0x334155, metalness: 0.72, roughness: 0.38 }),
+        );
+        steelMesh.castShadow = !lowSpec;
+        steelMesh.receiveShadow = true;
+        g.add(steelMesh);
+      }
 
       // Start/Finish Banner & 150m / 100m / 50m Braking Marker Boards Atlas (1 draw call)
       const signAtlasTex = new CanvasTexture(makeRaceSignAtlasCanvas());
@@ -1177,11 +1187,13 @@ export class RacingTrack implements LoadedModMap {
       if (signGeos.length > 0) {
         const mergedSigns = mergeGeometries(signGeos, false);
         signGeos.forEach((sg) => sg.dispose());
-        const signMesh = new Mesh(
-          mergedSigns,
-          new MeshBasicMaterial({ map: signAtlasTex, toneMapped: false, side: DoubleSide }),
-        );
-        g.add(signMesh);
+        if (mergedSigns) {
+          const signMesh = new Mesh(
+            mergedSigns,
+            new MeshBasicMaterial({ map: signAtlasTex, toneMapped: false, side: DoubleSide }),
+          );
+          g.add(signMesh);
+        }
       }
 
       // 5 Start Lights Pods under gantry
@@ -1196,23 +1208,29 @@ export class RacingTrack implements LoadedModMap {
         clone.dispose();
       }
       lightGeo.dispose();
-      const podMesh = new Mesh(
-        mergeGeometries(redPods, false),
-        new MeshBasicMaterial({ color: 0x22c55e, toneMapped: false }),
-      );
+      const mergedPods = mergeGeometries(redPods, false);
       redPods.forEach((rp) => rp.dispose());
-      g.add(podMesh);
+      if (mergedPods) {
+        const podMesh = new Mesh(
+          mergedPods,
+          new MeshBasicMaterial({ color: 0x22c55e, toneMapped: false }),
+        );
+        g.add(podMesh);
+      }
 
       if (postGeos.length > 0) {
         const mergedPosts = mergeGeometries(postGeos, false);
         postGeos.forEach((pg) => pg.dispose());
-        g.add(new Mesh(mergedPosts, new MeshLambertMaterial({ color: 0x64748b })));
+        if (mergedPosts) {
+          g.add(new Mesh(mergedPosts, new MeshLambertMaterial({ color: 0x64748b })));
+        }
       }
     }
 
     // 7. Continuous Steel Armco Guardrails (merged static) + GPU Instanced Support Posts
     {
       const railPos: number[] = [];
+      const railUvs: number[] = [];
       const railIdx: number[] = [];
       const postMats: Matrix4[] = [];
       const m4 = new Matrix4();
@@ -1227,6 +1245,7 @@ export class RacingTrack implements LoadedModMap {
           const rx = this.spX[si] + this.nrmX[si] * sgn * BARRIER_OFFSET;
           const rz = this.spZ[si] + this.nrmZ[si] * sgn * BARRIER_OFFSET;
           railPos.push(rx, 0.36, rz, rx, 0.78, rz);
+          railUvs.push(i * 0.5, 0, i * 0.5, 1);
 
           if (i < SPLINE_SAMPLES && (i & 1) === 0) {
             const yaw = Math.atan2(this.tanX[si], this.tanZ[si]);
@@ -1246,6 +1265,7 @@ export class RacingTrack implements LoadedModMap {
       }
       const railGeo = new BufferGeometry();
       railGeo.setAttribute('position', new Float32BufferAttribute(railPos, 3));
+      railGeo.setAttribute('uv', new Float32BufferAttribute(railUvs, 2));
       railGeo.setIndex(railIdx);
       railGeo.computeVertexNormals();
       const railMat = new MeshStandardMaterial({
