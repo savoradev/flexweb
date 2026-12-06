@@ -234,16 +234,236 @@ function drawSingleLayer(
 ): void {
   const cx = Math.max(0, Math.min(1, uvX)) * W;
   const cy = Math.max(0, Math.min(1, layer.y)) * H;
-  const base = Math.min(W, H) * 0.14 * Math.max(0.25, Math.min(2.5, layer.scale));
+  const base = Math.min(W, H) * 0.14 * Math.max(0.15, Math.min(3.0, layer.scale));
+  const sx = Math.max(0.25, Math.min(3.5, layer.scaleX ?? 1.0));
+  const sy = Math.max(0.25, Math.min(3.5, layer.scaleY ?? 1.0));
 
   ctx.save();
   ctx.translate(cx, cy);
   ctx.rotate((rotDeg * Math.PI) / 180);
+  ctx.scale(sx, sy);
   ctx.globalAlpha = Math.max(0.05, Math.min(1.0, layer.opacity));
   ctx.fillStyle = layer.color || '#ffffff';
   ctx.strokeStyle = layer.color || '#ffffff';
 
   switch (layer.kind) {
+    case 'square': {
+      ctx.fillRect(-base * 0.52, -base * 0.52, base * 1.04, base * 1.04);
+      break;
+    }
+    case 'rect': {
+      ctx.fillRect(-base * 0.95, -base * 0.30, base * 1.90, base * 0.60);
+      break;
+    }
+    case 'circle': {
+      ctx.beginPath();
+      ctx.arc(0, 0, base * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'ring': {
+      ctx.lineWidth = Math.max(3, base * 0.16);
+      ctx.beginPath();
+      ctx.arc(0, 0, base * 0.48, 0, Math.PI * 2);
+      ctx.stroke();
+      break;
+    }
+    case 'triangle': {
+      ctx.beginPath();
+      ctx.moveTo(0, -base * 0.60);
+      ctx.lineTo(base * 0.58, base * 0.48);
+      ctx.lineTo(-base * 0.58, base * 0.48);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'diamond': {
+      ctx.beginPath();
+      ctx.moveTo(0, -base * 0.64);
+      ctx.lineTo(base * 0.50, 0);
+      ctx.lineTo(0, base * 0.64);
+      ctx.lineTo(-base * 0.50, 0);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'hexagon': {
+      ctx.beginPath();
+      const r = base * 0.58;
+      for (let i = 0; i < 6; i++) {
+        const a = (i * Math.PI) / 3 - Math.PI / 6;
+        if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+        else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'half_circle': {
+      ctx.beginPath();
+      ctx.arc(0, base * 0.22, base * 0.58, Math.PI, 0, false);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'stripe': {
+      ctx.beginPath();
+      ctx.moveTo(-base * 1.15, -base * 0.24);
+      ctx.lineTo(base * 1.35, -base * 0.24);
+      ctx.lineTo(base * 1.15, base * 0.24);
+      ctx.lineTo(-base * 1.35, base * 0.24);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'slash': {
+      for (let k = -1; k <= 1; k++) {
+        const ox = k * base * 0.42;
+        ctx.beginPath();
+        ctx.moveTo(ox - base * 0.14, base * 0.62);
+        ctx.lineTo(ox + base * 0.24, -base * 0.62);
+        ctx.lineTo(ox + base * 0.44, -base * 0.62);
+        ctx.lineTo(ox + base * 0.06, base * 0.62);
+        ctx.closePath();
+        ctx.fill();
+      }
+      break;
+    }
+    case 'chevron': {
+      ctx.beginPath();
+      ctx.moveTo(0, -base * 0.52);
+      ctx.lineTo(base * 0.65, base * 0.35);
+      ctx.lineTo(base * 0.35, base * 0.52);
+      ctx.lineTo(0, -base * 0.08);
+      ctx.lineTo(-base * 0.35, base * 0.52);
+      ctx.lineTo(-base * 0.65, base * 0.35);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'arrow': {
+      ctx.beginPath();
+      ctx.moveTo(0, -base * 0.66);
+      ctx.lineTo(base * 0.54, -base * 0.05);
+      ctx.lineTo(base * 0.22, -base * 0.05);
+      ctx.lineTo(base * 0.22, base * 0.64);
+      ctx.lineTo(-base * 0.22, base * 0.64);
+      ctx.lineTo(-base * 0.22, -base * 0.05);
+      ctx.lineTo(-base * 0.54, -base * 0.05);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'bolt': {
+      ctx.beginPath();
+      ctx.moveTo(base * 0.16, -base * 0.68);
+      ctx.lineTo(-base * 0.42, base * 0.06);
+      ctx.lineTo(-base * 0.02, base * 0.06);
+      ctx.lineTo(-base * 0.18, base * 0.68);
+      ctx.lineTo(base * 0.44, -base * 0.10);
+      ctx.lineTo(base * 0.04, -base * 0.10);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'flame': {
+      ctx.beginPath();
+      ctx.moveTo(-base * 0.92, base * 0.24);
+      ctx.quadraticCurveTo(-base * 0.35, -base * 0.62, base * 0.92, -base * 0.14);
+      ctx.quadraticCurveTo(base * 0.30, -base * 0.04, base * 0.64, base * 0.22);
+      ctx.quadraticCurveTo(base * 0.06, base * 0.16, base * 0.26, base * 0.46);
+      ctx.quadraticCurveTo(-base * 0.42, base * 0.44, -base * 0.92, base * 0.24);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'wing': {
+      ctx.beginPath();
+      ctx.moveTo(-base * 0.88, -base * 0.36);
+      ctx.lineTo(base * 0.88, -base * 0.36);
+      ctx.lineTo(base * 0.62, -base * 0.10);
+      ctx.lineTo(-base * 0.56, -base * 0.10);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-base * 0.66, 0);
+      ctx.lineTo(base * 0.66, 0);
+      ctx.lineTo(base * 0.44, base * 0.22);
+      ctx.lineTo(-base * 0.40, base * 0.22);
+      ctx.closePath();
+      ctx.fill();
+      ctx.beginPath();
+      ctx.moveTo(-base * 0.44, base * 0.32);
+      ctx.lineTo(base * 0.44, base * 0.32);
+      ctx.lineTo(base * 0.26, base * 0.50);
+      ctx.lineTo(-base * 0.22, base * 0.50);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'checker': {
+      const cols = 4;
+      const rows = 2;
+      const cw = (base * 1.44) / cols;
+      const ch = (base * 0.72) / rows;
+      const x0 = -base * 0.72;
+      const y0 = -base * 0.36;
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if ((r + c) % 2 === 0) {
+            ctx.fillRect(x0 + c * cw, y0 + r * ch, cw + 0.5, ch + 0.5);
+          }
+        }
+      }
+      break;
+    }
+    case 'claw': {
+      for (let k = -1; k <= 1; k++) {
+        const ox = k * base * 0.30;
+        ctx.beginPath();
+        ctx.moveTo(ox - base * 0.08, -base * 0.62);
+        ctx.quadraticCurveTo(ox + base * 0.10, 0, ox - base * 0.04, base * 0.62);
+        ctx.quadraticCurveTo(ox - base * 0.02, 0, ox - base * 0.18, -base * 0.62);
+        ctx.closePath();
+        ctx.fill();
+      }
+      break;
+    }
+    case 'star': {
+      ctx.beginPath();
+      const spikes = 5;
+      const outer = base * 0.62;
+      const inner = base * 0.26;
+      for (let i = 0; i < spikes * 2; i++) {
+        const r = i % 2 === 0 ? outer : inner;
+        const a = (i * Math.PI) / spikes - Math.PI / 2;
+        if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+        else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+      }
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'shield': {
+      ctx.beginPath();
+      ctx.moveTo(-base * 0.48, -base * 0.52);
+      ctx.lineTo(base * 0.48, -base * 0.52);
+      ctx.lineTo(base * 0.42, base * 0.08);
+      ctx.lineTo(0, base * 0.58);
+      ctx.lineTo(-base * 0.42, base * 0.08);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
+    case 'heart': {
+      ctx.beginPath();
+      ctx.moveTo(0, base * 0.54);
+      ctx.bezierCurveTo(-base * 0.72, base * 0.10, -base * 0.66, -base * 0.56, 0, -base * 0.16);
+      ctx.bezierCurveTo(base * 0.66, -base * 0.56, base * 0.72, base * 0.10, 0, base * 0.54);
+      ctx.closePath();
+      ctx.fill();
+      break;
+    }
     case 'number': {
       const boxW = base * 1.35;
       const boxH = base * 1.05;
@@ -264,54 +484,6 @@ function drawSingleLayer(
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText((layer.text || 'APEX').slice(0, 14), 0, 0);
-      break;
-    }
-    case 'stripe': {
-      ctx.fillRect(-base * 1.2, -base * 0.22, base * 2.4, base * 0.44);
-      break;
-    }
-    case 'circle': {
-      ctx.beginPath();
-      ctx.arc(0, 0, base * 0.55, 0, Math.PI * 2);
-      ctx.fill();
-      break;
-    }
-    case 'star': {
-      ctx.beginPath();
-      const spikes = 5;
-      const outer = base * 0.62;
-      const inner = base * 0.26;
-      for (let i = 0; i < spikes * 2; i++) {
-        const r = i % 2 === 0 ? outer : inner;
-        const a = (i * Math.PI) / spikes - Math.PI / 2;
-        if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-        else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-      }
-      ctx.closePath();
-      ctx.fill();
-      break;
-    }
-    case 'chevron': {
-      ctx.beginPath();
-      ctx.moveTo(0, base * 0.52);
-      ctx.lineTo(base * 0.65, -base * 0.35);
-      ctx.lineTo(base * 0.35, -base * 0.52);
-      ctx.lineTo(0, base * 0.08);
-      ctx.lineTo(-base * 0.35, -base * 0.52);
-      ctx.lineTo(-base * 0.65, -base * 0.35);
-      ctx.closePath();
-      ctx.fill();
-      break;
-    }
-    case 'shield': {
-      ctx.beginPath();
-      ctx.moveTo(-base * 0.48, -base * 0.52);
-      ctx.lineTo(base * 0.48, -base * 0.52);
-      ctx.lineTo(base * 0.42, base * 0.08);
-      ctx.lineTo(0, base * 0.58);
-      ctx.lineTo(-base * 0.42, base * 0.08);
-      ctx.closePath();
-      ctx.fill();
       break;
     }
   }

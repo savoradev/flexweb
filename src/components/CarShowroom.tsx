@@ -77,24 +77,55 @@ const RIM_FINISH_OPTIONS: { id: RimFinish; label: string }[] = [
   { id: 'matte', label: 'Matte' },
 ];
 
-const STICKER_CATALOG: { kind: LiveryLayerKind; label: string; defaultText: string; defaultColor: string }[] = [
-  { kind: 'number', label: 'Race #82', defaultText: '82', defaultColor: '#09090b' },
-  { kind: 'text', label: 'APEX Banner', defaultText: 'APEX', defaultColor: '#ffffff' },
-  { kind: 'stripe', label: 'Speed Bar', defaultText: '', defaultColor: '#f59e0b' },
-  { kind: 'star', label: 'Star Emblem', defaultText: '', defaultColor: '#fbbf24' },
-  { kind: 'chevron', label: 'Aero Arrow', defaultText: '', defaultColor: '#ef4444' },
-  { kind: 'circle', label: 'Track Disc', defaultText: '', defaultColor: '#38bdf8' },
-  { kind: 'shield', label: 'Team Crest', defaultText: '', defaultColor: '#ffffff' },
+type ShapeCategory = 'all' | 'shapes' | 'racing' | 'text';
+
+const SHAPE_CATALOG: {
+  kind: LiveryLayerKind;
+  label: string;
+  cat: Exclude<ShapeCategory, 'all'>;
+  defaultText: string;
+  defaultColor: string;
+}[] = [
+  // Basic geometric shapes
+  { kind: 'square', label: 'Square', cat: 'shapes', defaultText: '', defaultColor: '#ffffff' },
+  { kind: 'rect', label: 'Bar', cat: 'shapes', defaultText: '', defaultColor: '#ffffff' },
+  { kind: 'circle', label: 'Circle', cat: 'shapes', defaultText: '', defaultColor: '#ffffff' },
+  { kind: 'ring', label: 'Ring', cat: 'shapes', defaultText: '', defaultColor: '#f59e0b' },
+  { kind: 'triangle', label: 'Triangle', cat: 'shapes', defaultText: '', defaultColor: '#ffffff' },
+  { kind: 'diamond', label: 'Diamond', cat: 'shapes', defaultText: '', defaultColor: '#f59e0b' },
+  { kind: 'hexagon', label: 'Hexagon', cat: 'shapes', defaultText: '', defaultColor: '#ffffff' },
+  { kind: 'half_circle', label: 'Arch', cat: 'shapes', defaultText: '', defaultColor: '#ffffff' },
+  // Racing / drift vinyl shapes
+  { kind: 'stripe', label: 'Stripe', cat: 'racing', defaultText: '', defaultColor: '#f59e0b' },
+  { kind: 'slash', label: 'Slash', cat: 'racing', defaultText: '', defaultColor: '#ef4444' },
+  { kind: 'chevron', label: 'Chevron', cat: 'racing', defaultText: '', defaultColor: '#f59e0b' },
+  { kind: 'arrow', label: 'Arrow', cat: 'racing', defaultText: '', defaultColor: '#ffffff' },
+  { kind: 'bolt', label: 'Bolt', cat: 'racing', defaultText: '', defaultColor: '#facc15' },
+  { kind: 'flame', label: 'Flame', cat: 'racing', defaultText: '', defaultColor: '#f97316' },
+  { kind: 'wing', label: 'Wing', cat: 'racing', defaultText: '', defaultColor: '#ffffff' },
+  { kind: 'checker', label: 'Checker', cat: 'racing', defaultText: '', defaultColor: '#ffffff' },
+  { kind: 'claw', label: 'Claw', cat: 'racing', defaultText: '', defaultColor: '#ef4444' },
+  { kind: 'star', label: 'Star', cat: 'racing', defaultText: '', defaultColor: '#fbbf24' },
+  { kind: 'shield', label: 'Crest', cat: 'racing', defaultText: '', defaultColor: '#ffffff' },
+  { kind: 'heart', label: 'Heart', cat: 'racing', defaultText: '', defaultColor: '#f43f5e' },
+  // Numbers & text
+  { kind: 'number', label: 'Race #', cat: 'text', defaultText: '82', defaultColor: '#09090b' },
+  { kind: 'text', label: 'Text', cat: 'text', defaultText: 'APEX', defaultColor: '#ffffff' },
 ];
 
 const STICKER_PLACEMENTS: { label: string; x: number; y: number; mirror: boolean; focus: ShowroomCameraFocus }[] = [
-  { label: 'Side Doors', x: 0.17, y: 0.48, mirror: true, focus: 'hero' },
+  { label: 'Left Side', x: 0.83, y: 0.50, mirror: false, focus: 'hero' },
+  { label: 'Right Side', x: 0.17, y: 0.50, mirror: false, focus: 'hero' },
   { label: 'Hood', x: 0.50, y: 0.74, mirror: false, focus: 'hero' },
   { label: 'Roof', x: 0.50, y: 0.46, mirror: false, focus: 'top' },
   { label: 'Rear', x: 0.50, y: 0.16, mirror: false, focus: 'rear' },
 ];
 
-const LAYER_QUICK_COLORS = ['#ffffff', '#09090b', '#f59e0b', '#ef4444', '#38bdf8', '#84cc16', '#facc15'];
+const LAYER_QUICK_COLORS = [
+  '#ffffff', '#09090b', '#f59e0b', '#ea580c',
+  '#ef4444', '#f43f5e', '#a855f7', '#38bdf8',
+  '#2563eb', '#10b981', '#84cc16', '#facc15',
+];
 
 const CAMERA_ANGLES: { id: ShowroomCameraFocus; label: string }[] = [
   { id: 'hero', label: 'Hero' },
@@ -165,7 +196,6 @@ function PatternPreviewSvg({
           <polygon points="8,36 46,32 34,56 2,54" fill={secondary} opacity="0.68" />
         </>
       )}
-      {/* Subtle studio gloss highlight */}
       <rect x="0" y="0" width="120" height="22" fill="url(#shwGloss)" opacity="0.22" />
       <defs>
         <linearGradient id="shwGloss" x1="0" y1="0" x2="0" y2="1">
@@ -177,9 +207,138 @@ function PatternPreviewSvg({
   );
 }
 
-/** Crisp visual artwork for each sticker/decal tile */
+/** Crisp visual artwork for all 22 vinyl shapes & stickers */
 function StickerArtworkSvg({ kind, color }: { kind: LiveryLayerKind; color: string }): React.ReactElement {
   switch (kind) {
+    case 'square':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <rect x="16" y="7" width="32" height="32" fill={color} />
+        </svg>
+      );
+    case 'rect':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <rect x="6" y="14" width="52" height="18" fill={color} />
+        </svg>
+      );
+    case 'circle':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <circle cx="32" cy="23" r="16" fill={color} />
+        </svg>
+      );
+    case 'ring':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <circle cx="32" cy="23" r="14" fill="none" stroke={color} strokeWidth="5.5" />
+        </svg>
+      );
+    case 'triangle':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <polygon points="32,6 52,39 12,39" fill={color} />
+        </svg>
+      );
+    case 'diamond':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <polygon points="32,5 50,23 32,41 14,23" fill={color} />
+        </svg>
+      );
+    case 'hexagon':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <polygon points="32,5 48,14 48,32 32,41 16,32 16,14" fill={color} />
+        </svg>
+      );
+    case 'half_circle':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <path d="M12,33 A20,20 0 0,1 52,33 Z" fill={color} />
+        </svg>
+      );
+    case 'stripe':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <polygon points="10,16 58,16 52,30 4,30" fill={color} />
+        </svg>
+      );
+    case 'slash':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <polygon points="10,39 20,7 27,7 17,39" fill={color} />
+          <polygon points="24,39 34,7 41,7 31,39" fill={color} />
+          <polygon points="38,39 48,7 55,7 45,39" fill={color} />
+        </svg>
+      );
+    case 'chevron':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <polygon points="14,35 32,10 50,35 41,35 32,22 23,35" fill={color} />
+        </svg>
+      );
+    case 'arrow':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <polygon points="32,6 48,22 38,22 38,40 26,40 26,22 16,22" fill={color} />
+        </svg>
+      );
+    case 'bolt':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <polygon points="36,4 19,25 31,25 27,42 45,20 33,20" fill={color} />
+        </svg>
+      );
+    case 'flame':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <path d="M6,30 Q24,6 58,18 Q38,22 49,30 Q32,28 38,38 Q20,38 6,30 Z" fill={color} />
+        </svg>
+      );
+    case 'wing':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <polygon points="8,11 56,11 49,19 15,19" fill={color} />
+          <polygon points="14,22 50,22 44,29 20,29" fill={color} />
+          <polygon points="20,32 44,32 39,38 25,38" fill={color} />
+        </svg>
+      );
+    case 'checker':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <rect x="8" y="13" width="12" height="10" fill={color} />
+          <rect x="32" y="13" width="12" height="10" fill={color} />
+          <rect x="20" y="23" width="12" height="10" fill={color} />
+          <rect x="44" y="23" width="12" height="10" fill={color} />
+        </svg>
+      );
+    case 'claw':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <path d="M18,7 Q23,23 19,39 Q20,23 14,7 Z" fill={color} />
+          <path d="M31,7 Q36,23 32,39 Q33,23 27,7 Z" fill={color} />
+          <path d="M44,7 Q49,23 45,39 Q46,23 40,7 Z" fill={color} />
+        </svg>
+      );
+    case 'star':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <polygon points="32,5 37,18 51,18 40,26 44,40 32,32 20,40 24,26 13,18 27,18" fill={color} />
+        </svg>
+      );
+    case 'shield':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <path d="M32 5 L49 12 V24 C49 33 41 39 32 42 C23 39 15 33 15 24 V12 Z" fill={color} />
+        </svg>
+      );
+    case 'heart':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <path d="M32,40 C10,27 12,7 32,18 C52,7 54,27 32,40 Z" fill={color} />
+        </svg>
+      );
     case 'number':
       return (
         <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
@@ -199,6 +358,7 @@ function StickerArtworkSvg({ kind, color }: { kind: LiveryLayerKind; color: stri
         </svg>
       );
     case 'text':
+    default:
       return (
         <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
           <text
@@ -214,52 +374,6 @@ function StickerArtworkSvg({ kind, color }: { kind: LiveryLayerKind; color: stri
           >
             APEX
           </text>
-          <rect x="10" y="33" width="44" height="3" rx="1" fill="#f59e0b" />
-        </svg>
-      );
-    case 'stripe':
-      return (
-        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
-          <polygon points="8,16 56,16 50,24 2,24" fill={color} />
-          <polygon points="14,27 62,27 58,32 10,32" fill="#ffffff" opacity="0.85" />
-        </svg>
-      );
-    case 'star':
-      return (
-        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
-          <polygon
-            points="32,5 37,18 51,18 40,26 44,40 32,32 20,40 24,26 13,18 27,18"
-            fill={color}
-          />
-        </svg>
-      );
-    case 'chevron':
-      return (
-        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
-          <polygon points="14,34 32,12 50,34 41,34 32,22 23,34" fill={color} />
-          <polygon points="20,41 32,26 44,41 37,41 32,34 27,41" fill={color} opacity="0.65" />
-        </svg>
-      );
-    case 'circle':
-      return (
-        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
-          <circle cx="32" cy="23" r="16" fill="none" stroke={color} strokeWidth="5" />
-          <circle cx="32" cy="23" r="7" fill={color} />
-        </svg>
-      );
-    case 'shield':
-    default:
-      return (
-        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
-          <path
-            d="M32 5 L49 12 V24 C49 33 41 39 32 42 C23 39 15 33 15 24 V12 Z"
-            fill={color}
-          />
-          <path
-            d="M32 10 L43 14.5 V23.5 C43 29.5 38 34 32 36.5 V10 Z"
-            fill="#f59e0b"
-            opacity="0.75"
-          />
         </svg>
       );
   }
@@ -289,6 +403,7 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(
     () => customization.livery.layers[0]?.id ?? null,
   );
+  const [shapeCategory, setShapeCategory] = useState<ShapeCategory>('all');
   const [hexDraft, setHexDraft] = useState(customization.paint.colorHex);
   const [presetsOpen, setPresetsOpen] = useState(false);
   const [presetName, setPresetName] = useState('');
@@ -320,6 +435,9 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
   const strippedKg = computeStrippedMassKg(customization.removedParts);
   const stats = computeLiveTireStats(customization);
   const selectedLayer = customization.livery.layers.find((l) => l.id === selectedLayerId) ?? null;
+  const visibleShapes = shapeCategory === 'all'
+    ? SHAPE_CATALOG
+    : SHAPE_CATALOG.filter((s) => s.cat === shapeCategory);
 
   const updateCustom = (mutator: (draft: VehicleCustomization) => void) => {
     const next = cloneCustomization(customization);
@@ -345,20 +463,21 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
     onToggleAutoRotate(next);
   };
 
-  const handleAddLayer = (item: (typeof STICKER_CATALOG)[number]) => {
+  const handleAddLayer = (item: (typeof SHAPE_CATALOG)[number]) => {
     const id = `lyr_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
-    const isSideDefault = item.kind === 'number' || item.kind === 'stripe';
     const layer: LiveryLayer = {
       id,
       kind: item.kind,
       text: item.defaultText,
-      color: item.defaultColor,
-      x: isSideDefault ? 0.17 : 0.50,
-      y: item.kind === 'number' ? 0.48 : item.kind === 'text' ? 0.74 : 0.68,
-      scale: item.kind === 'stripe' ? 1.25 : 1.0,
+      color: selectedLayer?.color ?? item.defaultColor,
+      x: 0.50,
+      y: 0.72,
+      scale: 0.95,
+      scaleX: 1.0,
+      scaleY: 1.0,
       rotation: 0,
       opacity: 1.0,
-      mirror: isSideDefault,
+      mirror: false,
     };
     updateCustom((d) => {
       d.livery.layers.push(layer);
@@ -366,6 +485,32 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
     setSelectedLayerId(id);
     setActiveAngle('hero');
     onFocusCamera('hero');
+  };
+
+  const handleDuplicateLayer = (id: string) => {
+    const src = customization.livery.layers.find((l) => l.id === id);
+    if (!src) return;
+    const copyId = `lyr_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
+    const copy: LiveryLayer = {
+      ...src,
+      id: copyId,
+      x: Math.min(0.96, src.x + 0.04),
+      y: Math.max(0.06, src.y - 0.04),
+    };
+    updateCustom((d) => {
+      d.livery.layers.push(copy);
+    });
+    setSelectedLayerId(copyId);
+  };
+
+  const handleMoveLayer = (id: string, dir: -1 | 1) => {
+    updateCustom((d) => {
+      const idx = d.livery.layers.findIndex((l) => l.id === id);
+      const nextIdx = idx + dir;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= d.livery.layers.length) return;
+      const [item] = d.livery.layers.splice(idx, 1);
+      d.livery.layers.splice(nextIdx, 0, item);
+    });
   };
 
   const handleUpdateLayer = (id: string, patch: Partial<LiveryLayer>) => {
@@ -669,12 +814,13 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
               </div>
             )}
 
-            {/* ---------------- 2. LIVERY & STICKERS TAB ---------------- */}
+            {/* ---------------- 2. LIVERY & VINYL SHAPES TAB ---------------- */}
             {activeTab === 'livery' && (
               <div className="shw-section-stack">
+                {/* 22-Shape Vinyl Library */}
                 <div className="shw-group">
                   <div className="shw-group-head">
-                    <span>Body Livery Wraps</span>
+                    <span>Add Vinyl Shape ({SHAPE_CATALOG.length})</span>
                     {(customization.livery.pattern !== 'none' || customization.livery.layers.length > 0) && (
                       <button
                         type="button"
@@ -692,7 +838,303 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                     )}
                   </div>
 
-                  {/* Visual Livery Wrap Cards */}
+                  <div className="shw-shape-cats">
+                    {([
+                      { id: 'all', label: 'All' },
+                      { id: 'shapes', label: 'Shapes' },
+                      { id: 'racing', label: 'Racing' },
+                      { id: 'text', label: 'Text' },
+                    ] as { id: ShapeCategory; label: string }[]).map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        className={`shw-pill-btn ${shapeCategory === cat.id ? 'active' : ''}`}
+                        onClick={() => setShapeCategory(cat.id)}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="shw-shape-grid">
+                    {visibleShapes.map((item) => (
+                      <button
+                        key={item.kind}
+                        type="button"
+                        className="shw-sticker-card"
+                        title={`Add ${item.label}`}
+                        onClick={() => handleAddLayer(item)}
+                      >
+                        <div className="shw-sticker-thumb">
+                          <StickerArtworkSvg kind={item.kind} color={item.defaultColor} />
+                        </div>
+                        <span className="shw-card-caption">{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Selected Shape Transform, Placement, Rotation, Stretch & Color */}
+                {selectedLayer && (
+                  <div className="shw-group">
+                    <div className="shw-group-head">
+                      <span>Edit Selected: {selectedLayer.kind.replace('_', ' ').toUpperCase()}</span>
+                      <button
+                        type="button"
+                        className="shw-inline-link"
+                        onClick={() => handleDuplicateLayer(selectedLayer.id)}
+                      >
+                        + Duplicate
+                      </button>
+                    </div>
+
+                    <div className="shw-subbox">
+                      <div className="shw-place-row">
+                        {STICKER_PLACEMENTS.map((pl) => (
+                          <button
+                            key={pl.label}
+                            type="button"
+                            className="shw-pill-btn"
+                            onClick={() => {
+                              handleUpdateLayer(selectedLayer.id, {
+                                x: pl.x,
+                                y: pl.y,
+                                mirror: pl.mirror,
+                              });
+                              setActiveAngle(pl.focus);
+                              onFocusCamera(pl.focus);
+                            }}
+                          >
+                            {pl.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      {(selectedLayer.kind === 'text' || selectedLayer.kind === 'number') && (
+                        <div className="shw-text-row">
+                          <span>{selectedLayer.kind === 'number' ? 'Number' : 'Text'}</span>
+                          <input
+                            type="text"
+                            maxLength={selectedLayer.kind === 'number' ? 4 : 14}
+                            className="shw-hex-input"
+                            value={selectedLayer.text}
+                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { text: e.target.value })}
+                          />
+                        </div>
+                      )}
+
+                      <div className="shw-hex-row">
+                        <input
+                          type="color"
+                          aria-label="Shape Color"
+                          className="shw-color-picker"
+                          value={selectedLayer.color}
+                          onChange={(e) => handleUpdateLayer(selectedLayer.id, { color: e.target.value })}
+                        />
+                        <div className="shw-mini-swatches">
+                          {LAYER_QUICK_COLORS.map((c) => (
+                            <button
+                              key={c}
+                              type="button"
+                              className={`shw-mini-dot ${selectedLayer.color.toLowerCase() === c ? 'active' : ''}`}
+                              style={{ background: c }}
+                              onClick={() => handleUpdateLayer(selectedLayer.id, { color: c })}
+                            />
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="shw-slider-grid2">
+                        <div className="shw-slider-row">
+                          <div className="shw-slider-head">
+                            <span>Move X</span>
+                            <span>{Math.round(selectedLayer.x * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.01}
+                            max={0.99}
+                            step={0.01}
+                            value={selectedLayer.x}
+                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { x: parseFloat(e.target.value) })}
+                          />
+                        </div>
+                        <div className="shw-slider-row">
+                          <div className="shw-slider-head">
+                            <span>Move Y</span>
+                            <span>{Math.round(selectedLayer.y * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.02}
+                            max={0.98}
+                            step={0.01}
+                            value={selectedLayer.y}
+                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { y: parseFloat(e.target.value) })}
+                          />
+                        </div>
+                        <div className="shw-slider-row">
+                          <div className="shw-slider-head">
+                            <span>Size</span>
+                            <span>{selectedLayer.scale.toFixed(2)}x</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.15}
+                            max={3.0}
+                            step={0.05}
+                            value={selectedLayer.scale}
+                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { scale: parseFloat(e.target.value) })}
+                          />
+                        </div>
+                        <div className="shw-slider-row">
+                          <div className="shw-slider-head">
+                            <span>Rotate</span>
+                            <span>{Math.round(selectedLayer.rotation)}°</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-180}
+                            max={180}
+                            step={1}
+                            value={selectedLayer.rotation}
+                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { rotation: parseFloat(e.target.value) })}
+                          />
+                        </div>
+                        <div className="shw-slider-row">
+                          <div className="shw-slider-head">
+                            <span>Width (X)</span>
+                            <span>{(selectedLayer.scaleX ?? 1.0).toFixed(2)}x</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.25}
+                            max={3.5}
+                            step={0.05}
+                            value={selectedLayer.scaleX ?? 1.0}
+                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { scaleX: parseFloat(e.target.value) })}
+                          />
+                        </div>
+                        <div className="shw-slider-row">
+                          <div className="shw-slider-head">
+                            <span>Height (Y)</span>
+                            <span>{(selectedLayer.scaleY ?? 1.0).toFixed(2)}x</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.25}
+                            max={3.5}
+                            step={0.05}
+                            value={selectedLayer.scaleY ?? 1.0}
+                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { scaleY: parseFloat(e.target.value) })}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="shw-layer-footer">
+                        <div className="shw-slider-row" style={{ flex: 1 }}>
+                          <div className="shw-slider-head">
+                            <span>Opacity</span>
+                            <span>{Math.round(selectedLayer.opacity * 100)}%</span>
+                          </div>
+                          <input
+                            type="range"
+                            min={0.1}
+                            max={1}
+                            step={0.05}
+                            value={selectedLayer.opacity}
+                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { opacity: parseFloat(e.target.value) })}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className={`shw-pill-btn ${selectedLayer.mirror ? 'active' : ''}`}
+                          onClick={() => handleUpdateLayer(selectedLayer.id, { mirror: !selectedLayer.mirror })}
+                        >
+                          Mirror L/R
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Applied Layers Stack (Reorder / Duplicate / Delete) */}
+                {customization.livery.layers.length > 0 && (
+                  <div className="shw-group">
+                    <div className="shw-group-head">
+                      <span>Layers ({customization.livery.layers.length})</span>
+                    </div>
+                    <div className="shw-layer-list">
+                      {customization.livery.layers.map((lyr, idx) => (
+                        <div
+                          key={lyr.id}
+                          className={`shw-layer-item ${lyr.id === selectedLayerId ? 'active' : ''}`}
+                          onClick={() => setSelectedLayerId(lyr.id)}
+                        >
+                          <span className="shw-layer-dot" style={{ background: lyr.color }} />
+                          <span className="shw-layer-name">
+                            #{idx + 1} {lyr.kind.replace('_', ' ').toUpperCase()}
+                            {lyr.text ? ` "${lyr.text}"` : ''}
+                          </span>
+                          <div className="shw-layer-actions">
+                            <button
+                              type="button"
+                              className="shw-layer-act"
+                              title="Move Up"
+                              disabled={idx === 0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleMoveLayer(lyr.id, -1);
+                              }}
+                            >
+                              ↑
+                            </button>
+                            <button
+                              type="button"
+                              className="shw-layer-act"
+                              title="Move Down"
+                              disabled={idx === customization.livery.layers.length - 1}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleMoveLayer(lyr.id, 1);
+                              }}
+                            >
+                              ↓
+                            </button>
+                            <button
+                              type="button"
+                              className="shw-layer-act"
+                              title="Duplicate"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDuplicateLayer(lyr.id);
+                              }}
+                            >
+                              ⧉
+                            </button>
+                            <button
+                              type="button"
+                              className="shw-layer-del"
+                              aria-label="Delete shape"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleDeleteLayer(lyr.id);
+                              }}
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Optional Base Wrap Patterns */}
+                <div className="shw-group">
+                  <div className="shw-group-head">
+                    <span>Base Wrap Pattern</span>
+                  </div>
                   <div className="shw-livery-grid">
                     {LIVERY_PATTERN_OPTIONS.map((pat) => {
                       const active = customization.livery.pattern === pat.id;
@@ -764,205 +1206,6 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                             })
                           }
                         />
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* Visual Sticker & Decal Gallery */}
-                <div className="shw-group">
-                  <div className="shw-group-head">
-                    <span>Stickers &amp; Decals</span>
-                    <span className="shw-mono-tag">Tap to Apply</span>
-                  </div>
-                  <div className="shw-sticker-grid">
-                    {STICKER_CATALOG.map((item) => (
-                      <button
-                        key={item.kind}
-                        type="button"
-                        className="shw-sticker-card"
-                        onClick={() => handleAddLayer(item)}
-                      >
-                        <div className="shw-sticker-thumb">
-                          <StickerArtworkSvg kind={item.kind} color={item.defaultColor} />
-                        </div>
-                        <span className="shw-card-caption">{item.label}</span>
-                      </button>
-                    ))}
-                  </div>
-
-                  {/* Applied Stickers Stack */}
-                  {customization.livery.layers.length > 0 && (
-                    <div className="shw-layer-list">
-                      {customization.livery.layers.map((lyr, idx) => (
-                        <div
-                          key={lyr.id}
-                          className={`shw-layer-item ${lyr.id === selectedLayerId ? 'active' : ''}`}
-                          onClick={() => setSelectedLayerId(lyr.id)}
-                        >
-                          <span className="shw-layer-dot" style={{ background: lyr.color }} />
-                          <span className="shw-layer-name">
-                            #{idx + 1} {lyr.kind.toUpperCase()}
-                            {lyr.text ? ` "${lyr.text}"` : ''}
-                          </span>
-                          <button
-                            type="button"
-                            className="shw-layer-del"
-                            aria-label="Delete sticker"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteLayer(lyr.id);
-                            }}
-                          >
-                            ✕
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {/* Selected Sticker Controls */}
-                  {selectedLayer && (
-                    <div className="shw-subbox">
-                      <div className="shw-group-head">
-                        <span>Sticker Placement</span>
-                      </div>
-                      <div className="shw-place-row">
-                        {STICKER_PLACEMENTS.map((pl) => (
-                          <button
-                            key={pl.label}
-                            type="button"
-                            className="shw-pill-btn"
-                            onClick={() => {
-                              handleUpdateLayer(selectedLayer.id, {
-                                x: pl.x,
-                                y: pl.y,
-                                mirror: pl.mirror,
-                              });
-                              setActiveAngle(pl.focus);
-                              onFocusCamera(pl.focus);
-                            }}
-                          >
-                            {pl.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      {(selectedLayer.kind === 'text' || selectedLayer.kind === 'number') && (
-                        <div className="shw-text-row">
-                          <span>{selectedLayer.kind === 'number' ? 'Number' : 'Text'}</span>
-                          <input
-                            type="text"
-                            maxLength={selectedLayer.kind === 'number' ? 4 : 14}
-                            className="shw-hex-input"
-                            value={selectedLayer.text}
-                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { text: e.target.value })}
-                          />
-                        </div>
-                      )}
-
-                      <div className="shw-hex-row">
-                        <input
-                          type="color"
-                          aria-label="Sticker Color"
-                          className="shw-color-picker"
-                          value={selectedLayer.color}
-                          onChange={(e) => handleUpdateLayer(selectedLayer.id, { color: e.target.value })}
-                        />
-                        <div className="shw-mini-swatches">
-                          {LAYER_QUICK_COLORS.map((c) => (
-                            <button
-                              key={c}
-                              type="button"
-                              className={`shw-mini-dot ${selectedLayer.color.toLowerCase() === c ? 'active' : ''}`}
-                              style={{ background: c }}
-                              onClick={() => handleUpdateLayer(selectedLayer.id, { color: c })}
-                            />
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="shw-slider-grid2">
-                        <div className="shw-slider-row">
-                          <div className="shw-slider-head">
-                            <span>Position X</span>
-                            <span>{Math.round(selectedLayer.x * 100)}%</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0.02}
-                            max={0.98}
-                            step={0.01}
-                            value={selectedLayer.x}
-                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { x: parseFloat(e.target.value) })}
-                          />
-                        </div>
-                        <div className="shw-slider-row">
-                          <div className="shw-slider-head">
-                            <span>Position Y</span>
-                            <span>{Math.round(selectedLayer.y * 100)}%</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0.04}
-                            max={0.96}
-                            step={0.01}
-                            value={selectedLayer.y}
-                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { y: parseFloat(e.target.value) })}
-                          />
-                        </div>
-                        <div className="shw-slider-row">
-                          <div className="shw-slider-head">
-                            <span>Size</span>
-                            <span>{selectedLayer.scale.toFixed(2)}x</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0.25}
-                            max={2.4}
-                            step={0.05}
-                            value={selectedLayer.scale}
-                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { scale: parseFloat(e.target.value) })}
-                          />
-                        </div>
-                        <div className="shw-slider-row">
-                          <div className="shw-slider-head">
-                            <span>Rotate</span>
-                            <span>{Math.round(selectedLayer.rotation)}°</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={-180}
-                            max={180}
-                            step={5}
-                            value={selectedLayer.rotation}
-                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { rotation: parseFloat(e.target.value) })}
-                          />
-                        </div>
-                      </div>
-
-                      <div className="shw-layer-footer">
-                        <div className="shw-slider-row" style={{ flex: 1 }}>
-                          <div className="shw-slider-head">
-                            <span>Opacity</span>
-                            <span>{Math.round(selectedLayer.opacity * 100)}%</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0.15}
-                            max={1}
-                            step={0.05}
-                            value={selectedLayer.opacity}
-                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { opacity: parseFloat(e.target.value) })}
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          className={`shw-pill-btn ${selectedLayer.mirror ? 'active' : ''}`}
-                          onClick={() => handleUpdateLayer(selectedLayer.id, { mirror: !selectedLayer.mirror })}
-                        >
-                          Mirror L/R
-                        </button>
                       </div>
                     </div>
                   )}

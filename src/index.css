@@ -8015,3 +8015,60 @@ html[data-device="phone"] .aux-digital-box span {
   gap: 1px;
   padding: 0 2px 2px;
 }
+
+/* 22-Shape Vinyl Editor Grid & Layer Controls */
+.shw-shape-cats {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.shw-shape-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.shw-shape-grid .shw-sticker-thumb {
+  height: 36px;
+}
+
+.shw-shape-grid .shw-card-caption {
+  font-size: 9px;
+}
+
+.shw-place-row {
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.shw-layer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.shw-layer-act {
+  appearance: none;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 2px;
+  color: #d4d4d8;
+  font-size: 10px;
+  line-height: 1;
+  padding: 3px 5px;
+  cursor: pointer;
+}
+
+.shw-layer-act:hover:not(:disabled) {
+  border-color: #f59e0b;
+  color: #fbbf24;
+}
+
+.shw-layer-act:disabled {
+  opacity: 0.35;
+  cursor: default;
+}

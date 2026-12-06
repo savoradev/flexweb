@@ -4,7 +4,29 @@ export type RimFinish = 'metallic' | 'gloss' | 'matte' | 'chrome';
 export type TireCompoundId = 'street' | 'sport' | 'drift' | 'offroad';
 export type RemovablePartId = 'hood' | 'bumperF' | 'bumperR' | 'doorL' | 'doorR' | 'trunk';
 export type LiveryPatternId = 'none' | 'racing_stripes' | 'side_stripe' | 'two_tone' | 'chevron' | 'camo_geo';
-export type LiveryLayerKind = 'text' | 'number' | 'stripe' | 'star' | 'chevron' | 'circle' | 'shield';
+export type LiveryLayerKind =
+  | 'square'
+  | 'rect'
+  | 'circle'
+  | 'ring'
+  | 'triangle'
+  | 'diamond'
+  | 'hexagon'
+  | 'half_circle'
+  | 'stripe'
+  | 'slash'
+  | 'chevron'
+  | 'arrow'
+  | 'bolt'
+  | 'flame'
+  | 'wing'
+  | 'checker'
+  | 'claw'
+  | 'star'
+  | 'shield'
+  | 'heart'
+  | 'number'
+  | 'text';
 
 export interface PaintConfig {
   colorHex: string;
@@ -21,7 +43,9 @@ export interface LiveryLayer {
   color: string;
   x: number; // 0..1 cylindrical UV X (0.5 = center top, ~0.16 = right side, ~0.84 = left side)
   y: number; // 0..1 longitudinal Z (0 = rear, 1 = front)
-  scale: number; // 0.25 .. 2.5
+  scale: number; // 0.15 .. 3.0
+  scaleX?: number; // 0.25 .. 3.5 horizontal stretch
+  scaleY?: number; // 0.25 .. 3.5 vertical stretch
   rotation: number; // -180 .. 180 deg
   opacity: number; // 0.1 .. 1.0
   mirror: boolean;
