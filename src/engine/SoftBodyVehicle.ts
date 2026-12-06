@@ -552,6 +552,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   private activeAeroKey = '';
   private surfaceFit: VehicleSurfaceFit | null = null;
   private customAeroDownforceCoef = 0;
+  private hasCustomDiffuserAndExhaust = false;
   private showroomPoseActive = false;
   private showroomStageY = 0;
   private showroomBounceY = 0;
@@ -1580,6 +1581,17 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const kitSpec = BODY_KIT_OPTIONS.find((k) => k.id === aero.bodyKit) ?? BODY_KIT_OPTIONS[0];
     const spSpec = SPOILER_OPTIONS.find((sp) => sp.id === aero.spoiler) ?? SPOILER_OPTIONS[0];
     this.customAeroDownforceCoef = kitSpec.downforceCoef + spSpec.rearDownforceCoef;
+    this.hasCustomDiffuserAndExhaust = aero.bodyKit !== 'stock';
+
+    // Replace stock exhaust assembly whenever a custom diffuser + exhaust kit is equipped
+    if (this.src.animatedParts) {
+      for (let i = 0; i < this.src.animatedParts.length; i++) {
+        const ap = this.src.animatedParts[i];
+        if (ap.kind === 'exhaust') {
+          ap.group.visible = !this.hasCustomDiffuserAndExhaust;
+        }
+      }
+    }
 
     const key = `${aero.bodyKit}:${aero.spoiler}:${aero.spoilerFinish}:${lowSpec ? 1 : 0}`;
     if (this.activeAeroKey !== key) {
@@ -1876,7 +1888,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
     for (let i = 0; i < this.src.parts.length; i++) {
       const part = this.src.parts[i];
-      part.mesh.visible = this.strippedPartGroups[part.group] === 0;
+      const replacedByCustomKit =
+        this.hasCustomDiffuserAndExhaust &&
+        (part.mesh.userData.isStockDiffuser === true ||
+          part.mesh.userData.isStockExhaust === true ||
+          part.name === 'diffuser' ||
+          part.name === 'exhaust');
+      part.mesh.visible = this.strippedPartGroups[part.group] === 0 && !replacedByCustomKit;
     }
     if (this.spoilerGroup) {
       this.spoilerGroup.visible = !removed.trunk;
@@ -7210,7 +7228,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
       needleBuckets[3].entries.push(e);
       continue;
     }
-    if (/(?:^|\/)(ARm4_exhaust_L)(?:[/_.]|$)/i.test(p)) {
+    if (/(?:^|\/)(ARm4_exhaust_L|ARm4_exhaust|exhaust|muffler|tailpipe)(?:[/_.]|$)/i.test(p)) {
       consumedAnimatedIdx.add(idx);
       exhaustBucket.push(e);
       continue;
@@ -7412,9 +7430,28 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     }
   }
 
-  const parts = consolidatePartsByGroupAndMaterial(rawParts, 1).filter(
+  const regularRawParts: CarPart[] = [];
+  const stockDiffuserRawParts: CarPart[] = [];
+  for (let i = 0; i < rawParts.length; i++) {
+    const rp = rawParts[i];
+    if (/(?:^|\/)(ARm4_rear_diffuser|g_Diffuser|diffuser)(?:[/_.]|$)/i.test(rp.name)) {
+      stockDiffuserRawParts.push(rp);
+    } else {
+      regularRawParts.push(rp);
+    }
+  }
+  const consolidatedDiffuser = consolidatePartsByGroupAndMaterial(stockDiffuserRawParts, 1).filter(
     (p) => p.mesh.geometry.getAttribute('position')?.count > 0,
   );
+  for (let i = 0; i < consolidatedDiffuser.length; i++) {
+    consolidatedDiffuser[i].mesh.userData.isStockDiffuser = true;
+  }
+  const parts = [
+    ...consolidatePartsByGroupAndMaterial(regularRawParts, 1).filter(
+      (p) => p.mesh.geometry.getAttribute('position')?.count > 0,
+    ),
+    ...consolidatedDiffuser,
+  ];
   const rigidMeshes = consolidatePartsByGroupAndMaterial(rawRigidParts, 1)
     .filter((p) => p.mesh.geometry.getAttribute('position')?.count > 0)
     .map((p) => p.mesh);

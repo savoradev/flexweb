@@ -35,6 +35,8 @@ export interface VehicleSurfaceFit {
   rearArchHalfW: number;
   rearMinY: number;
   rearMinZ: number;
+  rearValanceZ: number;
+  rearValanceMinY: number;
   rearHalfW: number;
   trunkTopY: number;
   trunkEdgeZ: number;
@@ -62,6 +64,8 @@ export function measureVehicleSurfaceFit(parts: CarPart[], P: CarProfile): Vehic
 
   let rearMinY = Number.POSITIVE_INFINITY;
   let rearMinZ = Number.POSITIVE_INFINITY;
+  let rearValanceZ = Number.POSITIVE_INFINITY;
+  let rearValanceMinY = Number.POSITIVE_INFINITY;
   let rearHalfW = 0;
 
   let trunkTopY = 0;
@@ -116,6 +120,10 @@ export function measureVehicleSurfaceFit(parts: CarPart[], P: CarProfile): Vehic
         if (z < rearMinZ) rearMinZ = z;
         if (ax < P.width * 0.44 && y < rearMinY) rearMinY = y;
         if (y > 0.14 && y < 0.65 && ax > rearHalfW) rearHalfW = ax;
+        // Exact lower rear bumper valance band (avoids mid-bumper overhang & underbody arms)
+        if (z < P.rearAxleZ - P.wheelRadius * 0.72 && ax < P.width * 0.36 && y >= 0.16 && y <= 0.44) {
+          if (z < rearValanceZ) rearValanceZ = z;
+        }
       }
 
       // Trunk deck height (strictly behind rear glass, near center)
@@ -133,6 +141,27 @@ export function measureVehicleSurfaceFit(parts: CarPart[], P: CarProfile): Vehic
         if (Math.abs(z - (P.roofFrontZ + P.roofRearZ) * 0.5) < 0.25 && y > roofCenterY) roofCenterY = y;
         if (Math.abs(z - P.roofFrontZ) < 0.18 && y > roofFrontY) roofFrontY = y;
         if (Math.abs(z - P.roofRearZ) < 0.18 && y > roofRearY) roofRearY = y;
+      }
+    }
+  }
+
+  // Second pass: measure exact lower bumper lip height at the measured rear valance Z
+  const safeValanceZ =
+    Number.isFinite(rearValanceZ) && rearValanceZ < -P.halfL * 0.70
+      ? rearValanceZ
+      : Number.isFinite(rearMinZ) && rearMinZ < -P.halfL * 0.70
+        ? rearMinZ + 0.08
+        : -P.halfL + 0.08;
+  for (let p = 0; p < parts.length; p++) {
+    const pos = parts[p].mesh.geometry.getAttribute('position') as BufferAttribute | undefined;
+    if (!pos) continue;
+    const stride = pos.count > 12000 ? 3 : 1;
+    for (let i = 0; i < pos.count; i += stride) {
+      const ax = Math.abs(pos.getX(i));
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      if (ax < P.width * 0.38 && z <= safeValanceZ + 0.28 && y >= 0.12 && y <= 0.55) {
+        if (y < rearValanceMinY) rearValanceMinY = y;
       }
     }
   }
@@ -159,6 +188,8 @@ export function measureVehicleSurfaceFit(parts: CarPart[], P: CarProfile): Vehic
   const safeHalfW = P.width * 0.49;
   const clampY = (val: number, fallback: number) =>
     Number.isFinite(val) && val > 0.05 && val < 0.75 ? val : fallback;
+  const finalRearMinY = clampY(rearMinY, P.floorY + 0.02);
+  const finalRearValanceMinY = clampY(rearValanceMinY, finalRearMinY);
 
   return {
     frontMinY: clampY(frontMinY, P.floorY),
@@ -168,8 +199,10 @@ export function measureVehicleSurfaceFit(parts: CarPart[], P: CarProfile): Vehic
     sideHalfW: sideHalfW > 0.5 ? sideHalfW : safeHalfW,
     frontArchHalfW: frontArchHalfW > 0.5 ? frontArchHalfW : safeHalfW,
     rearArchHalfW: rearArchHalfW > 0.5 ? rearArchHalfW : safeHalfW,
-    rearMinY: clampY(rearMinY, P.floorY + 0.02),
+    rearMinY: finalRearMinY,
     rearMinZ: Number.isFinite(rearMinZ) && rearMinZ < -P.halfL * 0.7 ? rearMinZ : -P.halfL,
+    rearValanceZ: safeValanceZ,
+    rearValanceMinY: finalRearValanceMinY,
     rearHalfW: rearHalfW > 0.5 ? rearHalfW : safeHalfW * 0.94,
     trunkTopY: trunkTopY > 0.55 ? trunkTopY : P.beltY(-P.halfL + 0.22),
     trunkEdgeZ,
@@ -483,41 +516,46 @@ function buildSculptedSideSkirts(
 }
 
 /**
- * High-poly multi-fin rear carbon diffuser seated directly under `fit.rearMinY` & `fit.rearMinZ`.
+ * High-poly multi-fin rear carbon diffuser seated flush into the measured lower rear bumper valance
+ * (`fit.rearValanceZ` & `fit.rearValanceMinY`), with recessed hollow exhaust pipes that replace stock tips.
  */
 function buildSculptedRearDiffuser(
   fit: VehicleSurfaceFit,
   finCount: number,
   withShotgunExhaust: boolean,
   lowSpec: boolean,
-): { carbonGeo: BufferGeometry; metalGeo: BufferGeometry } {
-  const halfW = fit.rearHalfW * 0.84;
-  const rearZ = fit.rearMinZ + 0.02;
-  const yBot = Math.max(0.08, fit.rearMinY - 0.025);
+): { carbonGeo: BufferGeometry; metalGeo: BufferGeometry; darkBoreGeo: BufferGeometry } {
+  const halfW = fit.rearHalfW * 0.78;
+  // Tuck diffuser valence 2 cm inside the measured lower rear bumper lip so zero gap ever shows
+  const rearZ = fit.rearValanceZ + 0.02;
+  const yBot = Math.max(0.11, fit.rearValanceMinY - 0.008);
   const segs = lowSpec ? 16 : 24;
 
   const rings: Vec3Tuple[][] = [];
   for (let i = 0; i <= segs; i++) {
     const u = (i / segs) * 2 - 1;
     const x = u * halfW;
-    const curveFwd = Math.pow(Math.abs(u), 2.0) * 0.10;
-    const zBack = rearZ - 0.03 + curveFwd;
-    const zFwd = rearZ + 0.38 + curveFwd * 0.35;
+    const curveFwd = Math.pow(Math.abs(u), 2.0) * 0.12;
+    const zBack = rearZ + curveFwd;
+    const zFwd = rearZ + 0.36 + curveFwd * 0.35;
+    // Upper shroud curves inward (+Z) into the rear bumper valance so it blends seamlessly with zero floating gap
     rings.push([
-      [x, yBot + 0.135, zBack + 0.03],
-      [x, yBot + 0.085, zBack],
-      [x, yBot + 0.012, zBack + 0.03],
+      [x, yBot + 0.20, zBack + 0.09],
+      [x, yBot + 0.145, zBack + 0.025],
+      [x, yBot + 0.085, zBack - 0.005],
+      [x, yBot + 0.014, zBack + 0.015],
       [x, yBot, zFwd],
-      [x, yBot + 0.035, zFwd],
+      [x, yBot + 0.038, zFwd],
     ]);
   }
   const carbonParts: BufferGeometry[] = [buildLoftedSurface(rings, true, false)];
 
+  // Vertical aero strakes tucked cleanly inside the diffuser floor
   const finShape = new Shape();
   finShape.moveTo(0, 0);
-  finShape.lineTo(0.32, 0.012);
-  finShape.lineTo(0.34, 0.105);
-  finShape.quadraticCurveTo(0.16, 0.13, 0, 0.072);
+  finShape.lineTo(0.32, 0.010);
+  finShape.lineTo(0.34, 0.112);
+  finShape.quadraticCurveTo(0.16, 0.132, 0.01, 0.085);
   finShape.closePath();
 
   const finBase = new ExtrudeGeometry(finShape, {
@@ -532,31 +570,52 @@ function buildSculptedRearDiffuser(
 
   for (let i = 0; i < finCount; i++) {
     const u = finCount === 1 ? 0 : (i / (finCount - 1)) * 2 - 1;
-    const x = u * (halfW * 0.70);
+    const x = u * (halfW * 0.44);
     const g = finBase.clone();
-    g.translate(x + 0.007, yBot - 0.004, rearZ - 0.02 + Math.pow(Math.abs(u), 2) * 0.065);
+    g.translate(x + 0.007, yBot - 0.003, rearZ + 0.004 + Math.pow(Math.abs(u), 2) * 0.06);
     carbonParts.push(g);
   }
   finBase.dispose();
 
+  // Exhaust tips anchored deep inside the diffuser housing so they never float
   const metalParts: BufferGeometry[] = [];
+  const darkBoreParts: BufferGeometry[] = [];
+  const pipeXBase = halfW * 0.66;
+
   if (withShotgunExhaust) {
     for (const sgn of [-1, 1]) {
-      for (const offset of [-0.052, 0.052]) {
-        const pipe = new CylinderGeometry(0.038, 0.038, 0.24, 20, 1, true);
-        pipe.rotateX(Math.PI / 2 + 0.16);
-        pipe.rotateY(sgn * 0.12);
-        pipe.translate(sgn * (halfW * 0.60) + offset, yBot + 0.075, rearZ - 0.05);
-        metalParts.push(pipe);
+      for (const offset of [-0.050, 0.050]) {
+        const px = sgn * pipeXBase + offset;
+        const py = yBot + 0.092;
+        const pz = rearZ + 0.035;
+        const outer = new CylinderGeometry(0.039, 0.039, 0.28, 22, 1, true);
+        outer.rotateX(Math.PI / 2 + 0.14);
+        outer.rotateY(sgn * 0.08);
+        outer.translate(px, py, pz);
+        metalParts.push(outer);
+
+        const bore = new CylinderGeometry(0.034, 0.034, 0.27, 16, 1, false);
+        bore.rotateX(Math.PI / 2 + 0.14);
+        bore.rotateY(sgn * 0.08);
+        bore.translate(px, py, pz + 0.012);
+        darkBoreParts.push(bore);
       }
     }
   } else {
     for (const sgn of [-1, 1]) {
       for (const offset of [-0.048, 0.048]) {
-        const tip = new CylinderGeometry(0.034, 0.036, 0.14, 18, 1, true);
+        const px = sgn * pipeXBase + offset;
+        const py = yBot + 0.082;
+        const pz = rearZ + 0.055;
+        const tip = new CylinderGeometry(0.036, 0.038, 0.22, 20, 1, true);
         tip.rotateX(Math.PI / 2);
-        tip.translate(sgn * (halfW * 0.64) + offset, yBot + 0.065, rearZ - 0.01);
+        tip.translate(px, py, pz);
         metalParts.push(tip);
+
+        const bore = new CylinderGeometry(0.031, 0.032, 0.21, 14, 1, false);
+        bore.rotateX(Math.PI / 2);
+        bore.translate(px, py, pz + 0.012);
+        darkBoreParts.push(bore);
       }
     }
   }
@@ -564,6 +623,7 @@ function buildSculptedRearDiffuser(
   return {
     carbonGeo: mergeKitGeos(carbonParts),
     metalGeo: mergeKitGeos(metalParts),
+    darkBoreGeo: mergeKitGeos(darkBoreParts),
   };
 }
 
@@ -1007,10 +1067,11 @@ export function buildAeroBodyKit(
     // Sculpted Side Skirts
     addMesh(buildSculptedSideSkirts(profile, fit, isWide ? flareOut * 0.72 : 0.015, lowSpec), isWide ? paintedMat : carbonMat);
 
-    // Sculpted Rear Diffuser + Exhaust Tips
+    // Sculpted Rear Diffuser + Exhaust Tips (replaces stock diffuser & exhaust)
     const diff = buildSculptedRearDiffuser(fit, isWide || isTrack ? 6 : 4, isDrift, lowSpec);
     addMesh(diff.carbonGeo, carbonMat);
     addMesh(diff.metalGeo, metalMat, false);
+    addMesh(diff.darkBoreGeo, billetMat, false);
 
     // Roof Scoop for Time Attack Pro
     if (isTrack) {
