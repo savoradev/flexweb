@@ -6,6 +6,16 @@ import { BaselineSnapshot, createDetachedPartPool, DetachedPartSlot, resetDetach
 import {
   CarMaterials, CarPart, DEFORM_GROUP_COUNT, DeformGroup, WheelGeometrySet, buildDetailedEngineAssembly, buildProceduralCar, buildWheelVisual, createCarMaterials, createWheelGeometries,
 } from './ProceduralCar';
+import { LiveryRenderer, applyCylindricalLiveryUV, restoreOriginalUV } from './LiveryRenderer';
+import { SharedAftermarketWheelSet, buildSharedAftermarketWheelSet } from './WheelBuilder';
+import {
+  RemovedPartsConfig,
+  TIRE_COMPOUND_SPECS,
+  VehicleCustomization,
+  cloneCustomization,
+  computeStrippedMassKg,
+  createDefaultCustomization,
+} from '../types/customization';
 import {
   getBrakeDiscTextures, getCarbonFiberTextures, isSharedProceduralTexture,
 } from './ProceduralTextures';
@@ -302,7 +312,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   readonly parts: PartState[] = [];
   readonly input: VehicleInput = { throttle: 0, brake: 0, steer: 0, handbrake: 0 };
   readonly telemetry: VehicleTelemetry;
-  readonly totalMass: number;
+  totalMass: number;
   readonly name: string;
 
   /** Rest positions in car-local space (3 per node, contiguous Float32Array). */
@@ -470,8 +480,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   private readonly bodyCgX: number;
   private readonly bodyCgZ: number;
   private readonly vehicleCgZ: number;
-  private readonly bodyMassSum: number;
-  private readonly bodyYawInertia: number;
+  private bodyMassSum: number;
+  private bodyYawInertia: number;
   private readonly yawInertiaComp: number;
   private prevBvx = 0;
   private prevBvy = 0;
@@ -503,6 +513,41 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   private readonly wGnz = new Float32Array(4);
   private readonly wGmu = new Float32Array(4);
   private readonly wEffR = new Float32Array(4);
+
+  // Baseline physics & visual caches for non-destructive live Showroom customization
+  readonly baseTotalMass: number;
+  private readonly baseBodyMassSum: number;
+  private readonly baseBodyYawInertia: number;
+  private readonly baseNodeMass: Float32Array;
+  private readonly baseWheelRadius = new Float32Array(4);
+  private readonly baseWheelHardX = new Float32Array(4);
+  private readonly baseSpringK: number;
+  private readonly baseRearSpringK: number;
+  private readonly baseDamperBump: number;
+  private readonly baseDamperRebound: number;
+  private readonly baseRearDamperBump: number;
+  private readonly baseRearDamperRebound: number;
+  private readonly baseFrontAntiRoll: number;
+  private readonly baseRearAntiRoll: number;
+  private readonly baseSMin: number;
+  private readonly baseSMax: number;
+  private readonly baseFrontWeightShare: number;
+  private readonly strippedPartGroups = new Uint8Array(DEFORM_GROUP_COUNT);
+  private customRideHeight = 0;
+  private customFrontCamberRad = 0;
+  private customRearCamberRad = 0;
+  private looseSurfaceGripBonus = 0;
+  private currentCustomization: VehicleCustomization = createDefaultCustomization();
+  private liveryRenderer: LiveryRenderer | null = null;
+  private customWheelSet: SharedAftermarketWheelSet | null = null;
+  private readonly customWheelGroups: (Group | null)[] = [null, null, null, null];
+  private readonly stockWheelChildren: Object3D[][] = [[], [], [], []];
+  private activeCustomWheelKey = '';
+  private showroomPoseActive = false;
+  private showroomStageY = 0;
+  private showroomBounceY = 0;
+  private showroomBounceVel = 0;
+  private showroomTurntableY = 0;
 
   /** Shift up one gear: Semi = R -> N -> D; Manual = R -> N -> 1..7. */
   shiftUp(): void {
@@ -1245,6 +1290,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       izSum += this.solver.mass[i] * (dx * dx + dz * dz);
     }
     this.bodyYawInertia = Math.max(500, izSum);
+    this.baseTotalMass = this.totalMass;
+    this.baseBodyMassSum = this.bodyMassSum;
+    this.baseBodyYawInertia = this.bodyYawInertia;
+    this.baseNodeMass = new Float32Array(this.solver.mass);
     let fullIz = 0;
     for (let i = 0; i < n; i++) {
       const dx = this.restLocal[i * 3] - this.bodyCgX;
@@ -1279,6 +1328,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         spinner = new Group();
         knuckle.add(spinner);
       }
+      this.stockWheelChildren[w] = spinner.children.slice();
+      this.baseWheelRadius[w] = wp.wRadius;
+      this.baseWheelHardX[w] = wp.x;
       this.root.add(knuckle);
       this.wheels.push({
         left: wp.left, front: w < 2, driven: w >= 2,
@@ -1308,6 +1360,17 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.rearDamperRebound = this.damperRebound * Math.sqrt(this.rearSpringK / this.springK) * 1.04;
     this.restLen = this.suspTop + (this.totalMass * 9.81 * frontWeightShare * 0.5) / this.springK;
     this.rearRestLen = this.suspTop + (this.totalMass * 9.81 * rearWeightShare * 0.5) / this.rearSpringK;
+    this.baseSpringK = this.springK;
+    this.baseRearSpringK = this.rearSpringK;
+    this.baseDamperBump = this.damperBump;
+    this.baseDamperRebound = this.damperRebound;
+    this.baseRearDamperBump = this.rearDamperBump;
+    this.baseRearDamperRebound = this.rearDamperRebound;
+    this.baseFrontAntiRoll = this.frontAntiRoll;
+    this.baseRearAntiRoll = this.rearAntiRoll;
+    this.baseSMin = this.sMin;
+    this.baseSMax = this.sMax;
+    this.baseFrontWeightShare = frontWeightShare;
 
     // ------------------------------------------------------------ visuals & skinning
     this.root.matrixAutoUpdate = false;
@@ -1484,6 +1547,475 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     return this.src.parts;
   }
 
+  // ================================================================ live customization & showroom pose
+
+  getCustomization(): VehicleCustomization {
+    return cloneCustomization(this.currentCustomization);
+  }
+
+  /** Applies live Paint, Livery CanvasTexture, Wheels/Tires physics, Removable Body Parts & Suspension tuning. */
+  applyCustomization(cfg: VehicleCustomization, lowSpec = false): void {
+    this.currentCustomization = cloneCustomization(cfg);
+    this.applyPaintAndLivery(this.currentCustomization, lowSpec);
+    this.applyWheelsAndTires(this.currentCustomization, lowSpec);
+    this.applyRemovedParts(this.currentCustomization.removedParts);
+    this.applySuspensionTuning(this.currentCustomization);
+    if (this.showroomPoseActive) {
+      this.updateShowroomPose(0, this.showroomTurntableY);
+    }
+  }
+
+  private collectPaintMaterials(): MeshStandardMaterial[] {
+    const out: MeshStandardMaterial[] = [];
+    const seen = new Set<Material>();
+    const addMat = (m: Material | null | undefined) => {
+      if (!m || seen.has(m)) return;
+      const sm = m as MeshStandardMaterial;
+      if (!sm.isMeshStandardMaterial) return;
+      seen.add(m);
+      out.push(sm);
+    };
+    addMat(this.src.materials.paint);
+    if (this.src.paintMaterials) {
+      for (let i = 0; i < this.src.paintMaterials.length; i++) addMat(this.src.paintMaterials[i]);
+    }
+    this.root.traverse((obj) => {
+      const mesh = obj as Mesh;
+      if (!mesh.isMesh) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (let i = 0; i < mats.length; i++) {
+        const sm = mats[i] as MeshStandardMaterial;
+        if (sm?.name && /^(Car_?paint|Car_?Paint_?\.?\d*|CARS|carpaint_second|ARm4_main)$/i.test(sm.name)) {
+          addMat(sm);
+        }
+      }
+    });
+    // Fallback for custom mod GLBs whose body material uses an unusual name
+    if (out.length <= 1) {
+      for (let i = 0; i < this.src.parts.length; i++) {
+        const part = this.src.parts[i];
+        if (part.group !== DeformGroup.Hood && part.group !== DeformGroup.Body) continue;
+        const mats = Array.isArray(part.mesh.material) ? part.mesh.material : [part.mesh.material];
+        for (let m = 0; m < mats.length; m++) {
+          const sm = mats[m] as MeshStandardMaterial;
+          if (!sm || !sm.isMeshStandardMaterial || sm.transparent) continue;
+          if (/glass|window|rubber|tire|rim|chrome|disc|brake|light|plastic|interior/i.test(sm.name || '')) continue;
+          addMat(sm);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  private applyPaintAndLivery(cfg: VehicleCustomization, lowSpec: boolean): void {
+    const { paint, livery } = cfg;
+    const paintMats = this.collectPaintMaterials();
+    const paintSet = new Set<Material>(paintMats);
+    const hasLivery = livery.pattern !== 'none' || livery.layers.length > 0;
+
+    let liveryTex: CanvasTexture | null = null;
+    if (hasLivery) {
+      if (!this.liveryRenderer) this.liveryRenderer = new LiveryRenderer(lowSpec);
+      liveryTex = this.liveryRenderer.render(paint, livery);
+    }
+
+    for (let i = 0; i < this.src.parts.length; i++) {
+      const part = this.src.parts[i];
+      const mats = Array.isArray(part.mesh.material) ? part.mesh.material : [part.mesh.material];
+      let usesPaint = false;
+      for (let m = 0; m < mats.length; m++) {
+        if (paintSet.has(mats[m])) { usesPaint = true; break; }
+      }
+      if (!usesPaint) continue;
+      if (hasLivery && liveryTex) {
+        applyCylindricalLiveryUV(part.mesh.geometry, this.profile);
+      } else {
+        restoreOriginalUV(part.mesh.geometry);
+      }
+    }
+
+    const userRough = Math.max(0.04, Math.min(0.92, paint.roughness));
+    const userCoat = Math.max(0, Math.min(1, paint.clearcoat));
+    for (let i = 0; i < paintMats.length; i++) {
+      const sm = paintMats[i];
+      if (sm.userData.__origMap === undefined) {
+        sm.userData.__origMap = sm.map ?? null;
+      }
+      if (hasLivery && liveryTex) {
+        sm.map = liveryTex;
+        sm.color.setHex(0xffffff);
+      } else {
+        sm.map = (sm.userData.__origMap as CanvasTexture | null) ?? null;
+        sm.color.set(paint.colorHex);
+      }
+
+      const phys = sm as MeshPhysicalMaterial;
+      if (phys.isMeshPhysicalMaterial) {
+        phys.iridescence = 0;
+        phys.sheen = 0;
+      }
+      switch (paint.finish) {
+        case 'gloss':
+          sm.metalness = 0.22;
+          sm.roughness = Math.min(0.32, userRough * 0.72);
+          sm.envMapIntensity = 1.95;
+          if (phys.isMeshPhysicalMaterial) {
+            phys.clearcoat = Math.max(0.75, userCoat);
+            phys.clearcoatRoughness = 0.03;
+          }
+          break;
+        case 'matte':
+          sm.metalness = 0.14;
+          sm.roughness = Math.max(0.62, Math.max(userRough, 0.72));
+          sm.envMapIntensity = 0.85;
+          if (phys.isMeshPhysicalMaterial) {
+            phys.clearcoat = Math.min(0.15, userCoat * 0.2);
+            phys.clearcoatRoughness = 0.65;
+          }
+          break;
+        case 'satin':
+          sm.metalness = 0.52;
+          sm.roughness = Math.max(0.28, Math.min(0.55, userRough * 0.65 + 0.22));
+          sm.envMapIntensity = 1.35;
+          if (phys.isMeshPhysicalMaterial) {
+            phys.clearcoat = userCoat * 0.42;
+            phys.clearcoatRoughness = 0.24;
+          }
+          break;
+        case 'pearlescent':
+          sm.metalness = 0.68;
+          sm.roughness = Math.max(0.06, Math.min(0.38, userRough));
+          sm.envMapIntensity = 1.95;
+          if (phys.isMeshPhysicalMaterial) {
+            phys.clearcoat = Math.max(0.7, userCoat);
+            phys.clearcoatRoughness = 0.04;
+            phys.iridescence = 0.85;
+            phys.iridescenceIOR = 1.42;
+            phys.sheen = 0.55;
+            phys.sheenRoughness = 0.34;
+            phys.sheenColor.set(paint.pearlHex || '#f59e0b');
+          }
+          break;
+        case 'metallic':
+        default:
+          sm.metalness = 0.74;
+          sm.roughness = Math.max(0.06, Math.min(0.45, userRough));
+          sm.envMapIntensity = 1.85;
+          if (phys.isMeshPhysicalMaterial) {
+            phys.clearcoat = userCoat;
+            phys.clearcoatRoughness = 0.045;
+          }
+          break;
+      }
+      sm.needsUpdate = true;
+    }
+  }
+
+  private applyWheelsAndTires(cfg: VehicleCustomization, lowSpec: boolean): void {
+    const wCfg = cfg.wheels;
+    const spec = TIRE_COMPOUND_SPECS[wCfg.tireCompound] ?? TIRE_COMPOUND_SPECS.street;
+    this.tireMu = spec.tireMu;
+    this.handling.frontLateralGrip = spec.frontLateralGrip;
+    this.handling.rearLateralGrip = spec.rearLateralGrip;
+    this.handling.driftRearGripMultiplier = spec.driftRearGripMultiplier;
+    this.handling.handbrakeRearGripMultiplier = spec.handbrakeRearGripMultiplier;
+    this.handling.frontCorneringStiffness = spec.frontCorneringStiffness;
+    this.handling.rearCorneringStiffness = spec.rearCorneringStiffness;
+    this.handling.lateralShapeC = spec.lateralShapeC;
+    this.handling.longitudinalPeakFactor = spec.longitudinalPeakFactor;
+    this.handling.steerTurnInRate = spec.steerTurnInRate;
+    this.handling.driftExtraLockRad = spec.driftExtraLockRad;
+    this.looseSurfaceGripBonus = spec.looseSurfaceGripBonus;
+
+    const sizeScale = Math.max(0.88, Math.min(1.14, wCfg.wheelSizeScale || 1.0));
+    const offset = Math.max(-0.04, Math.min(0.06, wCfg.wheelOffset || 0));
+
+    if (wCfg.rimStyle === 'stock') {
+      if (this.customWheelSet) {
+        for (let w = 0; w < 4; w++) {
+          const cg = this.customWheelGroups[w];
+          if (cg) {
+            cg.removeFromParent();
+            this.customWheelGroups[w] = null;
+          }
+        }
+        this.customWheelSet.dispose();
+        this.customWheelSet = null;
+        this.activeCustomWheelKey = '';
+      }
+      for (let w = 0; w < 4; w++) {
+        const stockList = this.stockWheelChildren[w];
+        for (let c = 0; c < stockList.length; c++) stockList[c].visible = true;
+      }
+      // Tint stock procedural/GLB rim material when customized
+      const isDefaultStockColor = wCfg.rimColorHex.toLowerCase() === '#b8c0c8' && wCfg.rimFinish === 'metallic';
+      const rimMats: MeshStandardMaterial[] = [this.src.materials.rim];
+      for (let w = 0; w < 4; w++) {
+        this.wheels[w].spinner.traverse((o) => {
+          const m = o as Mesh;
+          if (!m.isMesh) return;
+          const ml = Array.isArray(m.material) ? m.material : [m.material];
+          for (let mi = 0; mi < ml.length; mi++) {
+            const sm = ml[mi] as MeshStandardMaterial;
+            if (sm?.isMeshStandardMaterial && /rim|wheel|alloy|spoke|felge/i.test(`${sm.name} ${m.name}`)) {
+              rimMats.push(sm);
+            }
+          }
+        });
+      }
+      for (let i = 0; i < rimMats.length; i++) {
+        const sm = rimMats[i];
+        if (sm.userData.__origRimHex === undefined) {
+          sm.userData.__origRimHex = sm.color.getHex();
+          sm.userData.__origRimMetal = sm.metalness;
+          sm.userData.__origRimRough = sm.roughness;
+        }
+        if (isDefaultStockColor) {
+          sm.color.setHex(sm.userData.__origRimHex as number);
+          sm.metalness = sm.userData.__origRimMetal as number;
+          sm.roughness = sm.userData.__origRimRough as number;
+        } else {
+          sm.color.set(wCfg.rimColorHex);
+          sm.metalness = wCfg.rimFinish === 'matte' ? 0.30 : wCfg.rimFinish === 'gloss' ? 0.40 : wCfg.rimFinish === 'chrome' ? 1.0 : 0.90;
+          sm.roughness = wCfg.rimFinish === 'matte' ? 0.68 : wCfg.rimFinish === 'gloss' ? 0.14 : wCfg.rimFinish === 'chrome' ? 0.06 : 0.22;
+        }
+        sm.needsUpdate = true;
+      }
+    } else {
+      for (let w = 0; w < 4; w++) {
+        const stockList = this.stockWheelChildren[w];
+        for (let c = 0; c < stockList.length; c++) stockList[c].visible = false;
+      }
+      const key = `${wCfg.rimStyle}:${wCfg.tireCompound}:${this.baseWheelRadius[0].toFixed(3)}`;
+      if (this.activeCustomWheelKey !== key || !this.customWheelSet) {
+        for (let w = 0; w < 4; w++) {
+          const cg = this.customWheelGroups[w];
+          if (cg) {
+            cg.removeFromParent();
+            this.customWheelGroups[w] = null;
+          }
+        }
+        this.customWheelSet?.dispose();
+        this.customWheelSet = buildSharedAftermarketWheelSet(
+          wCfg.rimStyle,
+          wCfg.rimColorHex,
+          wCfg.rimFinish,
+          wCfg.tireCompound,
+          this.baseWheelRadius[0],
+          this.profile.wheelWidth,
+          lowSpec,
+        );
+        for (let w = 0; w < 4; w++) {
+          const W = this.wheels[w];
+          const sxSign = W.spinner.scale.x < 0 ? -1 : 1;
+          const needsMirror = (W.left ? 1 : -1) * sxSign < 0;
+          const visual = this.customWheelSet.createWheelVisual(!needsMirror);
+          W.spinner.add(visual);
+          this.customWheelGroups[w] = visual;
+        }
+        this.activeCustomWheelKey = key;
+      } else {
+        this.customWheelSet.updateRimMaterial(wCfg.rimColorHex, wCfg.rimFinish);
+      }
+    }
+
+    for (let w = 0; w < 4; w++) {
+      const W = this.wheels[w];
+      W.radius = this.baseWheelRadius[w] * sizeScale;
+      W.hardLocal[0] = this.baseWheelHardX[w] + (W.left ? 1 : -1) * offset;
+      W.hardLocal[1] = W.radius + this.suspTop;
+      const sxSign = W.spinner.scale.x < 0 ? -1 : 1;
+      W.spinner.scale.set(sxSign * sizeScale, sizeScale, sizeScale);
+    }
+  }
+
+  private applyRemovedParts(removed: RemovedPartsConfig): void {
+    this.strippedPartGroups[DeformGroup.Hood] = removed.hood ? 1 : 0;
+    this.strippedPartGroups[DeformGroup.BumperF] = removed.bumperF ? 1 : 0;
+    this.strippedPartGroups[DeformGroup.BumperR] = removed.bumperR ? 1 : 0;
+    this.strippedPartGroups[DeformGroup.DoorL] = removed.doorL ? 1 : 0;
+    this.strippedPartGroups[DeformGroup.DoorR] = removed.doorR ? 1 : 0;
+    this.strippedPartGroups[DeformGroup.Trunk] = removed.trunk ? 1 : 0;
+
+    for (let i = 0; i < this.src.parts.length; i++) {
+      const part = this.src.parts[i];
+      part.mesh.visible = this.strippedPartGroups[part.group] === 0;
+    }
+    if (this.spoilerGroup) {
+      this.spoilerGroup.visible = !removed.trunk;
+    }
+
+    let strippedKg = computeStrippedMassKg(removed);
+    // Keep weight scale conservative on custom vehicles with very few parts
+    if (this.parts.length === 0) strippedKg = 0;
+    const nextMass = Math.max(950, this.baseTotalMass - strippedKg);
+    const massRatio = nextMass / Math.max(500, this.baseTotalMass);
+    this.totalMass = nextMass;
+    this.bodyMassSum = this.baseBodyMassSum * massRatio;
+    this.bodyYawInertia = this.baseBodyYawInertia * (0.35 + 0.65 * massRatio);
+
+    const S = this.solver;
+    for (let i = 0; i < S.nodeCount; i++) {
+      S.mass[i] = this.baseNodeMass[i] * massRatio;
+    }
+    this.applyStrippedPartsToSolver();
+  }
+
+  private applyStrippedPartsToSolver(): void {
+    const S = this.solver;
+    for (let i = 0; i < S.nodeCount; i++) {
+      const grp = S.group[i];
+      if (this.strippedPartGroups[grp] !== 0) {
+        S.nodeDetached[i] = 2;
+        S.invMass[i] = 0;
+        S.vx[i] = 0; S.vy[i] = 0; S.vz[i] = 0;
+      } else if (S.nodeDetached[i] === 2) {
+        S.nodeDetached[i] = 0;
+        S.invMass[i] = S.mass[i] > 0 ? 1 / S.mass[i] : 0;
+      } else {
+        S.invMass[i] = S.mass[i] > 0 ? 1 / S.mass[i] : 0;
+      }
+    }
+    for (let b = 0; b < S.beamCount; b++) {
+      const aDet = this.strippedPartGroups[S.group[S.beamA[b]]] !== 0;
+      const bDet = this.strippedPartGroups[S.group[S.beamB[b]]] !== 0;
+      if (aDet || bDet) {
+        S.beamState[b] = 2;
+      } else if (S.beamState[b] === 2 && !(S.flags[b] & BEAM_BROKEN)) {
+        S.beamState[b] = 0;
+      }
+    }
+    for (let i = 0; i < this.parts.length; i++) {
+      const p = this.parts[i];
+      if (this.strippedPartGroups[p.group] !== 0) {
+        p.state = 'detached';
+      } else if (p.state === 'detached' && S.lastImpact < 0.1) {
+        p.state = 'attached';
+      }
+    }
+  }
+
+  private applySuspensionTuning(cfg: VehicleCustomization): void {
+    const s = cfg.suspension;
+    this.customRideHeight = Math.max(-0.06, Math.min(0.085, s.rideHeight || 0));
+    this.customFrontCamberRad = (Math.max(-10, Math.min(3, s.frontCamberDeg || 0)) * Math.PI) / 180;
+    this.customRearCamberRad = (Math.max(-10, Math.min(3, s.rearCamberDeg || 0)) * Math.PI) / 180;
+
+    const stiff = Math.max(0.60, Math.min(1.80, s.springStiffness || 1.0));
+    const bump = Math.max(0.50, Math.min(1.90, s.damperBump || 1.0));
+    const reb = Math.max(0.50, Math.min(1.90, s.damperRebound || 1.0));
+
+    this.springK = this.baseSpringK * stiff;
+    this.rearSpringK = this.baseRearSpringK * stiff;
+    this.frontAntiRoll = this.baseFrontAntiRoll * (0.7 + 0.3 * stiff);
+    this.rearAntiRoll = this.baseRearAntiRoll * (0.7 + 0.3 * stiff);
+    this.damperBump = this.baseDamperBump * bump;
+    this.rearDamperBump = this.baseRearDamperBump * bump;
+    this.damperRebound = this.baseDamperRebound * reb;
+    this.rearDamperRebound = this.baseRearDamperRebound * reb;
+
+    const frontWeightShare = this.baseFrontWeightShare;
+    const rearWeightShare = 1 - frontWeightShare;
+    this.restLen = this.suspTop + this.customRideHeight + (this.totalMass * 9.81 * frontWeightShare * 0.5) / this.springK;
+    this.rearRestLen = this.suspTop + this.customRideHeight + (this.totalMass * 9.81 * rearWeightShare * 0.5) / this.rearSpringK;
+    this.sMin = Math.max(0.018, this.baseSMin + Math.min(0, this.customRideHeight * 0.55));
+    this.sMax = this.baseSMax + Math.max(0, this.customRideHeight);
+  }
+
+  enterShowroomPose(stageY: number): void {
+    this.showroomPoseActive = true;
+    this.showroomStageY = stageY;
+    this.showroomBounceY = 0;
+    this.showroomBounceVel = 0;
+    this.showroomTurntableY = 0;
+    this.deformer.restore(this.restLocal);
+    this.applyStrippedPartsToSolver();
+    this.updateShowroomPose(0, 0);
+  }
+
+  exitShowroomPose(): void {
+    this.showroomPoseActive = false;
+    this.showroomBounceY = 0;
+    this.showroomBounceVel = 0;
+    this.updateFrame(this.solver.px, this.solver.py, this.solver.pz);
+  }
+
+  triggerShowroomBounce(): void {
+    this.showroomBounceVel = -0.92;
+  }
+
+  isShowroomBouncing(): boolean {
+    return Math.abs(this.showroomBounceY) > 0.0004 || Math.abs(this.showroomBounceVel) > 0.005;
+  }
+
+  updateShowroomPose(dt: number, yawRad: number): void {
+    this.showroomTurntableY = yawRad;
+    if (dt > 0) {
+      const safeDt = Math.min(0.033, dt);
+      const wheelMass = Math.max(150, this.totalMass * 0.25);
+      const damp = this.showroomBounceVel < 0 ? this.damperBump : this.damperRebound;
+      const acc = (-this.springK * this.showroomBounceY - damp * this.showroomBounceVel) / wheelMass;
+      this.showroomBounceVel += acc * safeDt;
+      this.showroomBounceY += this.showroomBounceVel * safeDt;
+      if (Math.abs(this.showroomBounceY) < 0.0004 && Math.abs(this.showroomBounceVel) < 0.005) {
+        this.showroomBounceY = 0;
+        this.showroomBounceVel = 0;
+      }
+    }
+
+    const rDelta = this.wheels[0].radius - this.baseWheelRadius[0];
+    const visualBodyLift = Math.max(-0.068, Math.min(0.095, this.customRideHeight + this.showroomBounceY)) + rDelta;
+    this.root.matrix.makeRotationY(yawRad);
+    this.root.matrix.setPosition(0, this.showroomStageY + visualBodyLift, 0);
+    this.root.matrixWorldNeedsUpdate = true;
+
+    for (let w = 0; w < 4; w++) {
+      const W = this.wheels[w];
+      const camberRad = W.front ? this.customFrontCamberRad : this.customRearCamberRad;
+      const camberZ = -camberRad * (W.left ? 1 : -1);
+      W.knuckle.position.set(W.hardLocal[0], W.radius - visualBodyLift, W.hardLocal[2]);
+      W.knuckle.scale.set(1, 1, 1);
+      W.knuckle.rotation.set(0, 0, camberZ);
+      W.spinner.rotation.x = 0;
+      this.wDispY[w] = -visualBodyLift;
+    }
+
+    this.engineMount.position.set(this.enginePivot[0], this.enginePivot[1], this.enginePivot[2]);
+    this.engineMount.rotation.set(0, 0, 0);
+    this.engineMount.scale.set(1, 1, 1);
+
+    for (let i = 0; i < this.animatedParts.length; i++) {
+      const p = this.animatedParts[i];
+      const wIdx = p.wheelIndex ?? 0;
+      const sgn = p.sideSign ?? 1;
+      switch (p.kind) {
+        case 'strut':
+          p.group.scale.set(1, Math.max(0.45, Math.min(1.45, (Math.max(0.08, p.span) - this.wDispY[wIdx]) / Math.max(0.08, p.span))), 1);
+          p.group.rotation.y = 0;
+          break;
+        case 'controlArm':
+        case 'tieRod':
+          p.group.position.set(p.pivot[0], p.pivot[1], p.pivot[2]);
+          p.group.rotation.z = sgn * Math.atan2(this.wDispY[wIdx], Math.max(0.08, p.span));
+          break;
+        case 'frontHub':
+          p.group.position.set(p.pivot[0], p.pivot[1] + this.wDispY[wIdx], p.pivot[2]);
+          p.group.rotation.set(0, 0, -(this.customFrontCamberRad) * (this.wheels[wIdx].left ? 1 : -1));
+          break;
+        case 'swayBar':
+          p.group.position.set(p.pivot[0], p.pivot[1] + 0.5 * (this.wDispY[0] + this.wDispY[1]) * 0.35, p.pivot[2]);
+          p.group.rotation.z = 0;
+          break;
+        case 'halfShaft':
+          p.group.rotation.z = sgn * Math.atan2(this.wDispY[wIdx], Math.max(0.10, p.span));
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
   // ================================================================ spawn / reset
 
   /** Teleport to (x, z) with heading `yaw`, optional initial speed. Allocation free, well under 2 ms. */
@@ -1517,6 +2049,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.deformer.restore(this.restLocal);
     for (let i = 0; i < this.src.parts.length; i++) {
       this.src.parts[i].mesh.frustumCulled = true;
+      this.src.parts[i].mesh.visible = this.strippedPartGroups[this.src.parts[i].group] === 0;
+    }
+    if (this.spoilerGroup) {
+      this.spoilerGroup.visible = this.strippedPartGroups[DeformGroup.Trunk] === 0;
     }
     this.glass.reset();
     this.fluids.reset();
@@ -1564,7 +2100,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       ap.group.scale.set(1, 1, 1);
       if (ap.innerGroup) ap.innerGroup.rotation.set(0, 0, 0);
     }
-    const initOmega = lateral ? 0 : safeSpeed / Math.max(0.25, this.profile.wheelRadius);
+    const initOmega = lateral ? 0 : safeSpeed / Math.max(0.25, this.wheels[0]?.radius ?? this.profile.wheelRadius);
     for (const w of this.wheels) {
       w.s = this.suspTop; w.sPrev = this.suspTop; w.spin = 0; w.omega = initOmega; w.steer = 0; w.contact = false;
       w.slip = 0; w.slipRatio = 0; w.combinedSlip = 0; w.camberDyn = 0; w.hasPrevSkid = false;
@@ -1593,6 +2129,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.escActive = false;
     this.tireSmokeTimer = 0;
     for (const p of this.parts) p.state = 'attached';
+    this.applyStrippedPartsToSolver();
     resetDetachedPartPool(this.detachedPool);
     this.doorAngle.fill(0);
     this.doorAngVel.fill(0);
@@ -2231,7 +2768,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
 
     // ---- Roll-Over Initiation & Barrel-Roll Angular Momentum (zero-GC, strictly gated)
-    const cgH = 0.54;
+    const cgH = Math.max(0.38, 0.54 + this.customRideHeight * 1.15);
     if (Yy > 0.25 && this.autopilotSpeed === 0) {
       const leftGrounded = (this.wheels[0].contact ? 1 : 0) + (this.wheels[2].contact ? 1 : 0);
       const rightGrounded = (this.wheels[1].contact ? 1 : 0) + (this.wheels[3].contact ? 1 : 0);
@@ -2340,8 +2877,14 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const vLong = avx * fwx + avy * fwy + avz * fwz;
       const vLat = avx * lx + avy * ly + avz * lz;
 
-      // Base grip, camber/damage/flat multipliers, plus front/rear balance & progressive drift breakaway
-      const camberBite = 1 + Math.min(0.05, Math.abs(W.camberDyn) * 0.40);
+      // Base grip, static+dynamic camber, damage/flat multipliers, plus off-road loose-surface boost
+      const staticCamberRad = W.front ? this.customFrontCamberRad : this.customRearCamberRad;
+      const staticCamberLat = staticCamberRad <= 0
+        ? (Math.abs(staticCamberRad) <= 0.078
+            ? 1 + Math.min(0.06, Math.abs(staticCamberRad) * 0.82)
+            : 1 - Math.min(0.16, (Math.abs(staticCamberRad) - 0.078) * 1.85))
+        : 1 - Math.min(0.12, staticCamberRad * 2.1);
+      const camberBite = (1 + Math.min(0.05, Math.abs(W.camberDyn) * 0.40)) * staticCamberLat;
       const camberPenalty = 1 - Math.min(0.32, Math.abs(W.bentCamber) * 0.75);
       const flatPenalty = 1 - W.tyreFlat * 0.44;
       const axleGripBias = W.front ? H.frontLateralGrip : H.rearLateralGrip;
@@ -2375,7 +2918,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         rearGripScale = Math.min(hbLatScale, kineticScale);
       }
 
-      const muEffBase = this.tireMu * gmu * wetGrip * camberBite * camberPenalty * flatPenalty;
+      const effGmu = this.looseSurfaceGripBonus > 0 && gmu < 0.99
+        ? Math.min(1.08, gmu + (1.0 - gmu) * this.looseSurfaceGripBonus + 0.08 * this.looseSurfaceGripBonus)
+        : gmu;
+      const effWetGrip = this.looseSurfaceGripBonus > 0
+        ? Math.min(1.0, wetGrip + (1 - wetGrip) * this.looseSurfaceGripBonus * 0.80)
+        : wetGrip;
+      const muEffBase = this.tireMu * effGmu * effWetGrip * camberBite * camberPenalty * flatPenalty;
       const Fmax = muEffBase * FzTire * loadSensitivity;
       const FmaxLatBase = Fmax * axleGripBias * rearGripScale;
 
@@ -4766,7 +5315,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const axleWobble = this.axleDmg[w] > 0.15 ? Math.sin(Wh.spin) * this.axleDmg[w] * 0.14 : 0;
       const flatWobble = Wh.tyreFlat > 0.12 ? Math.sin(Wh.spin * 2) * Wh.tyreFlat * 0.055 : 0;
       const wobble = axleWobble + flatWobble;
-      Wh.knuckle.rotation.set(0, Wh.steer + wobble * 0.65, (Wh.left ? -Wh.bentCamber : Wh.bentCamber) + Wh.camberDyn + wobble);
+      const staticCamberZ = -(Wh.front ? this.customFrontCamberRad : this.customRearCamberRad) * (Wh.left ? 1 : -1);
+      Wh.knuckle.rotation.set(0, Wh.steer + wobble * 0.65, (Wh.left ? -Wh.bentCamber : Wh.bentCamber) + Wh.camberDyn + staticCamberZ + wobble);
     }
     if (this.animatedParts.length > 0) {
       if (this.replayBrakeOverride < 0) {
@@ -5199,6 +5749,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   }
 
   dispose(): void {
+    this.liveryRenderer?.dispose();
+    this.liveryRenderer = null;
+    this.customWheelSet?.dispose();
+    this.customWheelSet = null;
     this.tailHaloMat.dispose();
     this.root.removeFromParent();
     this.glass.dispose();
@@ -5266,6 +5820,7 @@ export function createProceduralVehicleSource(
     parts,
     wheels: null,
     materials,
+    paintMaterials: [materials.paint],
     dispose() {
       for (const m of Object.values(materials) as Material[]) m.dispose();
     },

@@ -1,8 +1,8 @@
 import {
-  ACESFilmicToneMapping, BackSide, BufferAttribute, BufferGeometry, CanvasTexture, Color, CubeCamera, DirectionalLight, FogExp2,
-  HemisphereLight, LinearMipmapLinearFilter, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D,
-  PCFSoftShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, Quaternion, Scene, ShaderMaterial, SphereGeometry, SRGBColorSpace,
-  Texture, Vector3, WebGLCubeRenderTarget, WebGLRenderer, WebGLRenderTarget,
+  ACESFilmicToneMapping, BackSide, BufferAttribute, BufferGeometry, CanvasTexture, CircleGeometry, Color, CubeCamera, CylinderGeometry, DirectionalLight, FogExp2,
+  Group, HemisphereLight, LinearMipmapLinearFilter, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D,
+  PCFSoftShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, PointLight, Quaternion, Scene, ShaderMaterial, SphereGeometry, SRGBColorSpace,
+  Texture, TorusGeometry, Vector3, WebGLCubeRenderTarget, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { getSharedGltfLoader } from './SharedGltfLoader';
@@ -23,6 +23,7 @@ import { loadSavedCarBuffer, saveUploadedCarGLB, setLastSelectedCarId } from './
 import type { SkinningWorkerPartInput, SkinningWorkerRequest, SkinningWorkerResponse } from './skinningWorker';
 import { BEAM_BROKEN } from './SoftBodySolver';
 import type { SimulatorSettings } from '../types/settings';
+import { loadVehicleCustomization, type VehicleCustomization } from '../types/customization';
 import { SoundEngine } from './SoundEngine';
 import { ReplayRecorder, type ReplayUIState } from './ReplayRecorder';
 export type { ReplayUIState };
@@ -48,6 +49,8 @@ import {
  */
 
 export type CameraMode = 'chase' | 'interior' | 'orbit' | 'hood' | 'bumper' | 'freecam';
+export type ShowroomCameraFocus = 'hero' | 'wheels' | 'stance' | 'rear' | 'top';
+export const SHOWROOM_STAGE_Y = -140;
 
 export interface CarOption {
   id: string;
@@ -263,6 +266,26 @@ export class EngineCore {
   private lastReflZ = NaN;
   private lastReflRain = -1;
   private readonly tmpPaintColor = new Color();
+
+  // Live 3D Car Showroom state (studio turntable at y = SHOWROOM_STAGE_Y)
+  private showroomMode = false;
+  private showroomGroup: Group | null = null;
+  private showroomTurntable: Mesh | null = null;
+  private showroomFloorTex: CanvasTexture | null = null;
+  private showroomTurntableYaw = 0;
+  private showroomAutoRotate = false;
+  private showroomTargetYaw = 0.62;
+  private showroomTargetPitch = 0.21;
+  private showroomTargetDist = 5.05;
+  private showroomLookX = 0;
+  private showroomLookY = SHOWROOM_STAGE_Y + 0.62;
+  private showroomLookZ = 0.15;
+  private showroomTweenActive = false;
+  private showroomSavedFog: FogExp2 | null = null;
+  private showroomSavedSkyVis = true;
+  private showroomSavedShadowsEnabled = false;
+  private readonly showroomBgCol = new Color(0x0b0f17);
+  private customizationByCar: Record<string, VehicleCustomization> = {};
 
   constructor(container: HTMLElement, onStats?: (s: EngineStats) => void) {
     this.container = container;
@@ -720,7 +743,7 @@ export class EngineCore {
   // ================================================================ loop
 
   private step(dt: number): void {
-    if (this.replay.active) return;
+    if (this.replay.active || this.showroomMode) return;
     this.arena.updateDynamic(dt, this.vehicle.solver);
     this.vehicle.step(dt);
     if (!this.menuDemoMode) {
@@ -746,66 +769,81 @@ export class EngineCore {
     Scratch.pool.reset();
     // Smooth live Day <-> Dusk <-> Night sky transition (runs smoothly even behind Settings!)
     const dtClamp = Math.min(0.05, Math.max(0.012, frameDt));
-    let moodTransitioning = false;
-    if (Math.abs(this.nightFactor - this.nightTarget) > 0.002) {
-      const stepN = dtClamp * 0.55;
-      if (this.nightFactor < this.nightTarget) {
-        this.nightFactor = Math.min(this.nightTarget, this.nightFactor + stepN);
-      } else {
-        this.nightFactor = Math.max(this.nightTarget, this.nightFactor - stepN);
+    if (this.showroomMode) {
+      if (this.showroomAutoRotate && !this.isPointerDown) {
+        this.showroomTurntableYaw += dtClamp * 0.24;
+        this.renderDirty = true;
       }
-      if (Math.abs(this.nightFactor - this.nightTarget) <= 0.002) {
-        this.nightFactor = this.nightTarget;
-        this.mobileReflBaked = false;
+      if (this.showroomTurntable) {
+        this.showroomTurntable.rotation.y = this.showroomTurntableYaw;
       }
-      moodTransitioning = true;
+      if (this.vehicle.isShowroomBouncing()) {
+        this.renderDirty = true;
+      }
+      this.vehicle.updateShowroomPose(dtClamp, this.showroomTurntableYaw);
+      if (this.showroomTweenActive) this.renderDirty = true;
+    } else {
+      let moodTransitioning = false;
+      if (Math.abs(this.nightFactor - this.nightTarget) > 0.002) {
+        const stepN = dtClamp * 0.55;
+        if (this.nightFactor < this.nightTarget) {
+          this.nightFactor = Math.min(this.nightTarget, this.nightFactor + stepN);
+        } else {
+          this.nightFactor = Math.max(this.nightTarget, this.nightFactor - stepN);
+        }
+        if (Math.abs(this.nightFactor - this.nightTarget) <= 0.002) {
+          this.nightFactor = this.nightTarget;
+          this.mobileReflBaked = false;
+        }
+        moodTransitioning = true;
+      }
+      // Smooth live Clear <-> Fog atmospheric transition (~2.8 s cinematic roll-in/out)
+      if (Math.abs(this.fogFactor - this.fogTarget) > 0.002) {
+        const stepF = dtClamp * 0.36;
+        if (this.fogFactor < this.fogTarget) {
+          this.fogFactor = Math.min(this.fogTarget, this.fogFactor + stepF);
+        } else {
+          this.fogFactor = Math.max(this.fogTarget, this.fogFactor - stepF);
+        }
+        if (Math.abs(this.fogFactor - this.fogTarget) <= 0.002) {
+          this.fogFactor = this.fogTarget;
+        }
+        moodTransitioning = true;
+      }
+      if (moodTransitioning) {
+        // Subtle misty road dampness when fog is active without rain
+        if (!this.rain.isActive()) {
+          const mistWet = this.fogFactor * 0.16;
+          this.arena.setWetness(mistWet);
+          this.vehicle.wetness = mistWet;
+        }
+        this.applyLightingMood(this.rain.intensity);
+        this.renderDirty = true;
+      }
+      if (this.replay.active) {
+        const S = this.vehicle.solver;
+        const meta = this.replay.stepPlayback(
+          frameDt,
+          S.px,
+          S.py,
+          S.pz,
+          this.applyReplayWheelsLerpBound,
+          this.applyReplayPartsBound,
+        );
+        S.snapshotStepStart();
+        this.vehicle.setReplayMotion(meta.speed, meta.rpm, meta.brake);
+        this.vehicle.render(1, 0);
+        this.renderDirty = true;
+      } else if (!this.loop.paused || this.renderDirty) {
+        this.skyUniforms.uTime.value += frameDt;
+        this.vehicle.render(alpha, frameDt);
+      }
     }
-    // Smooth live Clear <-> Fog atmospheric transition (~2.8 s cinematic roll-in/out)
-    if (Math.abs(this.fogFactor - this.fogTarget) > 0.002) {
-      const stepF = dtClamp * 0.36;
-      if (this.fogFactor < this.fogTarget) {
-        this.fogFactor = Math.min(this.fogTarget, this.fogFactor + stepF);
-      } else {
-        this.fogFactor = Math.max(this.fogTarget, this.fogFactor - stepF);
-      }
-      if (Math.abs(this.fogFactor - this.fogTarget) <= 0.002) {
-        this.fogFactor = this.fogTarget;
-      }
-      moodTransitioning = true;
-    }
-    if (moodTransitioning) {
-      // Subtle misty road dampness when fog is active without rain
-      if (!this.rain.isActive()) {
-        const mistWet = this.fogFactor * 0.16;
-        this.arena.setWetness(mistWet);
-        this.vehicle.wetness = mistWet;
-      }
-      this.applyLightingMood(this.rain.intensity);
-      this.renderDirty = true;
-    }
-    if (this.replay.active) {
-      const S = this.vehicle.solver;
-      const meta = this.replay.stepPlayback(
-        frameDt,
-        S.px,
-        S.py,
-        S.pz,
-        this.applyReplayWheelsLerpBound,
-        this.applyReplayPartsBound,
-      );
-      S.snapshotStepStart();
-      this.vehicle.setReplayMotion(meta.speed, meta.rpm, meta.brake);
-      this.vehicle.render(1, 0);
-      this.renderDirty = true;
-    } else if (!this.loop.paused || this.renderDirty) {
-      this.skyUniforms.uTime.value += frameDt;
-      this.vehicle.render(alpha, frameDt);
-    }
-    this.updateCamera(frameDt);
-    if (this.showLattice) this.updateLatticeOverlay();
+    this.updateCamera(dtClamp);
+    if (this.showLattice && !this.showroomMode) this.updateLatticeOverlay();
 
     // Smooth cinematic orbit when Main Menu demo mode is active
-    if (this.menuDemoMode) {
+    if (this.menuDemoMode && !this.showroomMode) {
       this.orbitYaw += frameDt * 0.24;
       this.orbitPitch = 0.22;
       this.orbitDist = 5.6;
@@ -814,9 +852,9 @@ export class EngineCore {
     }
 
     // Smooth rain/wetness transition & active rain simulation (runs smoothly even while Settings is open!)
-    const rainActive = this.rain.isActive();
-    const rainTransitioning = Math.abs(this.rain.intensity - this.rain.targetIntensity) > 0.002 || (this.rain.targetIntensity === 0 && this.rain.wetness > 0.002);
-    if (!this.loop.paused || rainActive || rainTransitioning) {
+    const rainActive = !this.showroomMode && this.rain.isActive();
+    const rainTransitioning = !this.showroomMode && (Math.abs(this.rain.intensity - this.rain.targetIntensity) > 0.002 || (this.rain.targetIntensity === 0 && this.rain.wetness > 0.002));
+    if (!this.showroomMode && (!this.loop.paused || rainActive || rainTransitioning)) {
       this.updateWeather(dtClamp);
       if (rainActive || rainTransitioning) this.renderDirty = true;
     }
@@ -838,7 +876,7 @@ export class EngineCore {
 
     // Smooth dynamic resolution scaling (caps pixelRatio <= 0.85 mobile phone, <= 1.0 4GB tablet, <= 1.5 desktop)
     this.dynamicPRCooldown -= frameDt;
-    if (this.dynamicPRCooldown <= 0 && !this.menuDemoMode && (this.currentSettings?.resolutionMode ?? 'medium') === 'medium') {
+    if (this.dynamicPRCooldown <= 0 && !this.menuDemoMode && !this.showroomMode && (this.currentSettings?.resolutionMode ?? 'medium') === 'medium') {
       const fms = this.loop.frameMs;
       const dpr = window.devicePixelRatio || 1;
       const maxPR = this.isMobilePhone ? Math.min(dpr, 0.85) : this.constrained ? Math.min(dpr, 1.0) : Math.min(dpr, 1.5);
@@ -864,6 +902,7 @@ export class EngineCore {
       : (FRefl[0] - this.lastReflX) * (FRefl[0] - this.lastReflX) + (FRefl[2] - this.lastReflZ) * (FRefl[2] - this.lastReflZ);
     const reflWeatherChanged = Math.abs(this.rain.intensity - this.lastReflRain) > 0.08;
     const shouldUpdateRefl =
+      !this.showroomMode &&
       this.reflectionQuality !== 'off' &&
       (this.isMobilePhone
         ? this.reflectionQuality === 'high'
@@ -930,7 +969,7 @@ export class EngineCore {
     const liveTel = this.vehicle.updateTelemetry();
     const FNow = this.vehicle.getFrame();
     this.arena.updateRadarDisplay(FNow[0], FNow[2], liveTel.speedKmh);
-    this.sound.update(liveTel, frameDt, this.loop.paused || this.menuDemoMode, this.loop.timeScale);
+    this.sound.update(liveTel, frameDt, this.loop.paused || this.menuDemoMode || this.showroomMode, this.loop.timeScale);
 
     // Full frame-rate direct DOM HUD update (needles, speed, RPM, gear — zero React reconciliation!)
     if (this.onHudFrame) {
@@ -1064,6 +1103,296 @@ export class EngineCore {
     if (!active) {
       this.userDragTimer = 0;
     }
+  }
+
+  private ensureShowroomStage(): void {
+    if (this.showroomGroup) return;
+    const g = new Group();
+    g.name = 'flexwebShowroomStage';
+
+    const domeMat = new MeshBasicMaterial({ color: 0x0b0f17, side: BackSide, toneMapped: false });
+    const dome = new Mesh(new SphereGeometry(28, 28, 16), domeMat);
+    dome.position.set(0, SHOWROOM_STAGE_Y + 4, 0);
+    g.add(dome);
+
+    if (typeof document !== 'undefined') {
+      const cv = document.createElement('canvas');
+      cv.width = 512;
+      cv.height = 512;
+      const ctx = cv.getContext('2d');
+      if (ctx) {
+        const grad = ctx.createRadialGradient(256, 256, 18, 256, 256, 250);
+        grad.addColorStop(0.0, '#273042');
+        grad.addColorStop(0.36, '#141925');
+        grad.addColorStop(0.74, '#0c1018');
+        grad.addColorStop(1.0, '#090c12');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 512, 512);
+
+        ctx.strokeStyle = 'rgba(245, 158, 11, 0.22)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(256, 256, 128, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(256, 256, 178, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      this.showroomFloorTex = new CanvasTexture(cv);
+      this.showroomFloorTex.colorSpace = SRGBColorSpace;
+    }
+
+    const floorMat = new MeshStandardMaterial({
+      color: 0xffffff,
+      map: this.showroomFloorTex,
+      roughness: 0.42,
+      metalness: 0.25,
+      envMapIntensity: 0.75,
+    });
+    const studioFloor = new Mesh(new CircleGeometry(22, 48), floorMat);
+    studioFloor.rotation.x = -Math.PI / 2;
+    studioFloor.position.set(0, SHOWROOM_STAGE_Y - 0.002, 0);
+    studioFloor.receiveShadow = true;
+    g.add(studioFloor);
+
+    const plinthMat = new MeshStandardMaterial({
+      color: 0x161a22,
+      roughness: 0.34,
+      metalness: 0.72,
+      envMapIntensity: 1.15,
+    });
+    const turntable = new Mesh(new CylinderGeometry(3.10, 3.24, 0.06, 48), plinthMat);
+    turntable.position.set(0, SHOWROOM_STAGE_Y + 0.03, 0);
+    turntable.receiveShadow = true;
+    const rimMat = new MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.78,
+      roughness: 0.28,
+      metalness: 0.4,
+    });
+    const rimRing = new Mesh(new TorusGeometry(3.12, 0.014, 8, 64), rimMat);
+    rimRing.rotation.x = Math.PI / 2;
+    rimRing.position.y = 0.028;
+    turntable.add(rimRing);
+    g.add(turntable);
+    this.showroomTurntable = turntable;
+
+    const rimLight = new DirectionalLight(0x9ec5ff, 1.45);
+    rimLight.position.set(-7.5, SHOWROOM_STAGE_Y + 5.8, -8.2);
+    rimLight.target.position.set(0, SHOWROOM_STAGE_Y + 0.5, 0);
+    rimLight.castShadow = false;
+    g.add(rimLight);
+    g.add(rimLight.target);
+
+    const wheelFill = new PointLight(0xffe8cc, 0.90, 14);
+    wheelFill.position.set(3.8, SHOWROOM_STAGE_Y + 1.15, 4.2);
+    wheelFill.castShadow = false;
+    g.add(wheelFill);
+
+    g.visible = false;
+    this.scene.add(g);
+    this.showroomGroup = g;
+  }
+
+  setShowroomMode(enabled: boolean): void {
+    if (enabled) {
+      this.ensureShowroomStage();
+      if (!this.showroomMode) {
+        this.showroomSavedFog = this.scene.fog as FogExp2 | null;
+        this.showroomSavedSkyVis = this.skyDome.visible;
+        this.showroomSavedShadowsEnabled = this.renderer.shadowMap.enabled;
+      }
+      this.showroomMode = true;
+      if (this.showroomGroup) this.showroomGroup.visible = true;
+      this.scene.fog = null;
+      if (this.scene.background instanceof Color) this.scene.background.copy(this.showroomBgCol);
+      this.scene.environment = this.studioEnvRT.texture;
+      this.skyDome.visible = false;
+      if (this.blobShadow) this.blobShadow.visible = false;
+      if (this.latticeLines) this.latticeLines.visible = false;
+      this.vehicle.fluids.group.visible = false;
+      this.vehicle.root.visible = true;
+      this.vehicle.glass.mesh.visible = true;
+
+      this.dirLight.intensity = 2.05;
+      this.dirLight.color.setHex(0xfff7ed);
+      this.hemiLight.intensity = 0.78;
+      this.hemiLight.color.setHex(0xdbeafe);
+      this.renderer.toneMappingExposure = 1.08;
+      this.dirLight.shadow.camera.left = -4.4;
+      this.dirLight.shadow.camera.right = 4.4;
+      this.dirLight.shadow.camera.top = 4.4;
+      this.dirLight.shadow.camera.bottom = -4.4;
+      this.dirLight.shadow.camera.updateProjectionMatrix();
+
+      this.showroomTurntableYaw = 0;
+      if (this.showroomTurntable) this.showroomTurntable.rotation.y = 0;
+      this.applySavedCustomizationForCar(this.activeCarId);
+      this.vehicle.enterShowroomPose(SHOWROOM_STAGE_Y + 0.06);
+      this.setShowroomCameraFocus('hero', true);
+      this.camera.fov = 42;
+      this.camera.updateProjectionMatrix();
+      this.renderer.shadowMap.needsUpdate = true;
+      this.renderDirty = true;
+    } else if (this.showroomMode) {
+      this.showroomMode = false;
+      if (this.showroomGroup) this.showroomGroup.visible = false;
+      this.vehicle.exitShowroomPose();
+      this.vehicle.fluids.group.visible = true;
+      this.scene.fog = this.showroomSavedFog;
+      this.skyDome.visible = this.showroomSavedSkyVis;
+
+      const d = 12.5;
+      this.dirLight.shadow.camera.left = -d;
+      this.dirLight.shadow.camera.right = d;
+      this.dirLight.shadow.camera.top = d;
+      this.dirLight.shadow.camera.bottom = -d;
+      this.dirLight.shadow.camera.updateProjectionMatrix();
+
+      this.applyLightingMood(this.rain.intensity);
+      if (this.isMobilePhone) {
+        this.scene.environment = this.studioEnvRT.texture;
+      } else if (this.reflectionQuality === 'off') {
+        this.scene.environment = null;
+      } else {
+        this.scene.environment = (this.envRT ?? this.studioEnvRT).texture;
+      }
+      if (this.latticeLines) this.latticeLines.visible = this.showLattice;
+      const useBlob =
+        (this.isMobilePhone ||
+          this.currentSettings?.shadowQuality === 'off' ||
+          this.currentSettings?.resolutionMode === 'low') &&
+        this.currentSettings?.shadowQuality !== 'off';
+      this.ensureBlobShadow(Boolean(useBlob));
+
+      this.camera.fov = 62;
+      this.camera.updateProjectionMatrix();
+      this.userDragTimer = 0;
+      this.lastShadowX = Number.NaN;
+      this.mobileReflBaked = false;
+      this.renderer.shadowMap.enabled = this.showroomSavedShadowsEnabled || this.renderer.shadowMap.enabled;
+      this.renderer.shadowMap.needsUpdate = true;
+      this.renderDirty = true;
+    }
+  }
+
+  setShowroomCameraFocus(focus: ShowroomCameraFocus, instant = false): void {
+    switch (focus) {
+      case 'wheels':
+        this.showroomTargetYaw = 1.28;
+        this.showroomTargetPitch = 0.14;
+        this.showroomTargetDist = 4.05;
+        this.showroomLookX = 0;
+        this.showroomLookY = SHOWROOM_STAGE_Y + 0.42;
+        this.showroomLookZ = 0.50;
+        break;
+      case 'stance':
+        this.showroomTargetYaw = 1.48;
+        this.showroomTargetPitch = 0.08;
+        this.showroomTargetDist = 4.55;
+        this.showroomLookX = 0;
+        this.showroomLookY = SHOWROOM_STAGE_Y + 0.46;
+        this.showroomLookZ = 0.0;
+        break;
+      case 'rear':
+        this.showroomTargetYaw = 2.62;
+        this.showroomTargetPitch = 0.22;
+        this.showroomTargetDist = 4.95;
+        this.showroomLookX = 0;
+        this.showroomLookY = SHOWROOM_STAGE_Y + 0.62;
+        this.showroomLookZ = -0.20;
+        break;
+      case 'top':
+        this.showroomTargetYaw = 0.35;
+        this.showroomTargetPitch = 0.92;
+        this.showroomTargetDist = 5.65;
+        this.showroomLookX = 0;
+        this.showroomLookY = SHOWROOM_STAGE_Y + 0.50;
+        this.showroomLookZ = 0.0;
+        break;
+      case 'hero':
+      default:
+        this.showroomTargetYaw = 0.62;
+        this.showroomTargetPitch = 0.21;
+        this.showroomTargetDist = 5.05;
+        this.showroomLookX = 0;
+        this.showroomLookY = SHOWROOM_STAGE_Y + 0.60;
+        this.showroomLookZ = 0.15;
+        break;
+    }
+    if (instant) {
+      this.orbitYaw = this.showroomTargetYaw;
+      this.orbitPitch = this.showroomTargetPitch;
+      this.orbitDist = this.showroomTargetDist;
+      const cp = Math.cos(this.orbitPitch), sp = Math.sin(this.orbitPitch);
+      const cy = Math.cos(this.orbitYaw), sy = Math.sin(this.orbitYaw);
+      this.camLook.set(this.showroomLookX, this.showroomLookY, this.showroomLookZ);
+      this.camPos.set(
+        this.showroomLookX + this.orbitDist * cp * sy,
+        Math.max(SHOWROOM_STAGE_Y + 0.22, this.showroomLookY + this.orbitDist * sp),
+        this.showroomLookZ + this.orbitDist * cp * cy,
+      );
+      this.camera.position.copy(this.camPos);
+      this.camera.up.set(0, 1, 0);
+      this.camera.lookAt(this.camLook);
+      this.showroomTweenActive = false;
+    } else {
+      this.showroomTweenActive = true;
+    }
+    this.renderDirty = true;
+  }
+
+  setShowroomAutoRotate(enabled: boolean): void {
+    this.showroomAutoRotate = enabled;
+    this.renderDirty = true;
+  }
+
+  resetShowroomCamera(): void {
+    this.showroomTurntableYaw = 0;
+    if (this.showroomTurntable) this.showroomTurntable.rotation.y = 0;
+    this.setShowroomCameraFocus('hero', false);
+  }
+
+  triggerShowroomBounce(): void {
+    if (!this.showroomMode) return;
+    this.vehicle.triggerShowroomBounce();
+    this.renderDirty = true;
+  }
+
+  getVehicleMassKg(): number {
+    return Math.round(this.vehicle.totalMass);
+  }
+
+  applyVehicleCustomization(cfg: VehicleCustomization, targetCarId?: string): void {
+    const carId = targetCarId || this.activeCarId;
+    this.customizationByCar[carId] = cfg;
+    const hexNum = parseInt(cfg.paint.colorHex.replace('#', ''), 16);
+    if (Number.isFinite(hexNum)) {
+      this.paintByCar[carId] = hexNum;
+    }
+    if (carId === this.activeCarId) {
+      this.vehicle.applyCustomization(cfg, this.isMobilePhone || this.constrained);
+      if (this.showroomMode) {
+        this.vehicle.updateShowroomPose(0, this.showroomTurntableYaw);
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+      this.renderDirty = true;
+    }
+  }
+
+  private applySavedCustomizationForCar(carId: string, fallbackPaintHex?: number): void {
+    let cfg = this.customizationByCar[carId];
+    if (!cfg) {
+      const legacyHex = this.paintByCar[carId] ?? fallbackPaintHex;
+      const fallbackStr = legacyHex !== undefined ? `#${legacyHex.toString(16).padStart(6, '0')}` : '#8e969d';
+      cfg = loadVehicleCustomization(carId, fallbackStr);
+      this.customizationByCar[carId] = cfg;
+    }
+    this.vehicle.applyCustomization(cfg, this.isMobilePhone || this.constrained);
   }
 
   setOverheadMapMode(active: boolean): void {
@@ -1300,6 +1629,45 @@ export class EngineCore {
   // ================================================================ camera
 
   private updateCamera(dt: number): void {
+    if (this.showroomMode) {
+      this.camera.up.set(0, 1, 0);
+      const safeDt = Math.min(0.05, Math.max(0.004, dt));
+      if (this.showroomTweenActive) {
+        const tk = 1 - Math.exp(-8.5 * safeDt);
+        // Shortest angular interpolation on yaw
+        let dYaw = this.showroomTargetYaw - this.orbitYaw;
+        while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+        while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+        this.orbitYaw += dYaw * tk;
+        this.orbitPitch += (this.showroomTargetPitch - this.orbitPitch) * tk;
+        this.orbitDist += (this.showroomTargetDist - this.orbitDist) * tk;
+        if (
+          Math.abs(dYaw) < 0.005 &&
+          Math.abs(this.showroomTargetPitch - this.orbitPitch) < 0.004 &&
+          Math.abs(this.showroomTargetDist - this.orbitDist) < 0.015
+        ) {
+          this.orbitYaw = this.showroomTargetYaw;
+          this.orbitPitch = this.showroomTargetPitch;
+          this.orbitDist = this.showroomTargetDist;
+          this.showroomTweenActive = false;
+        }
+      }
+      const targetLook = Scratch.v0.set(this.showroomLookX, this.showroomLookY, this.showroomLookZ);
+      const lk = 1 - Math.exp(-10.0 * safeDt);
+      this.camLook.lerp(targetLook, lk);
+      const cp = Math.cos(this.orbitPitch), sp = Math.sin(this.orbitPitch);
+      const cy = Math.cos(this.orbitYaw), sy = Math.sin(this.orbitYaw);
+      const desired = Scratch.v1.set(
+        this.camLook.x + this.orbitDist * cp * sy,
+        Math.max(SHOWROOM_STAGE_Y + 0.18, this.camLook.y + this.orbitDist * sp),
+        this.camLook.z + this.orbitDist * cp * cy,
+      );
+      this.camPos.lerp(desired, lk);
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camLook);
+      return;
+    }
+
     if (this.overheadMapMode) {
       this.camera.up.set(0, 1, 0);
       const mapPos = Scratch.v0.set(this.mapPanX, this.mapZoomY, this.mapPanZ - this.mapZoomY * 0.08);
@@ -1551,6 +1919,19 @@ export class EngineCore {
   private lastShadowYaw = Number.NaN;
 
   private updateShadowLight(): void {
+    if (this.showroomMode) {
+      if (this.blobShadow) this.blobShadow.visible = false;
+      if (!this.renderer.shadowMap.enabled) return;
+      this.dirLight.position.set(5.5, SHOWROOM_STAGE_Y + 9.2, 6.2);
+      this.dirLight.target.position.set(0, SHOWROOM_STAGE_Y + 0.4, 0);
+      this.dirLight.updateMatrixWorld();
+      this.dirLight.target.updateMatrixWorld();
+      if (this.renderDirty || this.showroomAutoRotate || this.vehicle.isShowroomBouncing()) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+      return;
+    }
+
     const F = this.vehicle.getFrame();
     const ox = F[0], oy = F[1], oz = F[2];
     const yaw = Math.atan2(F[9], F[11]);
@@ -1848,6 +2229,16 @@ export class EngineCore {
       this.renderer.render(this.scene, this.camera);
     }
     this.paintByCar[carId] = hex;
+    const cachedCfg = this.customizationByCar[carId];
+    if (cachedCfg) {
+      cachedCfg.paint.colorHex = `#${hex.toString(16).padStart(6, '0')}`;
+      const hasLivery = cachedCfg.livery.pattern !== 'none' || cachedCfg.livery.layers.length > 0;
+      if (carId === this.activeCarId && hasLivery) {
+        this.vehicle.applyCustomization(cachedCfg, this.isMobilePhone || this.constrained);
+        this.renderDirty = true;
+        this.renderer.render(this.scene, this.camera);
+      }
+    }
     writePersistedSettings({ paintByCar: { [carId]: hex } });
   }
 
@@ -1875,9 +2266,12 @@ export class EngineCore {
     if (!option.url && !option.savedInDB && !isRemote && this.activeCarId.startsWith('builtin-') && option.id.startsWith('builtin-')) {
       this.activeCarId = option.id;
       setLastSelectedCarId(option.id);
-      const savedHex = this.paintByCar[option.id] ?? option.paint;
-      if (savedHex !== undefined) this.setPaintColor(savedHex, option.id);
+      this.applySavedCustomizationForCar(option.id, this.paintByCar[option.id] ?? option.paint);
       this.reset(0, 0, 0, 0);
+      if (this.showroomMode) {
+        this.vehicle.fluids.group.visible = false;
+        this.vehicle.enterShowroomPose(SHOWROOM_STAGE_Y + 0.06);
+      }
       return;
     }
 
@@ -1888,7 +2282,7 @@ export class EngineCore {
       const src = createProceduralVehicleSource(option.name, this.paintByCar[option.id] ?? option.paint ?? 0x8e969d);
       this.activeCarId = option.id;
       setLastSelectedCarId(option.id);
-      this.replaceActiveVehicle(src);
+      this.replaceActiveVehicle(src, option.paint);
       onProgress?.('Ready', 100);
       return;
     }
@@ -1904,11 +2298,14 @@ export class EngineCore {
       if (!this.vehicle.fluids.group.parent) this.scene.add(this.vehicle.fluids.group);
       this.vehicle.root.visible = true;
       this.vehicle.glass.mesh.visible = true;
-      this.vehicle.fluids.group.visible = true;
+      this.vehicle.fluids.group.visible = !this.showroomMode;
       this.vehicle.headlightsOn = this.headlightsOn;
-      const savedHex = this.paintByCar[option.id] ?? option.paint;
-      if (savedHex !== undefined) this.setPaintColor(savedHex, option.id);
+      this.applySavedCustomizationForCar(option.id, this.paintByCar[option.id] ?? option.paint);
       this.reset(0, 0, 0, 0);
+      if (this.showroomMode) {
+        this.vehicle.fluids.group.visible = false;
+        this.vehicle.enterShowroomPose(SHOWROOM_STAGE_Y + 0.06);
+      }
       this.vehicle.render(1, 0);
       this.renderer.render(this.scene, this.camera);
       onProgress?.('Vehicle Spawned', 100);
@@ -1930,7 +2327,7 @@ export class EngineCore {
       this.vehicle.solver.substeps = this.loop.maxSubstepsPerFrame;
       this.vehicle.root.visible = true;
       this.vehicle.glass.mesh.visible = true;
-      this.vehicle.fluids.group.visible = true;
+      this.vehicle.fluids.group.visible = !this.showroomMode;
       this.vehicle.headlightsOn = this.headlightsOn;
       if (this.currentSettings) {
         this.vehicle.steeringSensitivity = this.currentSettings.steeringSensitivity;
@@ -1942,17 +2339,20 @@ export class EngineCore {
       this.sound.setProfileFromCarName(this.vehicle.name);
       this.activeCarId = option.id;
       setLastSelectedCarId(option.id);
-      const savedHex = this.paintByCar[option.id] ?? option.paint;
-      if (savedHex !== undefined) this.setPaintColor(savedHex, option.id);
+      this.applySavedCustomizationForCar(option.id, this.paintByCar[option.id] ?? option.paint);
       if (this.bodyOpacity < 0.99) this.vehicle.setBodyOpacity(this.bodyOpacity);
       this.scene.add(this.vehicle.root);
       this.scene.add(this.vehicle.glass.mesh);
       this.scene.add(this.vehicle.fluids.group);
       this.rain.attachToVehicle(this.vehicle.root);
-    this.replay.clear();
+      this.replay.clear();
       this.buildLatticeOverlay();
       this.renderDirty = true;
       this.reset(0, 0, 0, 0);
+      if (this.showroomMode) {
+        this.vehicle.fluids.group.visible = false;
+        this.vehicle.enterShowroomPose(SHOWROOM_STAGE_Y + 0.06);
+      }
       this.vehicle.render(1, 0);
       this.updateCamera(0.016);
       this.updateShadowLight();
@@ -2260,6 +2660,7 @@ export class EngineCore {
     this.sound.setProfileFromCarName(this.vehicle.name);
     this.activeCarId = carId;
     setLastSelectedCarId(carId);
+    this.applySavedCustomizationForCar(carId, this.paintByCar[carId] ?? paint);
     writePersistedSettings({
       cameraMode: this.cameraMode,
       showLattice: this.showLattice,
@@ -2269,11 +2670,16 @@ export class EngineCore {
     this.scene.add(this.vehicle.root);
     this.scene.add(this.vehicle.glass.mesh);
     this.scene.add(this.vehicle.fluids.group);
+    this.vehicle.fluids.group.visible = !this.showroomMode;
     this.rain.attachToVehicle(this.vehicle.root);
     this.replay.clear();
     this.buildLatticeOverlay();
     this.renderDirty = true;
     this.reset(0, 0, 0, 0);
+    if (this.showroomMode) {
+      this.vehicle.fluids.group.visible = false;
+      this.vehicle.enterShowroomPose(SHOWROOM_STAGE_Y + 0.06);
+    }
 
     // Warm up vehicle frame & render without blocking the main thread on full-scene shader compilation
     this.vehicle.render(1, 0);
@@ -2404,7 +2810,7 @@ export class EngineCore {
     });
   }
 
-  private replaceActiveVehicle(src: ReturnType<typeof createProceduralVehicleSource>): void {
+  private replaceActiveVehicle(src: ReturnType<typeof createProceduralVehicleSource>, fallbackPaint?: number): void {
     // Dispose previous vehicle completely so only 1 car stays in WebGL/RAM
     this.vehicle.dispose();
     this.vehicle = new SoftBodyVehicle(src, this.arena);
@@ -2421,15 +2827,21 @@ export class EngineCore {
       this.vehicle.transmissionMode = this.currentSettings.transmissionMode;
     }
     this.sound.setProfileFromCarName(this.vehicle.name);
+    this.applySavedCustomizationForCar(this.activeCarId, this.paintByCar[this.activeCarId] ?? fallbackPaint);
     if (this.bodyOpacity < 0.99) this.vehicle.setBodyOpacity(this.bodyOpacity);
     this.scene.add(this.vehicle.root);
     this.scene.add(this.vehicle.glass.mesh);
     this.scene.add(this.vehicle.fluids.group);
+    this.vehicle.fluids.group.visible = !this.showroomMode;
     this.rain.attachToVehicle(this.vehicle.root);
     this.replay.clear();
     this.buildLatticeOverlay();
     this.renderDirty = true;
     this.reset(0, 0, 0, 0);
+    if (this.showroomMode) {
+      this.vehicle.fluids.group.visible = false;
+      this.vehicle.enterShowroomPose(SHOWROOM_STAGE_Y + 0.06);
+    }
   }
 
   // ================================================================ pointer / resize
@@ -2480,8 +2892,11 @@ export class EngineCore {
           if (this.overheadMapMode) {
             this.mapZoomY = Math.max(140, Math.min(3800, this.mapZoomY * ratio));
           } else {
-            this.orbitDist = Math.max(3.2, Math.min(16, this.orbitDist * ratio));
+            const minD = this.showroomMode ? 2.6 : 3.2;
+            const maxD = this.showroomMode ? 9.5 : 16;
+            this.orbitDist = Math.max(minD, Math.min(maxD, this.orbitDist * ratio));
             this.userDragTimer = 3.0;
+            if (this.showroomMode) this.showroomTweenActive = false;
           }
           this.renderDirty = true;
         }
@@ -2501,15 +2916,18 @@ export class EngineCore {
         this.renderDirty = true;
         return;
       }
-      if (this.cameraMode === 'freecam') {
+      if (this.cameraMode === 'freecam' && !this.showroomMode) {
         this.freeCamYaw -= dx * 0.0045;
         this.freeCamPitch = Math.max(-1.45, Math.min(1.45, this.freeCamPitch - dy * 0.0045));
         this.renderDirty = true;
         return;
       }
       this.orbitYaw -= dx * 0.007;
-      this.orbitPitch = Math.max(0.05, Math.min(1.35, this.orbitPitch + dy * 0.006));
+      const minPitch = this.showroomMode ? 0.04 : 0.05;
+      const maxPitch = this.showroomMode ? 1.18 : 1.35;
+      this.orbitPitch = Math.max(minPitch, Math.min(maxPitch, this.orbitPitch + dy * 0.006));
       this.userDragTimer = 3.0;
+      if (this.showroomMode) this.showroomTweenActive = false;
       this.renderDirty = true;
     };
     const onUp = (e: PointerEvent) => {
@@ -2524,13 +2942,16 @@ export class EngineCore {
         this.renderDirty = true;
         return;
       }
-      if (this.cameraMode === 'freecam') {
+      if (this.cameraMode === 'freecam' && !this.showroomMode) {
         this.freeCamSpeed = Math.max(3, Math.min(80, this.freeCamSpeed * (e.deltaY < 0 ? 1.15 : 0.87)));
         this.renderDirty = true;
         return;
       }
-      this.orbitDist = Math.max(3.2, Math.min(16, this.orbitDist + e.deltaY * 0.004));
+      const minD = this.showroomMode ? 2.6 : 3.2;
+      const maxD = this.showroomMode ? 9.5 : 16;
+      this.orbitDist = Math.max(minD, Math.min(maxD, this.orbitDist + e.deltaY * 0.004));
       this.userDragTimer = 3.0;
+      if (this.showroomMode) this.showroomTweenActive = false;
       this.renderDirty = true;
     };
     el.addEventListener('pointerdown', onDown);
@@ -2578,6 +2999,25 @@ export class EngineCore {
     this.rain.dispose();
     this.vehicle.dispose();
     this.arena.dispose();
+    if (this.showroomFloorTex) {
+      this.showroomFloorTex.dispose();
+      this.showroomFloorTex = null;
+    }
+    if (this.showroomGroup) {
+      this.showroomGroup.removeFromParent();
+      this.showroomGroup.traverse((obj) => {
+        const mesh = obj as Mesh;
+        if (!mesh.isMesh) return;
+        mesh.geometry?.dispose();
+        if (Array.isArray(mesh.material)) {
+          for (const m of mesh.material) m.dispose();
+        } else {
+          mesh.material?.dispose();
+        }
+      });
+      this.showroomGroup = null;
+      this.showroomTurntable = null;
+    }
     if (this.blobShadow) {
       this.blobShadow.removeFromParent();
       this.blobShadow.geometry.dispose();

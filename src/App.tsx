@@ -30,6 +30,7 @@ import { MotorsportCluster, MotorsportClusterHandle } from './components/Motorsp
 import { MainMenu } from './components/MainMenu';
 import { ModsModal } from './components/ModsModal';
 import { CarSelectorModal } from './components/CarSelectorModal';
+import { CarShowroom } from './components/CarShowroom';
 import { SettingsModal } from './components/SettingsModal';
 import { PauseMenu } from './components/PauseMenu';
 import { ArenaMapOverlay } from './components/ArenaMapOverlay';
@@ -42,6 +43,12 @@ import {
   saveSimulatorSettings,
   SimulatorSettings,
 } from './types/settings';
+import {
+  createDefaultCustomization,
+  loadVehicleCustomization,
+  saveVehicleCustomization,
+  type VehicleCustomization,
+} from './types/customization';
 
 const GITHUB_CAR_OPTIONS: CarOption[] = GITHUB_CARS.map((g) => ({
   id: g.id,
@@ -59,7 +66,7 @@ const CAMERA_MODES: { id: CameraMode; label: string }[] = [
   { id: 'freecam', label: 'Free Cam' },
 ];
 
-type ScreenState = 'menu' | 'maps' | 'cars' | 'mods' | 'settings' | 'playing' | 'paused' | 'mapview';
+type ScreenState = 'menu' | 'maps' | 'cars' | 'showroom' | 'mods' | 'settings' | 'playing' | 'paused' | 'mapview';
 
 interface LoadingState {
   title: string;
@@ -111,6 +118,11 @@ export function App(): React.ReactElement {
     const saved = getLastSelectedCarId();
     return saved && !saved.startsWith('builtin-') ? saved : GITHUB_CAR_OPTIONS[0].id;
   });
+  const [activeCustomization, setActiveCustomization] = useState<VehicleCustomization>(() =>
+    loadVehicleCustomization(getLastSelectedCarId() || GITHUB_CAR_OPTIONS[0].id),
+  );
+  const [showroomMassKg, setShowroomMassKg] = useState<number>(1540);
+  const [showroomBaseMassKg, setShowroomBaseMassKg] = useState<number>(1540);
   const [stats, setStats] = useState<EngineStats | null>(null);
   // Start with NO loading screen on Main Menu — only show after user selects/confirms a car
   const [loadingState, setLoadingState] = useState<LoadingState | null>(null);
@@ -331,6 +343,10 @@ export function App(): React.ReactElement {
     setChosenCarId(opt.id);
     setLastSelectedCarId(opt.id);
     if (eng.activeCarId === opt.id && !inFlightSelectRef.current) {
+      const cfg = loadVehicleCustomization(opt.id);
+      setActiveCustomization(cfg);
+      setShowroomBaseMassKg(Math.round(eng.vehicle.baseTotalMass));
+      setShowroomMassKg(eng.getVehicleMassKg());
       captureCarThumb(opt.id);
       return;
     }
@@ -352,6 +368,11 @@ export function App(): React.ReactElement {
           eng.applySettings(settingsRef.current);
           setHeadlightsOn(eng.getHeadlights());
           setStats(eng.collectStats());
+          const fallbackHex = opt.paint !== undefined ? `#${opt.paint.toString(16).padStart(6, '0')}` : '#8e969d';
+          const cfg = loadVehicleCustomization(opt.id, fallbackHex);
+          setActiveCustomization(cfg);
+          setShowroomBaseMassKg(Math.round(eng.vehicle.baseTotalMass));
+          setShowroomMassKg(eng.getVehicleMassKg());
           const shot = eng.captureStudioPortrait(0.88);
           if (shot) saveStudioThumb(opt.id, shot);
         }
@@ -371,17 +392,32 @@ export function App(): React.ReactElement {
     await run;
   };
 
-  // Sync Engine demo mode, overhead map zoom & pause state whenever screen changes
+  // Sync Engine demo mode, showroom mode, overhead map zoom & pause state whenever screen changes
   useEffect(() => {
     const eng = engineRef.current;
     if (!eng) return;
-    const inMenu = screen === 'menu' || screen === 'maps' || (screen === 'cars' && returnScreen === 'menu') || (screen === 'settings' && returnScreen === 'menu');
-    const isPausedOverlay = screen === 'paused' || (screen === 'cars' && returnScreen === 'paused') || (screen === 'settings' && returnScreen === 'paused');
+    const inShowroom = screen === 'showroom';
+    const inMenu =
+      !inShowroom &&
+      (screen === 'menu' ||
+        screen === 'maps' ||
+        (screen === 'cars' && returnScreen === 'menu') ||
+        (screen === 'settings' && returnScreen === 'menu'));
+    const isPausedOverlay =
+      !inShowroom &&
+      (screen === 'paused' ||
+        (screen === 'cars' && returnScreen === 'paused') ||
+        (screen === 'settings' && returnScreen === 'paused'));
+    eng.setShowroomMode(inShowroom);
     eng.setMenuDemoMode(inMenu);
     eng.setOverheadMapMode(screen === 'mapview');
     eng.loop.paused = isPausedOverlay;
-    if (screen === 'playing' || screen === 'mapview') {
+    if (screen === 'playing' || screen === 'mapview' || screen === 'showroom') {
       eng.loop.paused = false;
+    }
+    if (inShowroom) {
+      setShowroomBaseMassKg(Math.round(eng.vehicle.baseTotalMass));
+      setShowroomMassKg(eng.getVehicleMassKg());
     }
     if (screen !== 'playing') {
       keyState.current = { up: false, down: false, left: false, right: false, space: false, e: false, q: false, shift: false, ctrl: false };
@@ -658,7 +694,12 @@ export function App(): React.ReactElement {
           setScreen('paused');
         } else if (screenRef.current === 'paused' || screenRef.current === 'mapview') {
           setScreen('playing');
-        } else if (screenRef.current === 'cars' || screenRef.current === 'settings' || screenRef.current === 'maps') {
+        } else if (
+          screenRef.current === 'cars' ||
+          screenRef.current === 'showroom' ||
+          screenRef.current === 'settings' ||
+          screenRef.current === 'maps'
+        ) {
           setScreen(returnScreen);
         }
         return;
@@ -995,6 +1036,50 @@ export function App(): React.ReactElement {
     }
   };
 
+  const openShowroom = async (explicitCar?: CarOption, fromScreen?: 'menu' | 'paused') => {
+    const origin = fromScreen ?? (screenRef.current === 'paused' ? 'paused' : 'menu');
+    setReturnScreen(origin);
+    const eng = engineRef.current;
+    const targetCar =
+      explicitCar ??
+      carOptions.find((c) => c.id === chosenCarId) ??
+      GITHUB_CAR_OPTIONS[0];
+    eng?.unlockAudio();
+    if (eng && targetCar && eng.activeCarId !== targetCar.id) {
+      await handleSelectCar(targetCar);
+    }
+    if (targetCar) {
+      const fallbackHex = targetCar.paint !== undefined ? `#${targetCar.paint.toString(16).padStart(6, '0')}` : '#8e969d';
+      const cfg = loadVehicleCustomization(targetCar.id, fallbackHex);
+      setActiveCustomization(cfg);
+      if (eng) {
+        eng.applyVehicleCustomization(cfg, targetCar.id);
+        setShowroomBaseMassKg(Math.round(eng.vehicle.baseTotalMass));
+        setShowroomMassKg(eng.getVehicleMassKg());
+      }
+    }
+    setScreen('showroom');
+  };
+
+  const handleCustomizationChange = (next: VehicleCustomization) => {
+    const eng = engineRef.current;
+    const carId = eng?.activeCarId || chosenCarId;
+    setActiveCustomization(next);
+    saveVehicleCustomization(carId, next);
+    if (eng) {
+      eng.applyVehicleCustomization(next, carId);
+      setShowroomMassKg(eng.getVehicleMassKg());
+    }
+  };
+
+  const handleResetCustomization = () => {
+    const eng = engineRef.current;
+    const carId = eng?.activeCarId || chosenCarId;
+    const target = carOptions.find((c) => c.id === carId);
+    const fallbackHex = target?.paint !== undefined ? `#${target.paint.toString(16).padStart(6, '0')}` : '#8e969d';
+    handleCustomizationChange(createDefaultCustomization(fallbackHex));
+  };
+
   const launchArenaPlay = async (explicitCar?: CarOption) => {
     const eng = engineRef.current;
     const targetCar =
@@ -1010,6 +1095,7 @@ export function App(): React.ReactElement {
         eng.restoreStockMap();
         setActiveMapId('stock-proving-ground');
       }
+      eng.setShowroomMode(false);
       eng.setMenuDemoMode(false);
       eng.setOverheadMapMode(false);
       eng.loop.paused = false;
@@ -1124,6 +1210,7 @@ export function App(): React.ReactElement {
             engineRef.current?.unlockAudio();
             setScreen('maps');
           }}
+          onOpenShowroom={() => { void openShowroom(undefined, 'menu'); }}
           onOpenCars={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('cars'); }}
           onOpenMods={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('mods'); }}
           onOpenSettings={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('settings'); }}
@@ -1170,6 +1257,16 @@ export function App(): React.ReactElement {
             const eng = engineRef.current;
             if (!eng) return;
             eng.setPaintColor(hex, car.id);
+            const hexStr = `#${hex.toString(16).padStart(6, '0')}`;
+            const cur = loadVehicleCustomization(car.id, hexStr);
+            const next: VehicleCustomization = {
+              ...cur,
+              paint: { ...cur.paint, colorHex: hexStr },
+            };
+            saveVehicleCustomization(car.id, next);
+            if (car.id === (eng.activeCarId || chosenCarId)) {
+              setActiveCustomization(next);
+            }
           }}
           onDeleteSavedCar={(opt) => void handleDeleteSavedCar(opt)}
           confirmLabel={returnScreen === 'paused' ? 'Resume with This Vehicle' : 'Select'}
@@ -1182,7 +1279,33 @@ export function App(): React.ReactElement {
               void launchArenaPlay(car);
             }
           }}
+          onCustomizeCar={(car) => {
+            setChosenCarId(car.id);
+            setLastSelectedCarId(car.id);
+            void openShowroom(car, returnScreen);
+          }}
           onClose={() => setScreen(returnScreen)}
+        />
+      )}
+
+      {/* ---------------- 2b. Live 3D Car Showroom & Customization ---------------- */}
+      {screen === 'showroom' && (
+        <CarShowroom
+          carId={engineRef.current?.activeCarId || chosenCarId}
+          carName={chosenCar?.name.replace(/\s*\((public\/|Saved)\)$/i, '') ?? 'BMW M4 F82'}
+          baseMassKg={showroomBaseMassKg}
+          currentMassKg={showroomMassKg}
+          fps={stats?.fps ?? 60}
+          customization={activeCustomization}
+          onChange={handleCustomizationChange}
+          onResetStock={handleResetCustomization}
+          onFocusCamera={(focus) => engineRef.current?.setShowroomCameraFocus(focus)}
+          onResetCamera={() => engineRef.current?.resetShowroomCamera()}
+          onToggleAutoRotate={(enabled) => engineRef.current?.setShowroomAutoRotate(enabled)}
+          onTestBounce={() => engineRef.current?.triggerShowroomBounce()}
+          onOpenGarage={() => setScreen('cars')}
+          onBack={() => setScreen(returnScreen)}
+          onDrive={() => { void launchArenaPlay(); }}
         />
       )}
 
@@ -1202,6 +1325,7 @@ export function App(): React.ReactElement {
         <PauseMenu
           touchEnabled={touchEnabled}
           onContinue={() => setScreen('playing')}
+          onOpenShowroom={() => { void openShowroom(undefined, 'paused'); }}
           onOpenMap={() => setScreen('mapview')}
           onOpenCars={() => { setReturnScreen('paused'); setScreen('cars'); }}
           onOpenSettings={() => { setReturnScreen('paused'); setScreen('settings'); }}

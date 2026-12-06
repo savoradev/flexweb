@@ -3,6 +3,7 @@ import React from 'react';
 interface PauseMenuProps {
   touchEnabled: boolean;
   onContinue: () => void;
+  onOpenShowroom: () => void;
   onOpenMap: () => void;
   onOpenCars: () => void;
   onOpenSettings: () => void;
@@ -12,6 +13,7 @@ interface PauseMenuProps {
 
 export function PauseMenu({
   onContinue,
+  onOpenShowroom,
   onOpenMap,
   onOpenCars,
   onOpenSettings,
@@ -61,6 +63,13 @@ export function PauseMenu({
               <path d="M5 5.5L9.5 10 5 14.5M10.5 5.5L15 10l-4.5 4.5" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
             <span>Continue</span>
+          </button>
+
+          <button id="pause-customize-btn" type="button" className="fx-pause-btn" onClick={onOpenShowroom}>
+            <svg viewBox="0 0 20 20" className="fx-pause-ico" aria-hidden="true">
+              <path d="M14.7 3.3l2 2-7.8 7.8-2.6.6.6-2.6 7.8-7.8zM4 15.8h12v1.6H4v-1.6z" fill="currentColor" />
+            </svg>
+            <span>Customize in 3D Showroom</span>
           </button>
 
           <button id="pause-map-btn" type="button" className="fx-pause-btn" onClick={onOpenMap}>

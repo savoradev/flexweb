@@ -1,0 +1,466 @@
+export type PaintFinish = 'gloss' | 'metallic' | 'matte' | 'satin' | 'pearlescent';
+export type RimStyleId = 'stock' | 'multispoke' | 'deepdish' | 'forgedmesh' | 'monoblock';
+export type RimFinish = 'metallic' | 'gloss' | 'matte' | 'chrome';
+export type TireCompoundId = 'street' | 'sport' | 'drift' | 'offroad';
+export type RemovablePartId = 'hood' | 'bumperF' | 'bumperR' | 'doorL' | 'doorR' | 'trunk';
+export type LiveryPatternId = 'none' | 'racing_stripes' | 'side_stripe' | 'two_tone' | 'chevron' | 'camo_geo';
+export type LiveryLayerKind = 'text' | 'number' | 'stripe' | 'star' | 'chevron' | 'circle' | 'shield';
+
+export interface PaintConfig {
+  colorHex: string;
+  finish: PaintFinish;
+  clearcoat: number; // 0 .. 1
+  roughness: number; // 0.04 .. 0.92
+  pearlHex: string;
+}
+
+export interface LiveryLayer {
+  id: string;
+  kind: LiveryLayerKind;
+  text: string;
+  color: string;
+  x: number; // 0..1 cylindrical UV X (0.5 = center top, ~0.16 = right side, ~0.84 = left side)
+  y: number; // 0..1 longitudinal Z (0 = rear, 1 = front)
+  scale: number; // 0.25 .. 2.5
+  rotation: number; // -180 .. 180 deg
+  opacity: number; // 0.1 .. 1.0
+  mirror: boolean;
+}
+
+export interface LiveryConfig {
+  pattern: LiveryPatternId;
+  primaryColor: string;
+  secondaryColor: string;
+  patternScale: number; // 0.5 .. 2.0
+  layers: LiveryLayer[];
+}
+
+export interface WheelConfig {
+  rimStyle: RimStyleId;
+  rimColorHex: string;
+  rimFinish: RimFinish;
+  tireCompound: TireCompoundId;
+  wheelSizeScale: number; // 0.90 .. 1.12
+  wheelOffset: number; // -0.04 .. 0.06 m
+}
+
+export type RemovedPartsConfig = Record<RemovablePartId, boolean>;
+
+export interface SuspensionConfig {
+  rideHeight: number; // -0.055 .. +0.075 m
+  frontCamberDeg: number; // -9 .. +2 deg
+  rearCamberDeg: number; // -9 .. +2 deg
+  springStiffness: number; // 0.65 .. 1.65 multiplier
+  damperBump: number; // 0.55 .. 1.75 multiplier
+  damperRebound: number; // 0.55 .. 1.75 multiplier
+}
+
+export interface VehicleCustomization {
+  paint: PaintConfig;
+  livery: LiveryConfig;
+  wheels: WheelConfig;
+  removedParts: RemovedPartsConfig;
+  suspension: SuspensionConfig;
+}
+
+export interface SavedCustomPreset {
+  id: string;
+  name: string;
+  updatedAt: number;
+  config: VehicleCustomization;
+}
+
+export interface PaintPreset {
+  name: string;
+  hex: string;
+  finish: PaintFinish;
+  pearlHex?: string;
+}
+
+export const PAINT_PRESETS: PaintPreset[] = [
+  { name: 'Papaya Orange', hex: '#e06a10', finish: 'metallic' },
+  { name: 'Iridium Silver', hex: '#8e969d', finish: 'metallic' },
+  { name: 'Obsidian Black', hex: '#181b1f', finish: 'gloss' },
+  { name: 'Frozen Brooklyn Grey', hex: '#6b7280', finish: 'matte' },
+  { name: 'Designo Crimson', hex: '#991b24', finish: 'metallic' },
+  { name: 'Hellcat Plum', hex: '#4c1d95', finish: 'pearlescent', pearlHex: '#f59e0b' },
+  { name: 'Solarbeam Gold', hex: '#d49b27', finish: 'metallic' },
+  { name: 'Emerald Green', hex: '#174f38', finish: 'metallic' },
+  { name: 'Alpine White', hex: '#e3e6eb', finish: 'gloss' },
+  { name: 'Yas Marina Blue', hex: '#1d75c8', finish: 'satin' },
+  { name: 'Acid Lime', hex: '#84cc16', finish: 'gloss' },
+  { name: 'Midnight Sapphire', hex: '#13294b', finish: 'pearlescent', pearlHex: '#38bdf8' },
+];
+
+export const RIM_STYLE_OPTIONS: { id: RimStyleId; name: string; subtitle: string }[] = [
+  { id: 'stock', name: 'Stock Factory', subtitle: 'OEM fitted assembly' },
+  { id: 'multispoke', name: 'Multi-Spoke', subtitle: '10 split motorsport spokes' },
+  { id: 'deepdish', name: 'Deep-Dish Drift', subtitle: 'Wide concave chrome lip' },
+  { id: 'forgedmesh', name: 'Forged Mesh', subtitle: 'Classic cross-spoke basketweave' },
+  { id: 'monoblock', name: 'Track Mono-Block', subtitle: '5-blade lightweight forged' },
+];
+
+export const RIM_COLOR_PRESETS: { name: string; hex: string }[] = [
+  { name: 'Alloy Silver', hex: '#b8c0c8' },
+  { name: 'Gunmetal', hex: '#4b525c' },
+  { name: 'Satin Black', hex: '#191b1f' },
+  { name: 'Bronze', hex: '#8c6d46' },
+  { name: 'Champagne Gold', hex: '#c8a246' },
+  { name: 'Track White', hex: '#e6e8ec' },
+  { name: 'Crimson', hex: '#a31b24' },
+];
+
+export interface TireCompoundSpec {
+  id: TireCompoundId;
+  name: string;
+  tagline: string;
+  grip: number;
+  driftability: number;
+  response: number;
+  tireMu: number;
+  frontLateralGrip: number;
+  rearLateralGrip: number;
+  driftRearGripMultiplier: number;
+  handbrakeRearGripMultiplier: number;
+  frontCorneringStiffness: number;
+  rearCorneringStiffness: number;
+  lateralShapeC: number;
+  longitudinalPeakFactor: number;
+  steerTurnInRate: number;
+  driftExtraLockRad: number;
+  looseSurfaceGripBonus: number;
+}
+
+export const TIRE_COMPOUND_SPECS: Record<TireCompoundId, TireCompoundSpec> = {
+  street: {
+    id: 'street',
+    name: 'Street Performance',
+    tagline: 'Balanced longitudinal & lateral grip with progressive breakaway.',
+    grip: 72,
+    driftability: 65,
+    response: 74,
+    tireMu: 1.06,
+    frontLateralGrip: 1.21,
+    rearLateralGrip: 1.18,
+    driftRearGripMultiplier: 0.30,
+    handbrakeRearGripMultiplier: 0.21,
+    frontCorneringStiffness: 10.6,
+    rearCorneringStiffness: 10.2,
+    lateralShapeC: 1.46,
+    longitudinalPeakFactor: 1.08,
+    steerTurnInRate: 8.6,
+    driftExtraLockRad: 0.36,
+    looseSurfaceGripBonus: 0,
+  },
+  sport: {
+    id: 'sport',
+    name: 'Sport / Semi-Slick',
+    tagline: 'High cornering bite, rapid turn-in & high traction threshold.',
+    grip: 96,
+    driftability: 42,
+    response: 95,
+    tireMu: 1.24,
+    frontLateralGrip: 1.32,
+    rearLateralGrip: 1.30,
+    driftRearGripMultiplier: 0.44,
+    handbrakeRearGripMultiplier: 0.28,
+    frontCorneringStiffness: 13.4,
+    rearCorneringStiffness: 12.8,
+    lateralShapeC: 1.50,
+    longitudinalPeakFactor: 1.22,
+    steerTurnInRate: 9.8,
+    driftExtraLockRad: 0.32,
+    looseSurfaceGripBonus: 0,
+  },
+  drift: {
+    id: 'drift',
+    name: 'Drift Spec',
+    tagline: 'Lower rear bite, smooth slip transitions & deep lock angle.',
+    grip: 54,
+    driftability: 98,
+    response: 82,
+    tireMu: 1.02,
+    frontLateralGrip: 1.24,
+    rearLateralGrip: 0.94,
+    driftRearGripMultiplier: 0.22,
+    handbrakeRearGripMultiplier: 0.16,
+    frontCorneringStiffness: 11.4,
+    rearCorneringStiffness: 8.4,
+    lateralShapeC: 1.34,
+    longitudinalPeakFactor: 1.00,
+    steerTurnInRate: 9.2,
+    driftExtraLockRad: 0.44,
+    looseSurfaceGripBonus: 0,
+  },
+  offroad: {
+    id: 'offroad',
+    name: 'Off-Road / Rally',
+    tagline: 'Tall sidewall compliance & strong dirt/wet traction.',
+    grip: 78,
+    driftability: 74,
+    response: 60,
+    tireMu: 1.00,
+    frontLateralGrip: 1.08,
+    rearLateralGrip: 1.08,
+    driftRearGripMultiplier: 0.34,
+    handbrakeRearGripMultiplier: 0.24,
+    frontCorneringStiffness: 8.2,
+    rearCorneringStiffness: 8.0,
+    lateralShapeC: 1.38,
+    longitudinalPeakFactor: 1.14,
+    steerTurnInRate: 7.8,
+    driftExtraLockRad: 0.36,
+    looseSurfaceGripBonus: 0.38,
+  },
+};
+
+export const REMOVABLE_PART_META: {
+  id: RemovablePartId;
+  label: string;
+  massKg: number;
+  note: string;
+}[] = [
+  { id: 'hood', label: 'Hood / Bonnet', massKg: 24, note: 'Exposes engine bay & sheds front weight' },
+  { id: 'bumperF', label: 'Front Bumper', massKg: 22, note: 'Raw bash-bar & radiator core exposure' },
+  { id: 'bumperR', label: 'Rear Bumper', massKg: 20, note: 'Reduced rear overhang mass' },
+  { id: 'doorL', label: 'Left Door', massKg: 36, note: 'Open cockpit view & weight savings' },
+  { id: 'doorR', label: 'Right Door', massKg: 36, note: 'Symmetrical track weight reduction' },
+  { id: 'trunk', label: 'Trunk / Spoiler', massKg: 22, note: 'Lightens rear tail over the axle' },
+];
+
+export const LIVERY_PATTERN_OPTIONS: { id: LiveryPatternId; name: string }[] = [
+  { id: 'none', name: 'Solid Paint' },
+  { id: 'racing_stripes', name: 'Twin Stripes' },
+  { id: 'side_stripe', name: 'Side Flank' },
+  { id: 'two_tone', name: 'Two-Tone' },
+  { id: 'chevron', name: 'Apex Chevron' },
+  { id: 'camo_geo', name: 'Geo Camo' },
+];
+
+export const SUSPENSION_PRESETS: { name: string; suspension: SuspensionConfig }[] = [
+  {
+    name: 'Stock',
+    suspension: {
+      rideHeight: 0,
+      frontCamberDeg: -0.8,
+      rearCamberDeg: -1.1,
+      springStiffness: 1.0,
+      damperBump: 1.0,
+      damperRebound: 1.0,
+    },
+  },
+  {
+    name: 'Track',
+    suspension: {
+      rideHeight: -0.025,
+      frontCamberDeg: -2.8,
+      rearCamberDeg: -2.0,
+      springStiffness: 1.42,
+      damperBump: 1.35,
+      damperRebound: 1.45,
+    },
+  },
+  {
+    name: 'Drift',
+    suspension: {
+      rideHeight: -0.020,
+      frontCamberDeg: -4.2,
+      rearCamberDeg: -0.6,
+      springStiffness: 1.28,
+      damperBump: 1.15,
+      damperRebound: 1.25,
+    },
+  },
+  {
+    name: 'Slammed',
+    suspension: {
+      rideHeight: -0.048,
+      frontCamberDeg: -6.5,
+      rearCamberDeg: -7.5,
+      springStiffness: 1.55,
+      damperBump: 1.45,
+      damperRebound: 1.50,
+    },
+  },
+  {
+    name: 'Rally',
+    suspension: {
+      rideHeight: 0.055,
+      frontCamberDeg: -1.2,
+      rearCamberDeg: -1.5,
+      springStiffness: 0.78,
+      damperBump: 0.85,
+      damperRebound: 0.90,
+    },
+  },
+];
+
+export function cloneCustomization(cfg: VehicleCustomization): VehicleCustomization {
+  return {
+    paint: { ...cfg.paint },
+    livery: {
+      ...cfg.livery,
+      layers: cfg.livery.layers.map((l) => ({ ...l })),
+    },
+    wheels: { ...cfg.wheels },
+    removedParts: { ...cfg.removedParts },
+    suspension: { ...cfg.suspension },
+  };
+}
+
+export function createDefaultCustomization(defaultHex = '#8e969d'): VehicleCustomization {
+  return {
+    paint: {
+      colorHex: defaultHex,
+      finish: 'metallic',
+      clearcoat: 1.0,
+      roughness: 0.14,
+      pearlHex: '#f59e0b',
+    },
+    livery: {
+      pattern: 'none',
+      primaryColor: '#f59e0b',
+      secondaryColor: '#ffffff',
+      patternScale: 1.0,
+      layers: [],
+    },
+    wheels: {
+      rimStyle: 'stock',
+      rimColorHex: '#b8c0c8',
+      rimFinish: 'metallic',
+      tireCompound: 'street',
+      wheelSizeScale: 1.0,
+      wheelOffset: 0,
+    },
+    removedParts: {
+      hood: false,
+      bumperF: false,
+      bumperR: false,
+      doorL: false,
+      doorR: false,
+      trunk: false,
+    },
+    suspension: {
+      rideHeight: 0,
+      frontCamberDeg: 0,
+      rearCamberDeg: 0,
+      springStiffness: 1.0,
+      damperBump: 1.0,
+      damperRebound: 1.0,
+    },
+  };
+}
+
+export function computeStrippedMassKg(removed: RemovedPartsConfig): number {
+  let saved = 0;
+  for (let i = 0; i < REMOVABLE_PART_META.length; i++) {
+    const item = REMOVABLE_PART_META[i];
+    if (removed[item.id]) saved += item.massKg;
+  }
+  return saved;
+}
+
+export function computeLiveTireStats(custom: VehicleCustomization): {
+  grip: number;
+  driftability: number;
+  response: number;
+} {
+  const spec = TIRE_COMPOUND_SPECS[custom.wheels.tireCompound] ?? TIRE_COMPOUND_SPECS.street;
+  const s = custom.suspension;
+  const strippedKg = computeStrippedMassKg(custom.removedParts);
+  const weightBonus = Math.min(8, strippedKg * 0.045);
+
+  const fCam = s.frontCamberDeg;
+  const rCam = s.rearCamberDeg;
+  const frontOptBonus = fCam < -0.5 && fCam > -4.5 ? Math.min(4, Math.abs(fCam) * 1.1) : -Math.max(0, Math.abs(fCam) - 4.5) * 1.8;
+  const rearStanceDrop = rCam < -4.5 ? (Math.abs(rCam) - 4.5) * 2.5 : 0;
+
+  const heightDelta = s.rideHeight;
+  const lowCgBonus = heightDelta < 0 ? Math.min(5, Math.abs(heightDelta) * 85) : -Math.min(7, heightDelta * 90);
+  const stiffResp = (s.springStiffness - 1.0) * 14 + (s.damperBump - 1.0) * 6;
+  const frontDriftSplit = Math.max(-4, Math.min(8, (rCam - fCam) * 1.4));
+
+  const clampPct = (v: number) => Math.max(8, Math.min(100, Math.round(v)));
+  return {
+    grip: clampPct(spec.grip + frontOptBonus - rearStanceDrop * 0.7 + lowCgBonus * 0.5 + weightBonus * 0.4),
+    driftability: clampPct(spec.driftability + rearStanceDrop * 1.2 + frontDriftSplit + weightBonus * 0.6),
+    response: clampPct(spec.response + stiffResp + lowCgBonus + weightBonus * 0.8),
+  };
+}
+
+const ACTIVE_CUSTOM_STORAGE_KEY = 'flexweb_vehicle_custom_v1';
+const SAVED_PRESETS_STORAGE_KEY = 'flexweb_custom_presets_v1';
+
+function readJsonStorage<T>(key: string): T | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeJsonStorage(key: string, value: unknown): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage restrictions / quota errors
+  }
+}
+
+export function loadVehicleCustomization(carId: string, fallbackHex = '#8e969d'): VehicleCustomization {
+  const def = createDefaultCustomization(fallbackHex);
+  const store = readJsonStorage<Record<string, Partial<VehicleCustomization>>>(ACTIVE_CUSTOM_STORAGE_KEY);
+  const saved = store?.[carId];
+  if (!saved) return def;
+  return {
+    paint: { ...def.paint, ...(saved.paint ?? {}) },
+    livery: {
+      ...def.livery,
+      ...(saved.livery ?? {}),
+      layers: Array.isArray(saved.livery?.layers) ? saved.livery.layers.map((l) => ({ ...l })) : [],
+    },
+    wheels: { ...def.wheels, ...(saved.wheels ?? {}) },
+    removedParts: { ...def.removedParts, ...(saved.removedParts ?? {}) },
+    suspension: { ...def.suspension, ...(saved.suspension ?? {}) },
+  };
+}
+
+export function saveVehicleCustomization(carId: string, cfg: VehicleCustomization): void {
+  const store = readJsonStorage<Record<string, VehicleCustomization>>(ACTIVE_CUSTOM_STORAGE_KEY) ?? {};
+  store[carId] = cloneCustomization(cfg);
+  writeJsonStorage(ACTIVE_CUSTOM_STORAGE_KEY, store);
+}
+
+export function listSavedPresets(carId: string): SavedCustomPreset[] {
+  const store = readJsonStorage<Record<string, SavedCustomPreset[]>>(SAVED_PRESETS_STORAGE_KEY);
+  const list = store?.[carId];
+  return Array.isArray(list) ? list : [];
+}
+
+export function saveNamedPreset(carId: string, name: string, cfg: VehicleCustomization): SavedCustomPreset[] {
+  const store = readJsonStorage<Record<string, SavedCustomPreset[]>>(SAVED_PRESETS_STORAGE_KEY) ?? {};
+  const list = Array.isArray(store[carId]) ? store[carId].slice(0, 7) : [];
+  const next: SavedCustomPreset = {
+    id: `preset_${Date.now().toString(36)}_${Math.floor(Math.random() * 1e4).toString(36)}`,
+    name: name.trim() || 'Custom Setup',
+    updatedAt: Date.now(),
+    config: cloneCustomization(cfg),
+  };
+  const updated = [next, ...list].slice(0, 8);
+  store[carId] = updated;
+  writeJsonStorage(SAVED_PRESETS_STORAGE_KEY, store);
+  return updated;
+}
+
+export function deleteNamedPreset(carId: string, presetId: string): SavedCustomPreset[] {
+  const store = readJsonStorage<Record<string, SavedCustomPreset[]>>(SAVED_PRESETS_STORAGE_KEY) ?? {};
+  const list = Array.isArray(store[carId]) ? store[carId] : [];
+  const updated = list.filter((p) => p.id !== presetId);
+  store[carId] = updated;
+  writeJsonStorage(SAVED_PRESETS_STORAGE_KEY, store);
+  return updated;
+}

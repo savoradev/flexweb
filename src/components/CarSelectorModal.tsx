@@ -76,6 +76,7 @@ interface CarSelectorModalProps {
   onPickPaint: (car: CarOption, hex: number) => void;
   onDeleteSavedCar: (opt: CarOption) => void;
   onConfirmPlay: (car: CarOption) => void;
+  onCustomizeCar?: (car: CarOption) => void;
   onClose: () => void;
   confirmLabel?: string;
 }
@@ -96,6 +97,7 @@ export function CarSelectorModal({
   onPickPaint,
   onDeleteSavedCar,
   onConfirmPlay,
+  onCustomizeCar,
   onClose,
   confirmLabel = 'Resume with This Vehicle',
 }: CarSelectorModalProps): React.ReactElement {
@@ -300,24 +302,54 @@ export function CarSelectorModal({
               </div>
             )}
 
-            <button
-              id="confirm-select-car-btn"
-              type="button"
-              className="fx-selector-cta"
-              disabled={confirming}
-              onClick={async () => {
-                if (confirming) return;
-                setConfirming(true);
-                try {
-                  await onSelectCar(pickedCar);
-                  onConfirmPlay(pickedCar);
-                } finally {
-                  setConfirming(false);
-                }
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: onCustomizeCar ? '1fr 1fr' : '1fr',
+                gap: '10px',
               }}
             >
-              {confirming ? 'Loading Vehicle…' : confirmLabel}
-            </button>
+              <button
+                id="confirm-select-car-btn"
+                type="button"
+                className="fx-selector-cta"
+                disabled={confirming}
+                onClick={async () => {
+                  if (confirming) return;
+                  setConfirming(true);
+                  try {
+                    await onSelectCar(pickedCar);
+                    onConfirmPlay(pickedCar);
+                  } finally {
+                    setConfirming(false);
+                  }
+                }}
+              >
+                {confirming ? 'Loading Vehicle…' : confirmLabel}
+              </button>
+
+              {onCustomizeCar && (
+                <button
+                  id="customize-car-showroom-btn"
+                  type="button"
+                  className="fx-selector-cta"
+                  style={{
+                    background: 'rgba(24, 24, 27, 0.92)',
+                    border: '1.5px solid rgba(245, 158, 11, 0.85)',
+                    color: '#fbbf24',
+                    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
+                  }}
+                  disabled={confirming}
+                  onClick={() => {
+                    const target = pickedCar;
+                    setPickedCar(null);
+                    onCustomizeCar(target);
+                  }}
+                >
+                  Customize
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
