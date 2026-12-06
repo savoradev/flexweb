@@ -10,8 +10,6 @@ import { CrashArena, CrashTestPreset, SKY_COLOR, STUDIO_SHOWROOM_Y } from './Cra
 import { clearOldAssetCaches, getCachedAssetBytes, putCachedAssetBytes, withModelCacheVersion } from './AssetCache';
 import { RainWeatherSystem, WeatherMode } from './RainWeatherSystem';
 import { LoadedModMap, loadModMapFromBuffer, loadModMapFromUrl } from './ModMapLoader';
-import { RacingTrack, type RaceHudState } from './RacingTrack';
-import { AiRacerManager } from './AiRacerManager';
 import { detectDeviceProfile } from '../utils/DeviceDetector';
 import { FixedTimestepLoop } from './FixedTimestepLoop';
 import { BoundedVehicleTemplateCache, heapUsedMB, isConstrainedDevice, Scratch } from './MemoryGuard';
@@ -99,7 +97,6 @@ export interface EngineStats {
   activeCarId: string;
   telemetry: VehicleTelemetry;
   replay: ReplayUIState;
-  race?: RaceHudState;
 }
 
 export type LoadProgressCallback = (step: string, pct: number) => void;
@@ -163,9 +160,6 @@ export class EngineCore {
   activeCarId = BUILTIN_CARS[0].id;
   activeMapId = 'stock-proving-ground';
   private activeModMap: LoadedModMap | null = null;
-  private racingTrack: RacingTrack | null = null;
-  private aiRacers: AiRacerManager | null = null;
-  private racingAiCount = 3;
   lastResetMs = 0.25;
 
   private readonly container: HTMLElement;
@@ -594,21 +588,7 @@ export class EngineCore {
     this.activateModMap(nextMap);
   }
 
-  private unloadRacingTrack(): void {
-    if (this.racingTrack) {
-      this.scene.remove(this.racingTrack.group);
-      this.racingTrack.dispose();
-      this.racingTrack = null;
-    }
-    if (this.aiRacers) {
-      this.scene.remove(this.aiRacers.group);
-      this.aiRacers.dispose();
-      this.aiRacers = null;
-    }
-  }
-
   private activateModMap(nextMap: LoadedModMap): void {
-    this.unloadRacingTrack();
     if (this.activeModMap) {
       this.scene.remove(this.activeModMap.group);
       this.activeModMap.dispose();
@@ -624,74 +604,8 @@ export class EngineCore {
     this.renderDirty = true;
   }
 
-  /** Loads the built-in Grand Prix Racing Circuit map with 1..4 physical AI racers. */
-  loadRacingTrack(aiCount = this.racingAiCount): void {
-    const clampedAi = Math.max(0, Math.min(4, Math.floor(aiCount)));
-    this.racingAiCount = clampedAi;
-    if (this.activeModMap) {
-      this.scene.remove(this.activeModMap.group);
-      this.activeModMap.dispose();
-      this.activeModMap = null;
-    }
-    this.unloadRacingTrack();
-
-    const lowSpec = this.isMobilePhone || this.constrained;
-    const track = new RacingTrack(lowSpec);
-    const ai = new AiRacerManager(lowSpec);
-    ai.setActiveCount(clampedAi);
-
-    this.racingTrack = track;
-    this.aiRacers = ai;
-    this.activeMapId = 'racing-track';
-    this.arena.setCustomMap(track);
-    this.scene.add(track.group);
-    this.scene.add(ai.group);
-
-    track.setNightFactor(this.nightFactor);
-    track.setWetness(this.vehicle.wetness);
-
-    this.resetRace();
-  }
-
-  setRacingAiCount(count: number): void {
-    this.racingAiCount = Math.max(0, Math.min(4, Math.floor(count)));
-    if (this.racingTrack && this.aiRacers) {
-      this.resetRace();
-    }
-  }
-
-  getRacingAiCount(): number {
-    return this.racingAiCount;
-  }
-
-  resetRace(): void {
-    if (!this.racingTrack || !this.aiRacers) return;
-    const t0 = performance.now();
-    this.replay.clear();
-    this.vehicle.replayBrakeOverride = -1;
-    this.rain.reset();
-    this.racingTrack.resetRaceState();
-    this.aiRacers.setActiveCount(this.racingAiCount);
-    this.aiRacers.resetToGrid(this.racingTrack);
-    const playerSlot = this.racingTrack.getStartingGridSlot(this.racingAiCount);
-    this.vehicle.headlightsOn = this.headlightsOn;
-    this.vehicle.spawn(playerSlot.x, playerSlot.z, playerSlot.yaw, 0, false);
-    const F = this.vehicle.getFrame();
-    this.camPos.set(F[0] - F[9] * 6.2, F[1] + 2.1, F[2] - F[11] * 6.2);
-    this.camLook.set(F[0], F[1] + 0.85, F[2]);
-    this.camVel.set(0, 0, 0);
-    this.lastShadowX = Number.NaN;
-    this.mobileReflBaked = false;
-    if (this.showLattice) this.updateLatticeOverlay();
-    this.renderDirty = true;
-    this.lastResetMs = performance.now() - t0;
-    if (this.onHudFrame) this.onHudFrame(this.vehicle.telemetry, this.loop.fps, 0);
-    if (this.onStats) this.onStats(this.collectStats());
-  }
-
-  /** Unloads and disposes any active custom map mod or Racing Track and restores the built-in Proving Ground map. */
+  /** Unloads and disposes any active custom map mod and restores the built-in Proving Ground map. */
   restoreStockMap(): void {
-    this.unloadRacingTrack();
     if (this.activeModMap) {
       this.scene.remove(this.activeModMap.group);
       this.activeModMap.dispose();
@@ -1012,10 +926,6 @@ export class EngineCore {
   private step(dt: number): void {
     if (this.replay.active || this.showroomMode) return;
     this.arena.updateDynamic(dt, this.vehicle.solver);
-    if (this.racingTrack && this.aiRacers && !this.menuDemoMode) {
-      this.aiRacers.step(dt, this.racingTrack, this.vehicle, this.headlightsOn || this.nightFactor > 0.3);
-      this.racingTrack.updateRaceProgress(dt, this.vehicle, this.aiRacers.getRacers());
-    }
     this.vehicle.step(dt);
     if (!this.menuDemoMode) {
       const S = this.vehicle.solver;
@@ -1111,7 +1021,6 @@ export class EngineCore {
       } else if (!this.loop.paused || this.renderDirty) {
         this.skyUniforms.uTime.value += frameDt;
         this.vehicle.render(alpha, frameDt);
-        this.aiRacers?.render(alpha, frameDt);
       }
     }
     this.updateCamera(dtClamp);
@@ -1963,10 +1872,6 @@ export class EngineCore {
       this.mapPanX = Math.max(-1000, Math.min(1000, F[0]));
       this.mapPanZ = Math.max(-1000, Math.min(1000, F[2]));
       this.mapZoomY = 480;
-    } else if (this.activeMapId === 'racing-track') {
-      this.mapPanX = 175;
-      this.mapPanZ = 10;
-      this.mapZoomY = 820;
     } else {
       this.mapPanX = 0;
       this.mapPanZ = 0;
@@ -2162,7 +2067,6 @@ export class EngineCore {
       activeCarId: this.activeCarId,
       telemetry: this.vehicle.updateTelemetry(),
       replay: this.replay.getUIState(),
-      race: this.racingTrack ? this.racingTrack.getHudState(this.racingAiCount) : undefined,
     };
   }
 
@@ -2623,19 +2527,6 @@ export class EngineCore {
 
   /** Fast < 2 ms reset using pre-cached baseline typed arrays. */
   reset(x = 0, z = 0, yaw = 0, speedKmh = 0, lateral = false): void {
-    if (
-      this.activeMapId === 'racing-track' &&
-      this.racingTrack &&
-      this.aiRacers &&
-      x === 0 &&
-      z === 0 &&
-      yaw === 0 &&
-      speedKmh === 0 &&
-      !lateral
-    ) {
-      this.resetRace();
-      return;
-    }
     const t0 = performance.now();
     this.replay.clear();
     this.vehicle.replayBrakeOverride = -1;
@@ -3641,7 +3532,6 @@ export class EngineCore {
     this.memSkinCache.clear();
     this.vehicleTemplateCache.clear();
     this.rain.dispose();
-    this.unloadRacingTrack();
     this.vehicle.dispose();
     this.arena.dispose();
     if (this.showroomFloorTex) {

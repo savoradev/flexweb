@@ -4,7 +4,6 @@ interface PauseMenuProps {
   touchEnabled: boolean;
   onContinue: () => void;
   onOpenMap: () => void;
-  onOpenMapSelect: () => void;
   onOpenCars: () => void;
   onOpenSettings: () => void;
   onMainMenu: () => void;
@@ -14,7 +13,6 @@ interface PauseMenuProps {
 export function PauseMenu({
   onContinue,
   onOpenMap,
-  onOpenMapSelect,
   onOpenCars,
   onOpenSettings,
   onMainMenu,
@@ -73,13 +71,6 @@ export function PauseMenu({
               <circle cx="10" cy="9" r="2.2" fill="currentColor" />
             </svg>
             <span>Map</span>
-          </button>
-
-          <button id="pause-switch-map-btn" type="button" className="fx-pause-btn" onClick={onOpenMapSelect}>
-            <svg viewBox="0 0 20 20" className="fx-pause-ico" aria-hidden="true">
-              <path d="M4 3.5v13M4 4.5h11l-2.2 3.2L15 11H4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            <span>Switch Map / Racing AI</span>
           </button>
 
           <button id="pause-cars-btn" type="button" className="fx-pause-btn" onClick={onOpenCars}>
