@@ -5527,10 +5527,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const brakeLit = effBrakeIn > 0.05 || (this.replayBrakeOverride < 0 && this.input.handbrake > 0);
     const speedKmhNow = Math.abs(this.speed) * 3.6;
     const absFlash = this.replayBrakeOverride < 0 && this.absActive && speedKmhNow > 25 && Math.sin(this.absPhase * 0.55) > 0;
-    // Crisp L-shaped LED taillight tubes: 2.2 steady glow, intensifying cleanly on braking/ABS
+    // Crisp L-shaped LED taillight tubes: dark ruby when lights OFF, bright vivid LED glow when lights ON, intense flare on brake
     const runningOn = hlOn || this.wetness > 0.15;
-    const tailEmissive = absFlash ? 6.8 : brakeLit ? 4.8 : runningOn ? 2.6 : 2.2;
-    const tailHex = absFlash ? 0xff3a1e : brakeLit ? 0xff1c08 : 0xff1a1a;
+    const tailEmissive = absFlash ? 9.5 : brakeLit ? 7.8 : runningOn ? 4.6 : 0.18;
+    const tailHex = absFlash ? 0xff3a1e : brakeLit ? 0xff1c08 : runningOn ? 0xff1a1a : 0x6b0808;
     this.src.materials.taillight.emissive.setHex(tailHex);
     this.src.materials.taillight.emissiveIntensity = tailEmissive;
     if (this.src.taillightMaterials) {
@@ -5546,11 +5546,15 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         this.src.reverseMaterials[i].emissiveIntensity = revLit;
       }
     }
-    // Subtle crimson road-reflection pool low & aft behind rear bumper (never hits license plate or washes out paint)
+    // Crimson road-reflection pool & subtle optical LED bloom when lights are ON or braking
     const wetBoost = 1 + this.wetness * 0.65;
-    this.rearBounceLight.intensity = (absFlash ? 2.8 : brakeLit ? 2.0 : runningOn ? 0.45 : 0) * wetBoost;
-    this.tailHaloL.visible = false;
-    this.tailHaloR.visible = false;
+    this.rearBounceLight.intensity = (absFlash ? 3.4 : brakeLit ? 2.8 : runningOn ? 1.65 : 0) * wetBoost;
+    const showTailHalo = runningOn || brakeLit || absFlash;
+    this.tailHaloL.visible = showTailHalo;
+    this.tailHaloR.visible = showTailHalo;
+    if (showTailHalo) {
+      this.tailHaloMat.opacity = absFlash ? 0.72 : brakeLit ? 0.56 : 0.34;
+    }
   }
 
   private frameFromRender(W: Float32Array): void {
