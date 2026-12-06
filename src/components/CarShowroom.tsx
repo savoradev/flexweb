@@ -944,35 +944,114 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                         </div>
                       </div>
 
+                      {/* Intuitive 2D Drag-to-Move Pad + Fine D-Pad */}
+                      <div className="shw-move-deck">
+                        <div
+                          className="shw-drag-pad"
+                          role="application"
+                          aria-label="Drag to position vinyl shape on car"
+                          onPointerDown={(e) => {
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const nx = Math.max(0.01, Math.min(0.99, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                            const ny = Math.max(0.02, Math.min(0.98, 1 - (e.clientY - rect.top) / Math.max(1, rect.height)));
+                            handleUpdateLayer(selectedLayer.id, {
+                              x: Number(nx.toFixed(3)),
+                              y: Number(ny.toFixed(3)),
+                            });
+                          }}
+                          onPointerMove={(e) => {
+                            if ((e.buttons & 1) === 0 && e.pointerType === 'mouse') return;
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const nx = Math.max(0.01, Math.min(0.99, (e.clientX - rect.left) / Math.max(1, rect.width)));
+                            const ny = Math.max(0.02, Math.min(0.98, 1 - (e.clientY - rect.top) / Math.max(1, rect.height)));
+                            handleUpdateLayer(selectedLayer.id, {
+                              x: Number(nx.toFixed(3)),
+                              y: Number(ny.toFixed(3)),
+                            });
+                          }}
+                        >
+                          <span className="shw-pad-lbl top">FRONT</span>
+                          <span className="shw-pad-lbl bot">REAR</span>
+                          <span className="shw-pad-lbl left">R</span>
+                          <span className="shw-pad-lbl right">L</span>
+                          <div className="shw-pad-guide-v" />
+                          <div className="shw-pad-guide-h" />
+                          <div
+                            className="shw-pad-handle"
+                            style={{
+                              left: `${selectedLayer.x * 100}%`,
+                              top: `${(1 - selectedLayer.y) * 100}%`,
+                              background: selectedLayer.color,
+                            }}
+                          />
+                        </div>
+
+                        <div className="shw-dpad" aria-label="Nudge shape position">
+                          <div />
+                          <button
+                            type="button"
+                            className="shw-dpad-btn"
+                            title="Move Forward"
+                            onClick={() =>
+                              handleUpdateLayer(selectedLayer.id, {
+                                y: Math.min(0.98, Number((selectedLayer.y + 0.025).toFixed(3))),
+                              })
+                            }
+                          >
+                            ▲
+                          </button>
+                          <div />
+                          <button
+                            type="button"
+                            className="shw-dpad-btn"
+                            title="Move Left"
+                            onClick={() =>
+                              handleUpdateLayer(selectedLayer.id, {
+                                x: Math.max(0.01, Number((selectedLayer.x - 0.025).toFixed(3))),
+                              })
+                            }
+                          >
+                            ◀
+                          </button>
+                          <button
+                            type="button"
+                            className="shw-dpad-btn center"
+                            title="Center"
+                            onClick={() => handleUpdateLayer(selectedLayer.id, { x: 0.5, y: 0.55 })}
+                          >
+                            ●
+                          </button>
+                          <button
+                            type="button"
+                            className="shw-dpad-btn"
+                            title="Move Right"
+                            onClick={() =>
+                              handleUpdateLayer(selectedLayer.id, {
+                                x: Math.min(0.99, Number((selectedLayer.x + 0.025).toFixed(3))),
+                              })
+                            }
+                          >
+                            ▶
+                          </button>
+                          <div />
+                          <button
+                            type="button"
+                            className="shw-dpad-btn"
+                            title="Move Back"
+                            onClick={() =>
+                              handleUpdateLayer(selectedLayer.id, {
+                                y: Math.max(0.02, Number((selectedLayer.y - 0.025).toFixed(3))),
+                              })
+                            }
+                          >
+                            ▼
+                          </button>
+                          <div />
+                        </div>
+                      </div>
+
                       <div className="shw-slider-grid2">
-                        <div className="shw-slider-row">
-                          <div className="shw-slider-head">
-                            <span>Move X</span>
-                            <span>{Math.round(selectedLayer.x * 100)}%</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0.01}
-                            max={0.99}
-                            step={0.01}
-                            value={selectedLayer.x}
-                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { x: parseFloat(e.target.value) })}
-                          />
-                        </div>
-                        <div className="shw-slider-row">
-                          <div className="shw-slider-head">
-                            <span>Move Y</span>
-                            <span>{Math.round(selectedLayer.y * 100)}%</span>
-                          </div>
-                          <input
-                            type="range"
-                            min={0.02}
-                            max={0.98}
-                            step={0.01}
-                            value={selectedLayer.y}
-                            onChange={(e) => handleUpdateLayer(selectedLayer.id, { y: parseFloat(e.target.value) })}
-                          />
-                        </div>
                         <div className="shw-slider-row">
                           <div className="shw-slider-head">
                             <span>Size</span>

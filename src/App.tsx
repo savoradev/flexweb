@@ -1210,7 +1210,6 @@ export function App(): React.ReactElement {
             engineRef.current?.unlockAudio();
             setScreen('maps');
           }}
-          onOpenShowroom={() => { void openShowroom(undefined, 'menu'); }}
           onOpenCars={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('cars'); }}
           onOpenMods={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('mods'); }}
           onOpenSettings={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('settings'); }}
@@ -1325,7 +1324,6 @@ export function App(): React.ReactElement {
         <PauseMenu
           touchEnabled={touchEnabled}
           onContinue={() => setScreen('playing')}
-          onOpenShowroom={() => { void openShowroom(undefined, 'paused'); }}
           onOpenMap={() => setScreen('mapview')}
           onOpenCars={() => { setReturnScreen('paused'); setScreen('cars'); }}
           onOpenSettings={() => { setReturnScreen('paused'); setScreen('settings'); }}

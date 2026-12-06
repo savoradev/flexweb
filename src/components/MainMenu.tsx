@@ -8,7 +8,6 @@ interface MainMenuProps {
   fps: number;
   modMaps: SavedMapMetadata[];
   onPlay: () => void;
-  onOpenShowroom: () => void;
   onOpenCars: () => void;
   onOpenMods: () => void;
   onOpenSettings: () => void;
@@ -24,7 +23,6 @@ export function MainMenu({
   fps,
   modMaps,
   onPlay,
-  onOpenShowroom,
   onOpenCars,
   onOpenMods,
   onOpenSettings,
@@ -92,29 +90,7 @@ export function MainMenu({
                   </span>
                   <span className="aaa-btn-copy">
                     <strong>GARAGE / CARS</strong>
-                    <small>Vehicles, Live Paints &amp; Specs</small>
-                  </span>
-                </span>
-              </button>
-
-              <button
-                id="menu-customize-btn"
-                type="button"
-                className="aaa-skew-btn"
-                onClick={onOpenShowroom}
-              >
-                <span className="aaa-unskew">
-                  <span className="aaa-btn-icon">
-                    <svg viewBox="0 0 20 20" aria-hidden="true">
-                      <path
-                        d="M14.7 3.3l2 2-7.8 7.8-2.6.6.6-2.6 7.8-7.8zM4 15.8h12v1.6H4v-1.6z"
-                        fill="currentColor"
-                      />
-                    </svg>
-                  </span>
-                  <span className="aaa-btn-copy">
-                    <strong>CUSTOMIZE</strong>
-                    <small>3D Showroom, Livery, Rims &amp; Tuning</small>
+                    <small>Showroom, Customize &amp; Specs</small>
                   </span>
                 </span>
               </button>

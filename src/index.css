@@ -8072,3 +8072,102 @@ html[data-device="phone"] .aux-digital-box span {
   opacity: 0.35;
   cursor: default;
 }
+
+/* Intuitive 2D Drag-to-Move Pad & Directional D-Pad */
+.shw-move-deck {
+  display: grid;
+  grid-template-columns: 1fr 92px;
+  gap: 8px;
+  align-items: center;
+}
+
+.shw-drag-pad {
+  position: relative;
+  height: 92px;
+  background: radial-gradient(circle at center, rgba(39, 39, 42, 0.72), rgba(9, 9, 11, 0.94));
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  border-radius: 5px;
+  touch-action: none;
+  user-select: none;
+  cursor: crosshair;
+  overflow: hidden;
+}
+
+.shw-pad-guide-v {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  background: rgba(255, 255, 255, 0.10);
+  pointer-events: none;
+}
+
+.shw-pad-guide-h {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.10);
+  pointer-events: none;
+}
+
+.shw-pad-lbl {
+  position: absolute;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.42);
+  pointer-events: none;
+}
+
+.shw-pad-lbl.top { top: 3px; left: 50%; transform: translateX(-50%); }
+.shw-pad-lbl.bot { bottom: 3px; left: 50%; transform: translateX(-50%); }
+.shw-pad-lbl.left { left: 5px; top: 50%; transform: translateY(-50%); }
+.shw-pad-lbl.right { right: 5px; top: 50%; transform: translateY(-50%); }
+
+.shw-pad-handle {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid #f59e0b;
+  box-shadow: 0 0 0 2px rgba(9, 9, 11, 0.85), 0 0 10px rgba(245, 158, 11, 0.65);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.shw-dpad {
+  display: grid;
+  grid-template-columns: repeat(3, 28px);
+  grid-template-rows: repeat(3, 28px);
+  gap: 3px;
+  justify-content: center;
+}
+
+.shw-dpad-btn {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(24, 24, 27, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+  color: #e4e4e7;
+  font-size: 10px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.shw-dpad-btn:hover {
+  border-color: #f59e0b;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.shw-dpad-btn.center {
+  color: #fbbf24;
+  font-size: 9px;
+}
