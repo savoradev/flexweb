@@ -70,7 +70,7 @@ export interface GridSlotPose {
   sNorm: number;
 }
 
-const SPLINE_SAMPLES = 360;
+const SPLINE_SAMPLES = 540;
 const TRACK_HALF_WIDTH = 8.0;
 const RUNOFF_HALF_WIDTH = 10.15;
 const BARRIER_OFFSET = 10.35;
@@ -316,14 +316,14 @@ export class RacingTrack implements LoadedModMap {
       }
       this.optOffset[i] = line;
 
-      const maxLatAccel = 12.8; // m/s^2 (~1.30g racing slicks)
-      const vCorner = absC > 0.0025 ? Math.sqrt(maxLatAccel / absC) : 57;
-      this.targetSpeed[i] = Math.max(15.5, Math.min(57.0, vCorner));
+      const maxLatAccel = 9.4; // m/s^2 (~0.96g realistic tire cornering limit)
+      const vCorner = absC > 0.0025 ? Math.sqrt(maxLatAccel / absC) : 54;
+      this.targetSpeed[i] = Math.max(13.5, Math.min(54.0, vCorner));
     }
 
     // Backward braking propagation & forward acceleration cap around closed loop (2 passes)
-    const maxBrakeDecel = 12.2; // m/s^2 realistic threshold braking
-    const maxAccel = 8.4; // m/s^2 supercar pull
+    const maxBrakeDecel = 9.8; // m/s^2 realistic threshold braking
+    const maxAccel = 7.6; // m/s^2 realistic pull
     for (let pass = 0; pass < 2; pass++) {
       for (let i = SPLINE_SAMPLES - 1; i >= 0; i--) {
         const next = (i + 1) % SPLINE_SAMPLES;
@@ -791,19 +791,19 @@ export class RacingTrack implements LoadedModMap {
     const asphaltPack = getAsphaltTextures(lowSpec);
     const concretePack = getConcreteTextures(lowSpec);
 
-    // 1. Outfield & Infield Turf Terrain (1 draw call)
-    const grassTex = new CanvasTexture(makeGrassNoiseCanvas(lowSpec ? 128 : 256));
-    grassTex.wrapS = grassTex.wrapT = RepeatWrapping;
-    grassTex.repeat.set(220, 220);
-    grassTex.colorSpace = SRGBColorSpace;
-    grassTex.anisotropy = maxAniso;
-    this.ownedTextures.push(grassTex);
+    // 1. Realistic Motorsport Circuit Terrain (desaturated earth/gravel/dry turf + sculpted 3D perimeter hills)
+    const groundTex = new CanvasTexture(makeGrassNoiseCanvas(lowSpec ? 256 : 512));
+    groundTex.wrapS = groundTex.wrapT = RepeatWrapping;
+    groundTex.repeat.set(160, 160);
+    groundTex.colorSpace = SRGBColorSpace;
+    groundTex.anisotropy = maxAniso;
+    this.ownedTextures.push(groundTex);
 
     const terrainMat = new MeshStandardMaterial({
-      map: grassTex,
-      roughness: 0.98,
+      map: groundTex,
+      roughness: 0.96,
       metalness: 0.0,
-      envMapIntensity: 0.04,
+      envMapIntensity: 0.06,
     });
     const terrain = new Mesh(new PlaneGeometry(2600, 2600), terrainMat);
     terrain.rotation.x = -Math.PI / 2;
@@ -811,9 +811,63 @@ export class RacingTrack implements LoadedModMap {
     terrain.receiveShadow = true;
     g.add(terrain);
 
-    // 2. Smooth 4-Lane Asphalt Ribbon with Vertex-Colored Racing Groove & Mipmapped Grain (1 draw call)
+    // Sculpted 3D rolling horizon hills ring around the circuit perimeter (1 draw call, zero green void)
     {
-      const cols = 4; // -TRACK_HALF_WIDTH -> +TRACK_HALF_WIDTH
+      const radialSegs = 64;
+      const ringRadii = [340, 440, 620, 920];
+      const hPos: number[] = [];
+      const hCol: number[] = [];
+      const hIdx: number[] = [];
+      const tmpC = new Color();
+      for (let r = 0; r < ringRadii.length; r++) {
+        const rad = ringRadii[r];
+        for (let i = 0; i <= radialSegs; i++) {
+          const ang = (i / radialSegs) * Math.PI * 2;
+          const wx = 175 + Math.cos(ang) * rad;
+          const wz = 10 + Math.sin(ang) * rad;
+          let wy = -0.15;
+          if (r === 1) {
+            wy = 4.5 + Math.sin(ang * 3 + 0.4) * 3.2 + Math.cos(ang * 5 - 0.8) * 2.1;
+          } else if (r === 2) {
+            wy = 22.0 + Math.sin(ang * 4 + 1.1) * 11.0 + Math.cos(ang * 7 + 0.3) * 6.5;
+          } else if (r === 3) {
+            wy = 54.0 + Math.sin(ang * 3 - 0.5) * 22.0 + Math.cos(ang * 6 + 1.7) * 12.0;
+          }
+          hPos.push(wx, wy, wz);
+          const elev = Math.min(1, Math.max(0, wy / 58));
+          // Muted warm European mountain slate / dry alpine hillside palette
+          tmpC.setRGB(
+            0.22 + elev * 0.14,
+            0.24 + elev * 0.12,
+            0.23 + elev * 0.15,
+          );
+          hCol.push(tmpC.r, tmpC.g, tmpC.b);
+        }
+      }
+      const stride = radialSegs + 1;
+      for (let r = 0; r < ringRadii.length - 1; r++) {
+        for (let i = 0; i < radialSegs; i++) {
+          const a = r * stride + i;
+          const b = (r + 1) * stride + i;
+          const c = (r + 1) * stride + (i + 1);
+          const d = r * stride + (i + 1);
+          hIdx.push(a, c, b, a, d, c);
+        }
+      }
+      const hillGeo = new BufferGeometry();
+      hillGeo.setAttribute('position', new Float32BufferAttribute(hPos, 3));
+      hillGeo.setAttribute('color', new Float32BufferAttribute(hCol, 3));
+      hillGeo.setIndex(hIdx);
+      hillGeo.computeVertexNormals();
+      const hillMat = new MeshLambertMaterial({ vertexColors: true });
+      const hillMesh = new Mesh(hillGeo, hillMat);
+      hillMesh.frustumCulled = false;
+      g.add(hillMesh);
+    }
+
+    // 2. Smooth 6-Column Asphalt Ribbon with Vertex-Colored Racing Groove & Mipmapped Grain (1 draw call)
+    {
+      const cols = 6; // -TRACK_HALF_WIDTH -> +TRACK_HALF_WIDTH
       const pos: number[] = [];
       const uvs: number[] = [];
       const vcol: number[] = [];
@@ -1382,6 +1436,149 @@ export class RacingTrack implements LoadedModMap {
         g.add(headInst);
       }
     }
+
+    // 9. Modern GP Main Grandstand, Race Control Tower & InstancedMesh Trackside Conifer Trees (4 draw calls total)
+    {
+      const archGeos: BufferGeometry[] = [];
+      const glassGeos: BufferGeometry[] = [];
+      const pushBox = (arr: BufferGeometry[], x: number, y: number, z: number, sx: number, sy: number, sz: number, rx = 0) => {
+        const b = new BoxGeometry(sx, sy, sz);
+        if (rx !== 0) b.rotateZ(rx);
+        b.translate(x, y, z);
+        arr.push(prepForMerge(b));
+        b.dispose();
+      };
+
+      // Main Grandstand along East (+X) side of Start/Finish Straight
+      const gsX = BARRIER_OFFSET + 13.5;
+      for (let tier = 0; tier < 5; tier++) {
+        pushBox(archGeos, gsX + tier * 2.1, 1.4 + tier * 1.15, 10, 2.0, 1.0, 96);
+      }
+      // Grandstand back wall & cantilevered motorsport roof
+      pushBox(archGeos, gsX + 10.6, 5.8, 10, 0.7, 11.6, 98);
+      pushBox(archGeos, gsX + 4.8, 12.2, 10, 13.5, 0.45, 98, -0.09);
+      for (let pz = -34; pz <= 54; pz += 14.5) {
+        pushBox(archGeos, gsX + 9.8, 6.2, pz, 0.45, 12.0, 0.45);
+      }
+      // VIP Glass Skybox along top of Grandstand
+      pushBox(glassGeos, gsX + 8.6, 9.2, 10, 2.4, 2.8, 86);
+
+      // Modern Race Control Tower on West (-X) Pit Complex
+      const rcX = -BARRIER_OFFSET - 9.5;
+      pushBox(archGeos, rcX, 5.5, 22, 6.4, 11.0, 12.0);
+      pushBox(archGeos, rcX, 11.6, 22, 7.6, 0.55, 13.5);
+      pushBox(glassGeos, rcX + 2.8, 8.8, 22, 1.2, 3.2, 11.2);
+
+      // Paved Paddock Apron behind Pit Lane
+      const paddock = new BoxGeometry(22, 0.06, 132);
+      paddock.translate(-BARRIER_OFFSET - 13.5, 0.03, 12);
+      archGeos.push(prepForMerge(paddock));
+      paddock.dispose();
+
+      const mergedArch = mergeGeometries(archGeos, false);
+      archGeos.forEach((ag) => ag.dispose());
+      if (mergedArch) {
+        const archMesh = new Mesh(
+          mergedArch,
+          new MeshStandardMaterial({
+            color: 0x2b3441,
+            map: concretePack.map,
+            roughness: 0.78,
+            metalness: 0.22,
+          }),
+        );
+        archMesh.receiveShadow = true;
+        g.add(archMesh);
+      }
+
+      const mergedGlass = mergeGeometries(glassGeos, false);
+      glassGeos.forEach((gg) => gg.dispose());
+      if (mergedGlass) {
+        const glassMesh = new Mesh(
+          mergedGlass,
+          new MeshStandardMaterial({
+            color: 0x0f172a,
+            roughness: 0.14,
+            metalness: 0.85,
+            envMapIntensity: 1.4,
+          }),
+        );
+        g.add(glassMesh);
+      }
+
+      // Instanced Trackside Cypress / Pine Trees framing the circuit & corners (2 draw calls total)
+      const trunkMats: Matrix4[] = [];
+      const foliageMats: Matrix4[] = [];
+      const foliageColors: Color[] = [];
+      const m4 = new Matrix4();
+      const q = new Quaternion();
+      const sVec = new Vector3();
+      const pVec = new Vector3();
+      let tSeed = 4242;
+      const tRnd = () => ((tSeed = (tSeed * 16807) % 2147483647) / 2147483647);
+
+      const treeStep = lowSpec ? 9 : 6;
+      for (let i = 0; i < SPLINE_SAMPLES; i += treeStep) {
+        // Skip directly in front of main straight grandstand & pit lane
+        if (Math.abs(this.spX[i]) < 24 && this.spZ[i] > -55 && this.spZ[i] < 85) continue;
+        for (const sgn of [-1, 1] as const) {
+          if (tRnd() < 0.35) continue;
+          const distOut = BARRIER_OFFSET + 8.5 + tRnd() * 24.0;
+          const tx = this.spX[i] + this.nrmX[i] * sgn * distOut;
+          const tz = this.spZ[i] + this.nrmZ[i] * sgn * distOut;
+          // Ensure tree is not accidentally inside another nearby track loop
+          let tooClose = false;
+          for (let k = 0; k < SPLINE_SAMPLES; k += 12) {
+            const dx = tx - this.spX[k];
+            const dz = tz - this.spZ[k];
+            if (dx * dx + dz * dz < (BARRIER_OFFSET + 4.5) * (BARRIER_OFFSET + 4.5)) {
+              tooClose = true;
+              break;
+            }
+          }
+          if (tooClose) continue;
+          const hScale = 0.8 + tRnd() * 0.85;
+          const wScale = 0.85 + tRnd() * 0.45;
+          pVec.set(tx, 1.35 * hScale, tz);
+          sVec.set(wScale, hScale, wScale);
+          m4.compose(pVec, q, sVec);
+          trunkMats.push(m4.clone());
+
+          pVec.set(tx, 4.4 * hScale, tz);
+          sVec.set(wScale, hScale, wScale);
+          m4.compose(pVec, q, sVec);
+          foliageMats.push(m4.clone());
+          const shade = 0.72 + tRnd() * 0.35;
+          foliageColors.push(new Color(0.16 * shade, 0.25 * shade, 0.17 * shade));
+        }
+      }
+
+      if (trunkMats.length > 0) {
+        const trunkInst = new InstancedMesh(
+          new CylinderGeometry(0.16, 0.24, 2.7, 6),
+          new MeshLambertMaterial({ color: 0x3b2f26 }),
+          trunkMats.length,
+        );
+        for (let i = 0; i < trunkMats.length; i++) trunkInst.setMatrixAt(i, trunkMats[i]);
+        trunkInst.frustumCulled = true;
+        trunkInst.computeBoundingSphere();
+        g.add(trunkInst);
+
+        const foliageInst = new InstancedMesh(
+          new CylinderGeometry(0.18, 1.75, 5.4, 7),
+          new MeshLambertMaterial({ color: 0xffffff }),
+          foliageMats.length,
+        );
+        for (let i = 0; i < foliageMats.length; i++) {
+          foliageInst.setMatrixAt(i, foliageMats[i]);
+          foliageInst.setColorAt(i, foliageColors[i]);
+        }
+        if (foliageInst.instanceColor) foliageInst.instanceColor.needsUpdate = true;
+        foliageInst.frustumCulled = true;
+        foliageInst.computeBoundingSphere();
+        g.add(foliageInst);
+      }
+    }
   }
 
   private buildSplineStripGeometry(
@@ -1472,12 +1669,26 @@ function makeGrassNoiseCanvas(size: number): HTMLCanvasElement {
   const img = ctx.createImageData(size, size);
   let seed = 7331;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  for (let i = 0; i < size * size; i++) {
-    const n = (rnd() - 0.5) * 20;
-    img.data[i * 4] = Math.max(0, Math.min(255, 34 + n));
-    img.data[i * 4 + 1] = Math.max(0, Math.min(255, 58 + n));
-    img.data[i * 4 + 2] = Math.max(0, Math.min(255, 32 + n * 0.7));
-    img.data[i * 4 + 3] = 255;
+  const twoPi = Math.PI * 2;
+  for (let y = 0; y < size; y++) {
+    const ny = (y / size) * twoPi;
+    for (let x = 0; x < size; x++) {
+      const nx = (x / size) * twoPi;
+      // Seamless multi-frequency organic variation (desaturated dry earth, gravel & muted European turf — zero flat green)
+      const macro =
+        Math.sin(nx * 2 + ny) * 0.45 +
+        Math.cos(nx - ny * 2) * 0.35 +
+        Math.sin((nx + ny) * 4) * 0.20;
+      const micro = (rnd() - 0.5) * 22;
+      const idx = (y * size + x) * 4;
+      const r = 74 + macro * 13 + micro * 0.85;
+      const g = 78 + macro * 11 + micro * 0.85;
+      const b = 64 + macro * 9 + micro * 0.75;
+      img.data[idx] = Math.max(20, Math.min(255, r));
+      img.data[idx + 1] = Math.max(20, Math.min(255, g));
+      img.data[idx + 2] = Math.max(20, Math.min(255, b));
+      img.data[idx + 3] = 255;
+    }
   }
   ctx.putImageData(img, 0, 0);
   return c;

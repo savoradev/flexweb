@@ -1961,8 +1961,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const bDet = this.strippedPartGroups[S.group[S.beamB[b]]] !== 0;
       if (aDet || bDet) {
         S.beamState[b] = 2;
-      } else if (S.beamState[b] === 2 && !(S.flags[b] & BEAM_BROKEN)) {
+        S.flags[b] |= BEAM_BROKEN;
+      } else if (S.beamState[b] === 2) {
         S.beamState[b] = 0;
+        S.flags[b] = S.flags0[b];
       }
     }
     for (let i = 0; i < this.parts.length; i++) {
@@ -3388,7 +3390,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const ox = F[0], oy = F[1], oz = F[2];
       const R = this.restLocal;
       const refCx = this.refRestCentroid[0], refCz = this.refRestCentroid[2];
-      if (!this.frontImpacted && S.lastImpact > 8.8) {
+      if (!this.frontImpacted && S.lastImpact > 4.5) {
         const frontZoneZ = this.profile.frontAxleZ + 0.15;
         for (let i = 0; i < S.nodeCount; i++) {
           if (!S.cObstacle[i]) continue;
@@ -3407,12 +3409,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const isRear = grp === DeformGroup.Trunk || grp === DeformGroup.BumperR;
         const isHood = grp === DeformGroup.Hood;
         if (isHood) {
-          // After a real frontal impact (>32 km/h), keep velocity-only seat damping active so the hood never rings or oscillates!
-          if (this.frontImpacted && S.lastImpact > 7.5) continue;
+          // Never fight or slow down the hood while a frontal crash is in progress (prevents hood lag!)
+          if (this.frontImpacted && S.lastImpact > 1.2) continue;
         } else if (!isRear) {
-          if (S.lastImpact >= 7.5) continue;
+          if (S.lastImpact >= 3.5) continue;
           const z = grp === DeformGroup.BumperF ? Zone.Bumper : Zone.Fender;
-          if (S.zoneDamage[z] > 0.015) continue;
+          if (S.zoneDamage[z] > 0.008) continue;
         }
         const pairedSide = grp === DeformGroup.DoorL ? DeformGroup.SideL : grp === DeformGroup.DoorR ? DeformGroup.SideR : -1;
         let directHit = false;
@@ -3421,9 +3423,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
         if (directHit) continue;
 
-        const kSeat = isRear ? 46000 : isHood ? 42000 : 44000;
-        const cSeat = isRear ? 460 : isHood ? 420 : 440;
-        const hasCrashed = S.peakImpact > 9.5;
+        const kSeat = isRear ? 46000 : isHood ? 40000 : 42000;
+        const cSeat = isRear ? 420 : isHood ? 360 : 380;
+        const hasCrashed = S.peakImpact > 4.8 || (isHood && this.frontImpacted);
+        const postCrashDamp = isHood ? 42 : 68;
         let sumFx = 0, sumFy = 0, sumFz = 0;
         for (let i = 0; i < S.nodeCount; i++) {
           if (S.group[i] !== grp) continue;
@@ -3437,9 +3440,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           const tvy = Xy * vLocX + Yy * vLocY + Zy * vLocZ;
           const tvz = Xz * vLocX + Yz * vLocY + Zz * vLocZ;
           if (hasCrashed) {
-            const dfx = -(vx[i] - tvx) * cSeat;
-            const dfy = -(vy[i] - tvy) * cSeat;
-            const dfz = -(vz[i] - tvz) * cSeat;
+            const dfx = -(vx[i] - tvx) * postCrashDamp;
+            const dfy = -(vy[i] - tvy) * postCrashDamp;
+            const dfz = -(vz[i] - tvz) * postCrashDamp;
             fx[i] += dfx; fy[i] += dfy; fz[i] += dfz;
             sumFx += dfx; sumFy += dfy; sumFz += dfz;
             continue;
@@ -4023,7 +4026,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const frontZoneZ = this.profile.frontAxleZ - 0.15;
     const rearZoneZ = this.profile.rearAxleZ + 0.15;
     this.frontContactNow = false;
-    const significantHit = S.lastImpact > 8.8; // ~32 km/h: below this, bumps absorb elastically without unlocking panel crumple
+    const significantHit = S.lastImpact > 4.5; // ~16 km/h: unlocks natural localized denting without snapping panels back to factory shape
     for (let i = 0; i < S.nodeCount; i++) {
       if (!S.cObstacle[i]) continue;
       const g = S.group[i];
@@ -4353,7 +4356,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const trunkState = this.parts[1].state;
     const bfState = this.parts[2].state;
     const brState = this.parts[3].state;
-    const activeImpact = S.lastImpact > 3.5;
+    const activeImpact = S.lastImpact > 1.2;
     const valid = this.panelPrevValid;
     const world = S.world;
     const gs = this.ground;
@@ -4395,17 +4398,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const dlx = lx - prev[o3], dly = ly - prev[o3 + 1], dlz = lz - prev[o3 + 2];
       const dl2 = dlx * dlx + dly * dly + dlz * dlz;
       // Teleport / replay restore guard: never convert a huge jump into velocity
-      if (dl2 > 0.0625) {
+      if (dl2 > 0.16) {
         prev[o3] = lx; prev[o3 + 1] = ly; prev[o3 + 2] = lz;
         continue;
       }
       const relSpeed = Math.sqrt(dl2) * invDt;
       const inContact = S.cObstacle[ni] !== 0;
       let keep: number;
-      if (inContact) keep = 1;                         // let the collision solver crush it
-      else if (relSpeed < 0.04) keep = 0.2;            // micro-oscillation clamp (no jelly buzz)
-      else if (activeImpact) keep = 0.9;               // allow the crisp V-fold to form during impact
-      else keep = state === 'attached' ? 0.45 : 0.72;  // near-critical damping after impact
+      if (inContact || activeImpact) keep = 1;          // let active crash & V-fold deform instantaneously with zero lag
+      else if (relSpeed < 0.04) keep = 0.25;            // micro-oscillation clamp (no jelly buzz when settled)
+      else keep = state === 'attached' ? 0.68 : 0.80;   // smooth post-crash settle without syrupy lag
 
       // (a) damping correction: removes (1 - keep) of the relative motion -> moves position AND velocity
       const k1 = keep - 1;

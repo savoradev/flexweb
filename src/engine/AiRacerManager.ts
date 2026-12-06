@@ -48,15 +48,23 @@ export interface AiRacerState extends RaceProgressEntry {
   x: number;
   y: number;
   z: number;
+  prevX: number;
+  prevY: number;
+  prevZ: number;
   vx: number;
   vz: number;
   yaw: number;
+  prevYaw: number;
   yawRate: number;
   speed: number;
   steerAngle: number;
+  prevSteerAngle: number;
   wheelSpin: number;
+  prevWheelSpin: number;
   pitch: number;
+  prevPitch: number;
   roll: number;
+  prevRoll: number;
   throttle: number;
   brake: number;
   splineIdx: number;
@@ -167,15 +175,23 @@ export class AiRacerManager {
       x: 0,
       y: 0,
       z: 0,
+      prevX: 0,
+      prevY: 0,
+      prevZ: 0,
       vx: 0,
       vz: 0,
       yaw: 0,
+      prevYaw: 0,
       yawRate: 0,
       speed: 0,
       steerAngle: 0,
+      prevSteerAngle: 0,
       wheelSpin: 0,
+      prevWheelSpin: 0,
       pitch: 0,
+      prevPitch: 0,
       roll: 0,
+      prevRoll: 0,
       throttle: 0,
       brake: 0,
       splineIdx: 0,
@@ -219,15 +235,23 @@ export class AiRacerManager {
       ai.x = slot.x;
       ai.y = 0;
       ai.z = slot.z;
+      ai.prevX = slot.x;
+      ai.prevY = 0;
+      ai.prevZ = slot.z;
       ai.vx = 0;
       ai.vz = 0;
       ai.yaw = slot.yaw;
+      ai.prevYaw = slot.yaw;
       ai.yawRate = 0;
       ai.speed = 0;
       ai.steerAngle = 0;
+      ai.prevSteerAngle = 0;
       ai.wheelSpin = 0;
+      ai.prevWheelSpin = 0;
       ai.pitch = 0;
+      ai.prevPitch = 0;
       ai.roll = 0;
+      ai.prevRoll = 0;
       ai.throttle = 0;
       ai.brake = 0;
       ai.splineIdx = slot.splineIdx;
@@ -239,7 +263,7 @@ export class AiRacerManager {
       ai.overtakeTimer = 0;
 
       track.updateAiColliderBox(i, ai.x, 0.58, ai.z, 0.96, 0.58, 2.26, ai.yaw, 0, 0);
-      this.syncVisual(ai);
+      this.syncVisual(ai, 1);
     }
   }
 
@@ -269,6 +293,15 @@ export class AiRacerManager {
     // 1. Update each active AI racer kinematics & racing line controller
     for (let i = 0; i < this.activeCount; i++) {
       const ai = this.racers[i];
+      ai.prevX = ai.x;
+      ai.prevY = ai.y;
+      ai.prevZ = ai.z;
+      ai.prevYaw = ai.yaw;
+      ai.prevPitch = ai.pitch;
+      ai.prevRoll = ai.roll;
+      ai.prevSteerAngle = ai.steerAngle;
+      ai.prevWheelSpin = ai.wheelSpin;
+
       ai.splineIdx = track.projectToSpline(ai.x, ai.z, ai.splineIdx, this.projA);
 
       // Sequential checkpoint / lap tracking
@@ -345,30 +378,28 @@ export class AiRacerManager {
         vTarget = Math.min(vTarget, Math.max(8.0, ai.speed * 0.72));
       }
 
-      // Smooth throttle & brake modulation
+      // Smooth throttle & brake modulation (realistic street/GT tire limits)
       const curSpd = Math.hypot(ai.vx, ai.vz);
       ai.speed = curSpd;
       const fwdX = Math.sin(ai.yaw);
       const fwdZ = Math.cos(ai.yaw);
-      const rightX = -fwdZ; // note: nrm=(tanZ, -tanX); left=(cos, -sin) -> let's use leftX=Math.cos(yaw), leftZ=-Math.sin(yaw)
       const leftX = Math.cos(ai.yaw);
       const leftZ = -Math.sin(ai.yaw);
-      void rightX;
 
       let vFwd = ai.vx * fwdX + ai.vz * fwdZ;
       let vLat = ai.vx * leftX + ai.vz * leftZ;
 
       let targetPitch = 0;
       if (vFwd < vTarget - 0.5) {
-        ai.throttle = Math.min(1, (vTarget - vFwd) * 0.35);
+        ai.throttle = Math.min(1, (vTarget - vFwd) * 0.30);
         ai.brake = 0;
-        const accel = (12.8 - Math.min(9.0, vFwd * 0.145)) * ai.throttle;
+        const accel = (9.8 - Math.min(6.8, vFwd * 0.115)) * ai.throttle;
         vFwd += accel * safeDt;
         targetPitch = -0.022 * ai.throttle;
       } else if (vFwd > vTarget + 0.65) {
         ai.throttle = 0;
-        ai.brake = Math.min(1, (vFwd - vTarget) * 0.28);
-        const decel = 14.8 * ai.brake;
+        ai.brake = Math.min(1, (vFwd - vTarget) * 0.26);
+        const decel = 10.8 * ai.brake;
         vFwd = Math.max(0, vFwd - decel * safeDt);
         targetPitch = 0.036 * ai.brake;
       } else {
@@ -377,8 +408,8 @@ export class AiRacerManager {
         vFwd -= 0.25 * safeDt;
       }
 
-      // Look-ahead pure pursuit steering
-      const lookDist = Math.max(8.5, Math.min(25.0, 7.5 + vFwd * 0.44));
+      // Look-ahead pure pursuit steering with realistic rack speed & lateral grip ceiling
+      const lookDist = Math.max(10.0, Math.min(28.0, 8.5 + vFwd * 0.50));
       const lookSteps = Math.max(1, Math.round(lookDist / ds));
       const lookIdx = (ai.splineIdx + lookSteps) % N;
       const desiredLat = Math.max(
@@ -393,26 +424,35 @@ export class AiRacerManager {
       while (yawErr > Math.PI) yawErr -= Math.PI * 2;
       while (yawErr < -Math.PI) yawErr += Math.PI * 2;
 
-      const maxSteer = Math.max(0.14, 0.48 - vFwd * 0.0052);
-      const desiredSteer = Math.max(-maxSteer, Math.min(maxSteer, yawErr * 1.18));
-      const steerLerp = 1 - Math.exp(-10.5 * safeDt);
+      const maxSteer = Math.max(0.11, 0.42 - vFwd * 0.0058);
+      const desiredSteer = Math.max(-maxSteer, Math.min(maxSteer, yawErr * 0.92));
+      const steerLerp = 1 - Math.exp(-5.4 * safeDt);
       ai.steerAngle += (desiredSteer - ai.steerAngle) * steerLerp;
 
-      // Curvature yaw rate + lateral slip tire grip damping
+      // Physically bounded cornering yaw rate (~0.96g lateral tire grip limit — no arcade rails!)
       const wheelbase = 2.68;
-      const targetYawRate = (vFwd / wheelbase) * Math.tan(ai.steerAngle);
-      const yawLerp = 1 - Math.exp(-9.0 * safeDt);
+      const maxCornerLatG = 9.4 * (0.94 + 0.08 * ai.preset.skill);
+      const maxCornerYawRate = maxCornerLatG / Math.max(4.5, Math.abs(vFwd));
+      const rawTargetYawRate = (vFwd / wheelbase) * Math.tan(ai.steerAngle);
+      const targetYawRate = Math.max(-maxCornerYawRate, Math.min(maxCornerYawRate, rawTargetYawRate));
+      const yawLerp = 1 - Math.exp(-5.8 * safeDt);
       ai.yawRate += (targetYawRate - ai.yawRate) * yawLerp;
       ai.yaw += ai.yawRate * safeDt;
       while (ai.yaw > Math.PI) ai.yaw -= Math.PI * 2;
       while (ai.yaw < -Math.PI) ai.yaw += Math.PI * 2;
 
-      // Damped lateral tire scrub (high grip slicks, allows realistic mild tail kick on impact)
-      vLat *= Math.exp(-7.8 * safeDt);
-      const latAccel = Math.max(-14, Math.min(14, vFwd * ai.yawRate));
-      const targetRoll = Math.max(-0.085, Math.min(0.085, latAccel * 0.0045));
-      ai.roll += (targetRoll - ai.roll) * (1 - Math.exp(-10 * safeDt));
-      ai.pitch += (targetPitch - ai.pitch) * (1 - Math.exp(-10 * safeDt));
+      // Realistic lateral tire slip & scrub speed bleed when cornering near the grip limit
+      const latAccel = Math.max(-11.5, Math.min(11.5, vFwd * ai.yawRate));
+      const overGrip = Math.max(0, Math.abs(rawTargetYawRate) - maxCornerYawRate);
+      if (overGrip > 0.02) {
+        // Real front-end push / scrub bleeds forward speed and kicks slight lateral slip
+        vFwd = Math.max(0, vFwd - Math.min(4.5, overGrip * 5.2) * safeDt);
+        vLat -= Math.sign(ai.yawRate) * Math.min(2.2, overGrip * 2.4) * safeDt;
+      }
+      vLat *= Math.exp(-4.8 * safeDt);
+      const targetRoll = Math.max(-0.085, Math.min(0.085, latAccel * 0.0052));
+      ai.roll += (targetRoll - ai.roll) * (1 - Math.exp(-8.5 * safeDt));
+      ai.pitch += (targetPitch - ai.pitch) * (1 - Math.exp(-8.5 * safeDt));
 
       const nFwdX = Math.sin(ai.yaw);
       const nFwdZ = Math.cos(ai.yaw);
@@ -601,21 +641,34 @@ export class AiRacerManager {
     }
   }
 
-  /** Syncs 3D transforms, wheel rotations, steering & glowing brake lights before WebGL render. */
-  render(_frameDt = 0): void {
+  /** Syncs 3D transforms, wheel rotations, steering & glowing brake lights with smooth sub-frame alpha interpolation. */
+  render(alpha = 1, _frameDt = 0): void {
+    const a = alpha < 0 ? 0 : alpha > 1 ? 1 : alpha;
     for (let i = 0; i < this.activeCount; i++) {
-      this.syncVisual(this.racers[i]);
+      this.syncVisual(this.racers[i], a);
     }
   }
 
-  private syncVisual(ai: AiRacerState): void {
-    ai.root.position.set(ai.x, ai.y, ai.z);
+  private syncVisual(ai: AiRacerState, alpha: number): void {
+    const x = ai.prevX + (ai.x - ai.prevX) * alpha;
+    const y = ai.prevY + (ai.y - ai.prevY) * alpha;
+    const z = ai.prevZ + (ai.z - ai.prevZ) * alpha;
+    let dYaw = ai.yaw - ai.prevYaw;
+    while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+    while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+    const yaw = ai.prevYaw + dYaw * alpha;
+    const pitch = ai.prevPitch + (ai.pitch - ai.prevPitch) * alpha;
+    const roll = ai.prevRoll + (ai.roll - ai.prevRoll) * alpha;
+    const steer = ai.prevSteerAngle + (ai.steerAngle - ai.prevSteerAngle) * alpha;
+    const spin = ai.prevWheelSpin + (ai.wheelSpin - ai.prevWheelSpin) * alpha;
+
+    ai.root.position.set(x, y, z);
     ai.root.rotation.order = 'YXZ';
-    ai.root.rotation.set(ai.pitch, ai.yaw, ai.roll);
+    ai.root.rotation.set(pitch, yaw, roll);
 
     for (let w = 0; w < 4; w++) {
-      if (w < 2) ai.wheelKnuckles[w].rotation.y = ai.steerAngle;
-      ai.wheelSpinners[w].rotation.x = ai.wheelSpin;
+      if (w < 2) ai.wheelKnuckles[w].rotation.y = steer;
+      ai.wheelSpinners[w].rotation.x = spin;
     }
 
     const brakeGlow = 2.0 + ai.brake * 8.2;

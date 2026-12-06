@@ -1111,7 +1111,7 @@ export class EngineCore {
       } else if (!this.loop.paused || this.renderDirty) {
         this.skyUniforms.uTime.value += frameDt;
         this.vehicle.render(alpha, frameDt);
-        this.aiRacers?.render(frameDt);
+        this.aiRacers?.render(alpha, frameDt);
       }
     }
     this.updateCamera(dtClamp);
@@ -2556,14 +2556,14 @@ export class EngineCore {
     if (!this.latticeLines || !this.latticePos || !this.latticeCol) return;
     const S = this.vehicle.solver;
     const P = this.latticePos, C = this.latticeCol;
-    const { px, py, pz, beamA, beamB, rest, rest0, flags } = S;
+    const { px, py, pz, beamA, beamB, rest, rest0, flags, beamState, nodeDetached } = S;
     for (let j = 0; j < S.beamCount; j++) {
       const o = j * 6;
-      if (flags[j] & BEAM_BROKEN) {
+      const a = beamA[j], b = beamB[j];
+      if ((flags[j] & BEAM_BROKEN) || beamState[j] === 2 || nodeDetached[a] === 2 || nodeDetached[b] === 2) {
         P[o] = P[o + 1] = P[o + 2] = P[o + 3] = P[o + 4] = P[o + 5] = 0;
         continue;
       }
-      const a = beamA[j], b = beamB[j];
       P[o] = px[a]; P[o + 1] = py[a]; P[o + 2] = pz[a];
       P[o + 3] = px[b]; P[o + 4] = py[b]; P[o + 5] = pz[b];
       const plastic = Math.min(1, Math.abs(rest[j] - rest0[j]) / (rest0[j] * 0.14));
