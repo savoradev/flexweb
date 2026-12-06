@@ -1454,29 +1454,29 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     // Single lightweight red PointLight low & aft behind the rear bumper (castShadow=false, pools on wet/dark asphalt without hitting trunk)
     const tlX = P.width * 0.36;
     const tlY = Math.max(0.68, P.beltY(-P.halfL + 0.14) - 0.03);
-    this.rearBounceLight = new PointLight(0xff1408, 0, 3.8, 1.8);
-    this.rearBounceLight.position.set(0, 0.28, -P.halfL - 0.52);
+    this.rearBounceLight = new PointLight(0xff0400, 0, 5.2, 1.5);
+    this.rearBounceLight.position.set(0, 0.30, -P.halfL - 0.50);
     this.rearBounceLight.castShadow = false;
     this.root.add(this.rearBounceLight);
 
-    // Subtle optical crimson taillight bloom halos (zero post-processing cost)
+    // Vivid optical crimson taillight bloom halos (zero post-processing cost)
     this.tailHaloMat = new SpriteMaterial({
       map: getSharedTaillightGlowTexture(),
-      color: 0xff1100,
+      color: 0xff0006,
       transparent: true,
-      opacity: 0.12,
+      opacity: 0.65,
       blending: AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
     });
     this.tailHaloL = new Sprite(this.tailHaloMat);
-    this.tailHaloL.position.set(tlX, tlY, -P.halfL - 0.04);
-    this.tailHaloL.scale.set(0.62, 0.31, 1);
+    this.tailHaloL.position.set(tlX, tlY, -P.halfL - 0.05);
+    this.tailHaloL.scale.set(0.78, 0.36, 1);
     this.root.add(this.tailHaloL);
 
     this.tailHaloR = new Sprite(this.tailHaloMat);
-    this.tailHaloR.position.set(-tlX, tlY, -P.halfL - 0.04);
-    this.tailHaloR.scale.set(0.62, 0.31, 1);
+    this.tailHaloR.position.set(-tlX, tlY, -P.halfL - 0.05);
+    this.tailHaloR.scale.set(0.78, 0.36, 1);
     this.root.add(this.tailHaloR);
 
     this.baseline.track(this.solver.rest);
@@ -5527,15 +5527,18 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const brakeLit = effBrakeIn > 0.05 || (this.replayBrakeOverride < 0 && this.input.handbrake > 0);
     const speedKmhNow = Math.abs(this.speed) * 3.6;
     const absFlash = this.replayBrakeOverride < 0 && this.absActive && speedKmhNow > 25 && Math.sin(this.absPhase * 0.55) > 0;
-    // Crisp L-shaped LED taillight tubes: dark ruby when lights OFF, bright vivid LED glow when lights ON, intense flare on brake
+    // Crisp L-shaped LED taillight tubes: dark ruby when lights OFF, blazing pure crimson when lights ON, intense flare on brake
     const runningOn = hlOn || this.wetness > 0.15;
-    const tailEmissive = absFlash ? 9.5 : brakeLit ? 7.8 : runningOn ? 4.6 : 0.18;
-    const tailHex = absFlash ? 0xff3a1e : brakeLit ? 0xff1c08 : runningOn ? 0xff1a1a : 0x6b0808;
+    const tailEmissive = absFlash ? 14.0 : brakeLit ? 11.5 : runningOn ? 7.5 : 0.15;
+    const tailHex = absFlash ? 0xff1808 : brakeLit ? 0xff0604 : runningOn ? 0xff0006 : 0x4a0406;
+    const tailBaseCol = runningOn || brakeLit || absFlash ? 0xff0008 : 0x3b0406;
+    this.src.materials.taillight.color.setHex(tailBaseCol);
     this.src.materials.taillight.emissive.setHex(tailHex);
     this.src.materials.taillight.emissiveIntensity = tailEmissive;
     if (this.src.taillightMaterials) {
       for (let i = 0; i < this.src.taillightMaterials.length; i++) {
         const tm = this.src.taillightMaterials[i];
+        tm.color?.setHex(tailBaseCol);
         tm.emissive?.setHex(tailHex);
         tm.emissiveIntensity = tailEmissive;
       }
@@ -5546,14 +5549,18 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         this.src.reverseMaterials[i].emissiveIntensity = revLit;
       }
     }
-    // Crimson road-reflection pool & subtle optical LED bloom when lights are ON or braking
+    // Vivid crimson road-reflection pool & optical LED bloom when lights are ON or braking
     const wetBoost = 1 + this.wetness * 0.65;
-    this.rearBounceLight.intensity = (absFlash ? 3.4 : brakeLit ? 2.8 : runningOn ? 1.65 : 0) * wetBoost;
+    this.rearBounceLight.intensity = (absFlash ? 5.6 : brakeLit ? 4.6 : runningOn ? 2.8 : 0) * wetBoost;
     const showTailHalo = runningOn || brakeLit || absFlash;
     this.tailHaloL.visible = showTailHalo;
     this.tailHaloR.visible = showTailHalo;
     if (showTailHalo) {
-      this.tailHaloMat.opacity = absFlash ? 0.72 : brakeLit ? 0.56 : 0.34;
+      this.tailHaloMat.opacity = absFlash ? 1.0 : brakeLit ? 0.92 : 0.68;
+      const haloScaleX = absFlash ? 0.98 : brakeLit ? 0.90 : 0.78;
+      const haloScaleY = absFlash ? 0.45 : brakeLit ? 0.41 : 0.36;
+      this.tailHaloL.scale.set(haloScaleX, haloScaleY, 1);
+      this.tailHaloR.scale.set(haloScaleX, haloScaleY, 1);
     }
   }
 
@@ -6553,16 +6560,16 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   const frontDrlClones = new Map<Material, MeshStandardMaterial>();
   const smokedTailLensMat = new MeshPhysicalMaterial({
     name: 'SmokedTaillightGlass',
-    color: 0x260606,
+    color: 0x3a0406,
     emissive: 0x000000,
     emissiveIntensity: 0,
-    metalness: 0.10,
-    roughness: 0.05,
+    metalness: 0.08,
+    roughness: 0.04,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.025,
+    clearcoatRoughness: 0.02,
     reflectivity: 1.0,
     transparent: true,
-    opacity: 0.36,
+    opacity: 0.16,
     envMapIntensity: 2.0,
     depthWrite: false,
     side: DoubleSide,
@@ -6732,11 +6739,14 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
           tlMat = sm.clone();
           tlMat.name = `${matName || 'Taillight'}_RearLED`;
           tlMat.visible = true;
-          tlMat.color?.setHex(0xff1a1a);
-          tlMat.emissive?.setHex(0xff1a1a);
-          tlMat.emissiveIntensity = 2.2;
+          tlMat.map = null;
+          tlMat.emissiveMap = null;
+          tlMat.metalness = 0.0;
+          tlMat.color?.setHex(0xff0008);
+          tlMat.emissive?.setHex(0xff0006);
+          tlMat.emissiveIntensity = 7.5;
           tlMat.toneMapped = false;
-          tlMat.roughness = 0.08;
+          tlMat.roughness = 0.06;
           tlMat.needsUpdate = true;
           rearTaillightClones.set(m, tlMat);
           taillightMaterials.push(tlMat);
