@@ -165,20 +165,25 @@ export class EngineCore {
   private fogTarget = 0;
   private fogFactor = 0;
   private headlightsOn = false;
-  private readonly dryHemiSky = new Color(0xeef4ff);
+  private readonly dryHemiSky = new Color(0xcfe5ff);
   private readonly wetHemiSky = new Color(0x6e8094);
-  private readonly nightHemiSky = new Color(0x1b2944);
-  private readonly drySunCol = new Color(0xfff6e8);
+  private readonly nightHemiSky = new Color(0x162442);
+  private readonly dryHemiGround = new Color(0x434952);
+  private readonly nightHemiGround = new Color(0x1c1814);
+  private readonly drySunCol = new Color(0xfff4e0);
   private readonly wetSunCol = new Color(0xa9bdd4);
-  private readonly nightMoonCol = new Color(0x88a8dc);
-  private readonly nightSkyCol = new Color(0x090e1a);
+  private readonly nightMoonCol = new Color(0x7ea4e8);
+  private readonly nightSkyCol = new Color(0x060a14);
   private readonly fogSkyCol = new Color(0xc8d2dc);
-  private readonly nightFogSkyCol = new Color(0x182230);
+  private readonly nightFogSkyCol = new Color(0x0e1624);
   private readonly tmpSkyBg = new Color();
   private readonly tmpLightCol = new Color();
   private readonly tmpFogCol = new Color();
+  private readonly shadowFrustumHalf = 9.5;
   private readonly pmrem: PMREMGenerator;
   private readonly studioEnvRT: WebGLRenderTarget;
+  private readonly dayEnvRT: WebGLRenderTarget;
+  private readonly nightEnvRT: WebGLRenderTarget;
   private readonly cubeRT: WebGLCubeRenderTarget;
   private readonly cubeCamera: CubeCamera;
   private envRT: WebGLRenderTarget | null = null;
@@ -389,16 +394,16 @@ export class EngineCore {
           float r = clamp(uRain, 0.0, 1.0);
           float n = clamp(uNight, 0.0, 1.0);
 
-          // Sunny blue sky -> dark overcast storm slate when raining -> warm dusk -> deep starry midnight
+          // Crisp daylight sky -> dark storm slate when raining -> warm dusk -> deep starry midnight
           float dusk = sin(n * 3.14159265) * (1.0 - r * 0.78);
-          vec3 zenith = mix(vec3(0.24, 0.46, 0.78), vec3(0.09, 0.12, 0.17), r);
-          vec3 horizon = mix(vec3(0.75, 0.84, 0.93), vec3(0.27, 0.31, 0.37), r);
-          vec3 ground = mix(vec3(0.45, 0.50, 0.55), vec3(0.16, 0.19, 0.23), r);
-          zenith = mix(zenith, vec3(0.015, 0.025, 0.055), n);
-          horizon = mix(horizon, vec3(0.045, 0.068, 0.12), n);
+          vec3 zenith = mix(vec3(0.18, 0.44, 0.82), vec3(0.09, 0.12, 0.17), r);
+          vec3 horizon = mix(vec3(0.76, 0.86, 0.96), vec3(0.27, 0.31, 0.37), r);
+          vec3 ground = mix(vec3(0.42, 0.46, 0.52), vec3(0.15, 0.18, 0.22), r);
+          zenith = mix(zenith, vec3(0.008, 0.014, 0.036), n);
+          horizon = mix(horizon, vec3(0.025, 0.042, 0.088), n);
           horizon += vec3(0.55, 0.24, 0.12) * dusk * 0.75;
-          ground = mix(ground, vec3(0.015, 0.02, 0.032), n);
-          vec3 col = d.y >= 0.0 ? mix(horizon, zenith, pow(y, 0.58)) : mix(horizon, ground, clamp(-d.y * 4.0, 0.0, 1.0));
+          ground = mix(ground, vec3(0.008, 0.011, 0.019), n);
+          vec3 col = d.y >= 0.0 ? mix(horizon, zenith, pow(y, 0.56)) : mix(horizon, ground, clamp(-d.y * 4.0, 0.0, 1.0));
 
           // Warm sun glow (day) or cool silver moon glow (night)
           vec3 sunDir = normalize(vec3(0.45, 0.62, 0.40));
@@ -433,7 +438,7 @@ export class EngineCore {
             vec3 sunnyCloud = mix(vec3(0.84, 0.88, 0.93), vec3(1.0, 0.99, 0.96), clamp(c1 * 1.2 + sunDot * 0.25, 0.0, 1.0));
             vec3 stormCloud = mix(vec3(0.17, 0.20, 0.25), vec3(0.36, 0.40, 0.46), clamp(c2 * 1.15, 0.0, 1.0));
             vec3 cloudCol = mix(sunnyCloud, stormCloud, r);
-            cloudCol = mix(cloudCol, vec3(0.055, 0.075, 0.12) + vec3(0.06, 0.08, 0.12) * c1, n);
+            cloudCol = mix(cloudCol, vec3(0.032, 0.048, 0.088) + vec3(0.04, 0.055, 0.09) * c1, n);
             // Distant sheet lightning illuminating storm cloud bellies
             cloudCol += vec3(0.78, 0.88, 1.0) * uLightning * smoothstep(0.35, 0.75, c1) * 1.4;
             col = mix(col, cloudCol, density * horizonFade * mix(0.86, 0.96, r) * mix(1.0, 0.65, n));
@@ -454,7 +459,10 @@ export class EngineCore {
     this.pmrem = new PMREMGenerator(this.renderer);
     this.pmrem.compileCubemapShader();
     this.studioEnvRT = this.pmrem.fromScene(new RoomEnvironment(), 0.04);
-    this.scene.environment = this.studioEnvRT.texture;
+    this.dayEnvRT = this.bakeLightingEnv('day');
+    this.nightEnvRT = this.bakeLightingEnv('night');
+    this.scene.environment = this.dayEnvRT.texture;
+    this.scene.environmentIntensity = 1.05;
 
     const cubeRes = this.constrained ? 96 : 256;
     this.cubeRT = new WebGLCubeRenderTarget(cubeRes, {
@@ -464,22 +472,23 @@ export class EngineCore {
     // Far plane (3200) exceeds skyDome radius (3000) so clouds & sky are captured in real-time reflections
     this.cubeCamera = new CubeCamera(0.45, 3200, this.cubeRT);
 
-    this.hemiLight = new HemisphereLight(0xeef4ff, 0x3b4046, 0.85);
+    this.hemiLight = new HemisphereLight(0xcfe5ff, 0x434952, 0.92);
     this.scene.add(this.hemiLight);
 
-    this.dirLight = new DirectionalLight(0xfff6e8, 2.2);
-    this.dirLight.position.set(18, 28, 16);
+    this.dirLight = new DirectionalLight(0xfff4e0, 2.55);
+    this.dirLight.position.set(18, 26, 16);
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(1024, 1024);
     this.dirLight.shadow.camera.near = 2;
-    this.dirLight.shadow.camera.far = 85;
-    const d = 12.5;
+    this.dirLight.shadow.camera.far = 75;
+    const d = this.shadowFrustumHalf;
     this.dirLight.shadow.camera.left = -d;
     this.dirLight.shadow.camera.right = d;
     this.dirLight.shadow.camera.top = d;
     this.dirLight.shadow.camera.bottom = -d;
-    this.dirLight.shadow.bias = -0.00045;
-    this.dirLight.shadow.normalBias = 0.032;
+    this.dirLight.shadow.bias = -0.00028;
+    this.dirLight.shadow.normalBias = 0.022;
+    this.dirLight.shadow.radius = 2.2;
     this.scene.add(this.dirLight);
     this.scene.add(this.dirLight.target);
 
@@ -572,7 +581,114 @@ export class EngineCore {
 
   // ================================================================ weather & time of day
 
-  /** Switch between Day and Night Mode (smoothly transitions sky, lighting & fog; auto-enables headlights). */
+  /**
+   * Pre-bakes a lightweight procedural PMREM environment map once at startup (zero per-frame allocations)
+   * so metallic paint, glass, and chrome reflect authentic outdoor Daylight or moody Night lightformers.
+   */
+  private bakeLightingEnv(mode: 'day' | 'night'): WebGLRenderTarget {
+    const envScene = new Scene();
+    const disposables: { dispose: () => void }[] = [];
+    const track = <T extends { dispose: () => void }>(item: T): T => {
+      disposables.push(item);
+      return item;
+    };
+
+    const isNight = mode === 'night';
+    const domeGeo = track(new SphereGeometry(24, 24, 16));
+    const domeMat = track(
+      new ShaderMaterial({
+        side: BackSide,
+        depthWrite: false,
+        uniforms: {
+          uTop: { value: new Color(isNight ? 0x040814 : 0x3b7dd8) },
+          uHorizon: { value: new Color(isNight ? 0x0e1a33 : 0xd2e4f8) },
+          uGround: { value: new Color(isNight ? 0x06080d : 0x2a2f38) },
+        },
+        vertexShader: `
+          varying vec3 vPos;
+          void main() {
+            vPos = position;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform vec3 uTop;
+          uniform vec3 uHorizon;
+          uniform vec3 uGround;
+          varying vec3 vPos;
+          void main() {
+            vec3 d = normalize(vPos);
+            vec3 col = d.y >= 0.0
+              ? mix(uHorizon, uTop, pow(clamp(d.y, 0.0, 1.0), 0.55))
+              : mix(uHorizon, uGround, clamp(-d.y * 4.5, 0.0, 1.0));
+            gl_FragColor = vec4(col, 1.0);
+          }
+        `,
+      }),
+    );
+    envScene.add(new Mesh(domeGeo, domeMat));
+
+    // Primary overhead sun (Day) or silver moon (Night) lightformer panel
+    const keyGeo = track(new PlaneGeometry(isNight ? 7 : 10, isNight ? 7 : 10));
+    const keyMat = track(
+      new MeshBasicMaterial({
+        color: isNight ? new Color(0x88b0f0).multiplyScalar(1.6) : new Color(0xfff4d6).multiplyScalar(3.6),
+        side: BackSide,
+        toneMapped: false,
+      }),
+    );
+    const keyMesh = new Mesh(keyGeo, keyMat);
+    keyMesh.position.set(11, 15, 10);
+    keyMesh.lookAt(0, 0, 0);
+    keyMesh.rotateY(Math.PI);
+    envScene.add(keyMesh);
+
+    // Subtle soft horizon fill & warm distant streetlamp highlights in Night Mode
+    if (isNight) {
+      const lampGeo = track(new PlaneGeometry(4.5, 1.4));
+      const lampMat = track(
+        new MeshBasicMaterial({
+          color: new Color(0xffa64d).multiplyScalar(1.35),
+          side: BackSide,
+          toneMapped: false,
+        }),
+      );
+      const lampAngles = [-2.2, -0.75, 0.9, 2.35];
+      for (let i = 0; i < lampAngles.length; i++) {
+        const a = lampAngles[i];
+        const lm = new Mesh(lampGeo, lampMat);
+        lm.position.set(Math.cos(a) * 18, 2.2, Math.sin(a) * 18);
+        lm.lookAt(0, 0, 0);
+        lm.rotateY(Math.PI);
+        envScene.add(lm);
+      }
+    } else {
+      // Soft bright sky fill opposite sun so shaded car panels stay sculpted & clean
+      const fillGeo = track(new PlaneGeometry(16, 8));
+      const fillMat = track(
+        new MeshBasicMaterial({
+          color: new Color(0xcfe4ff).multiplyScalar(1.45),
+          side: BackSide,
+          toneMapped: false,
+        }),
+      );
+      const fillMesh = new Mesh(fillGeo, fillMat);
+      fillMesh.position.set(-14, 9, -12);
+      fillMesh.lookAt(0, 0, 0);
+      fillMesh.rotateY(Math.PI);
+      envScene.add(fillMesh);
+    }
+
+    const rt = this.pmrem.fromScene(envScene, 0.04);
+    for (let i = 0; i < disposables.length; i++) disposables[i].dispose();
+    return rt;
+  }
+
+  private getActiveFallbackEnv(): WebGLRenderTarget {
+    return this.nightFactor >= 0.5 ? this.nightEnvRT : this.dayEnvRT;
+  }
+
+  /** Switch between Day and Night Mode (smoothly transitions sky, lighting, PMREM env & fog; auto-enables headlights). */
   setNightMode(night: boolean): void {
     const prev = this.nightMode;
     this.nightMode = night;
@@ -581,8 +697,14 @@ export class EngineCore {
     if (night !== prev) {
       this.setHeadlights(night);
       this.mobileReflBaked = false;
+      this.reflFrameCounter = 0;
     }
     this.applyLightingMood(this.rain.intensity);
+    if (!this.showroomMode) {
+      this.scene.environment = (this.reflectionQuality !== 'off' && !this.isMobilePhone && this.envRT
+        ? this.envRT
+        : (night ? this.nightEnvRT : this.dayEnvRT)).texture;
+    }
     this.renderDirty = true;
   }
 
@@ -606,7 +728,7 @@ export class EngineCore {
     return this.headlightsOn;
   }
 
-  /** Unified zero-GC Day / Dusk / Night / Rain / Fog / Lightning lighting & fog mood controller. */
+  /** Unified zero-GC Day / Dusk / Night / Rain / Fog / Lightning lighting, PMREM env & fog mood controller. */
   private applyLightingMood(r: number): void {
     const n = this.nightFactor;
     const fRaw = this.fogFactor;
@@ -617,21 +739,40 @@ export class EngineCore {
     this.skyUniforms.uFog.value = f;
     if (n > 0.01 || f > 0.01) this.skyDome.visible = true;
 
-    const dayDirI = Math.max(0.42, 2.2 - r * 1.42 - f * 1.45);
-    const nightDirI = Math.max(0.14, 0.34 - r * 0.14 - f * 0.14);
-    this.dirLight.intensity = dayDirI + (nightDirI - dayDirI) * n + flash * (1.65 - n * 0.2);
+    // Sync vehicle headlight/taillight night boost and arena roadside streetlamps (zero-alloc)
+    this.vehicle.nightFactor = n;
+    this.arena.setNightFactor(n);
+
+    // Calibrated Day sun (2.55) vs true Night moonlight (0.24)
+    const dayDirI = Math.max(0.45, 2.55 - r * 1.55 - f * 1.55);
+    const nightDirI = Math.max(0.12, 0.24 - r * 0.08 - f * 0.08);
+    this.dirLight.intensity = dayDirI + (nightDirI - dayDirI) * n + flash * (1.75 - n * 0.2);
 
     this.tmpLightCol.copy(this.drySunCol).lerp(this.wetSunCol, Math.min(1, r + f * 0.80)).lerp(this.nightMoonCol, n);
     this.dirLight.color.copy(this.tmpLightCol);
 
-    const dayHemiI = 0.85 - r * 0.30 + f * 0.14;
-    const nightHemiI = 0.28 - r * 0.08 + f * 0.06;
-    this.hemiLight.intensity = dayHemiI + (nightHemiI - dayHemiI) * n + flash * (0.45 - n * 0.1);
+    // Hemisphere sky-to-ground fill: bright daylight bounce vs subtle moody night sky + warm ground silhouette fill
+    const dayHemiI = 0.92 - r * 0.32 + f * 0.12;
+    const nightHemiI = 0.24 - r * 0.06 + f * 0.05;
+    this.hemiLight.intensity = dayHemiI + (nightHemiI - dayHemiI) * n + flash * (0.48 - n * 0.1);
 
     this.tmpLightCol.copy(this.dryHemiSky).lerp(this.wetHemiSky, Math.min(1, r + f * 0.72)).lerp(this.nightHemiSky, n);
     this.hemiLight.color.copy(this.tmpLightCol);
+    this.hemiLight.groundColor.copy(this.dryHemiGround).lerp(this.nightHemiGround, n);
 
-    this.renderer.toneMappingExposure = (1.05 - r * 0.11 - f * 0.07) * (1 - n) + (0.92 - f * 0.04) * n;
+    // ACESFilmic exposure calibrated for crisp daylight vs deep high-contrast night
+    this.renderer.toneMappingExposure = (1.08 - r * 0.12 - f * 0.07) * (1 - n) + (0.86 - f * 0.04) * n;
+
+    // Scale environment reflection strength & swap static Day/Night PMREM when live CubeCamera is off
+    if (!this.showroomMode) {
+      this.scene.environmentIntensity = (1.05 - r * 0.20) * (1 - n) + (0.55 - r * 0.10) * n + flash * 0.35;
+      if (this.isMobilePhone || this.reflectionQuality === 'off' || !this.envRT) {
+        const targetEnv = this.getActiveFallbackEnv().texture;
+        if (this.scene.environment !== targetEnv) {
+          this.scene.environment = targetEnv;
+        }
+      }
+    }
 
     this.tmpSkyBg.copy(r > 0.001 ? this.rain.outSkyColor : SKY_COLOR).lerp(this.nightSkyCol, n);
     if (f > 0.001) {
@@ -645,8 +786,8 @@ export class EngineCore {
     if (this.scene.fog instanceof FogExp2) {
       this.scene.fog.color.copy(this.tmpSkyBg);
       // Close, dense cinematic fog (clearly visible at 20-65 m, thick atmospheric wall beyond 70 m)
-      const dayFog = 0.00006 + r * 0.00055 + f * 0.026;
-      const nightFog = 0.00048 + r * 0.00065 + f * 0.032;
+      const dayFog = 0.000055 + r * 0.00055 + f * 0.026;
+      const nightFog = 0.00058 + r * 0.00065 + f * 0.032;
       this.scene.fog.density = dayFog + (nightFog - dayFog) * n;
     }
   }
@@ -1275,6 +1416,7 @@ export class EngineCore {
       this.scene.fog = null;
       if (this.scene.background instanceof Color) this.scene.background.copy(this.showroomBgCol);
       this.scene.environment = this.studioEnvRT.texture;
+      this.scene.environmentIntensity = 1.15;
       this.skyDome.visible = false;
       if (this.blobShadow) this.blobShadow.visible = false;
       if (this.latticeLines) this.latticeLines.visible = false;
@@ -1310,7 +1452,7 @@ export class EngineCore {
       this.scene.fog = this.showroomSavedFog;
       this.skyDome.visible = this.showroomSavedSkyVis;
 
-      const d = 12.5;
+      const d = this.shadowFrustumHalf;
       this.dirLight.shadow.camera.left = -d;
       this.dirLight.shadow.camera.right = d;
       this.dirLight.shadow.camera.top = d;
@@ -1318,12 +1460,10 @@ export class EngineCore {
       this.dirLight.shadow.camera.updateProjectionMatrix();
 
       this.applyLightingMood(this.rain.intensity);
-      if (this.isMobilePhone) {
-        this.scene.environment = this.studioEnvRT.texture;
-      } else if (this.reflectionQuality === 'off') {
-        this.scene.environment = null;
+      if (this.isMobilePhone || this.reflectionQuality === 'off') {
+        this.scene.environment = this.getActiveFallbackEnv().texture;
       } else {
-        this.scene.environment = (this.envRT ?? this.studioEnvRT).texture;
+        this.scene.environment = (this.envRT ?? this.getActiveFallbackEnv()).texture;
       }
       if (this.latticeLines) this.latticeLines.visible = this.showLattice;
       const useBlob =
@@ -1551,14 +1691,14 @@ export class EngineCore {
     this.vehicle.solver.substeps = this.loop.maxSubstepsPerFrame;
     this.vehicle.deformer.lowQualityNormals = isLowPerf;
 
-    // 5. Graphics: Real-time Reflections (Mobile phones disable live CubeCamera passes and use zero-cost pre-baked studio env)
+    // 5. Graphics: Real-time Reflections (Mobile phones & 'off' use zero-cost pre-baked Day/Night PMREM env)
     this.reflectionQuality = this.isMobilePhone ? 'off' : s.reflectionQuality;
-    if (this.isMobilePhone) {
-      this.scene.environment = this.studioEnvRT.texture;
-    } else if (s.reflectionQuality === 'off') {
-      this.scene.environment = null;
-    } else {
-      this.scene.environment = (this.envRT ?? this.studioEnvRT).texture;
+    if (!this.showroomMode) {
+      if (this.isMobilePhone || s.reflectionQuality === 'off') {
+        this.scene.environment = this.getActiveFallbackEnv().texture;
+      } else {
+        this.scene.environment = (this.envRT ?? this.getActiveFallbackEnv()).texture;
+      }
     }
 
     // 6. Graphics: Pixel Quality (strict caps: <= 0.85 mobile phones, <= 1.0 4GB tablets/constrained, <= 2.0 desktop Ultra)
@@ -2026,7 +2166,7 @@ export class EngineCore {
     if (!this.renderer.shadowMap.enabled) return;
 
     // Track vehicle X, Y, Z with shadow-texel snapping so shadows follow seamlessly with zero lag or edge shimmer
-    const texel = 25.0 / Math.max(512, this.dirLight.shadow.mapSize.x);
+    const texel = (this.shadowFrustumHalf * 2) / Math.max(512, this.dirLight.shadow.mapSize.x);
     const snapX = Math.round(ox / texel) * texel;
     const snapY = Math.round(oy / texel) * texel;
     const snapZ = Math.round(oz / texel) * texel;
@@ -2039,7 +2179,7 @@ export class EngineCore {
       this.vehicle.solver.lastImpact > 0.2;
 
     if (moved) {
-      this.dirLight.position.set(snapX + 18, snapY + 28, snapZ + 16);
+      this.dirLight.position.set(snapX + 18, snapY + 26, snapZ + 16);
       this.dirLight.target.position.set(snapX, snapY, snapZ);
       this.dirLight.updateMatrixWorld();
       this.dirLight.target.updateMatrixWorld();
@@ -3102,6 +3242,8 @@ export class EngineCore {
     (this.skyDome.material as ShaderMaterial).dispose();
     this.cubeRT.dispose();
     this.studioEnvRT.dispose();
+    this.dayEnvRT.dispose();
+    this.nightEnvRT.dispose();
     this.envRT?.dispose();
     this.pmrem.dispose();
     this.renderer.dispose();

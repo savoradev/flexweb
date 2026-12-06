@@ -387,6 +387,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   private fuelSeverity = 0;
   /** Headlights toggle (auto-enabled in Night Mode or manually toggled). */
   headlightsOn = false;
+  nightFactor = 0;
   private headlightBrokenL = false;
   private headlightBrokenR = false;
   private fuelLevel = 1.0;
@@ -5522,20 +5523,27 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
     // Headlights run independently on 12V battery power (not coupled to engine failure) and break independently on corner impacts
     const hlOn = this.headlightsOn;
+    const nf = this.nightFactor;
     const hlLActive = hlOn && !this.headlightBrokenL;
     const hlRActive = hlOn && !this.headlightBrokenR;
-    this.headlightL.intensity = hlLActive ? 38.0 : 0;
-    this.headlightR.intensity = hlRActive ? 38.0 : 0;
+    const hlBeamIntensity = 38.0 + nf * 28.0;
+    const hlBeamDist = 58 + nf * 20;
+    this.headlightL.intensity = hlLActive ? hlBeamIntensity : 0;
+    this.headlightR.intensity = hlRActive ? hlBeamIntensity : 0;
+    this.headlightL.distance = hlBeamDist;
+    this.headlightR.distance = hlBeamDist;
     const anyHeadlightActive = hlLActive || hlRActive;
     const anyDrlIntact = !this.headlightBrokenL || !this.headlightBrokenR;
     if (this.src.drlMaterials) {
-      const drlEmissive = !anyDrlIntact ? 0 : (this.headlightBrokenL || this.headlightBrokenR) ? 1.5 : 2.4;
+      const drlBase = 2.4 + nf * 0.8;
+      const drlEmissive = !anyDrlIntact ? 0 : (this.headlightBrokenL || this.headlightBrokenR) ? drlBase * 0.62 : drlBase;
       for (let i = 0; i < this.src.drlMaterials.length; i++) {
         this.src.drlMaterials[i].emissiveIntensity = drlEmissive;
       }
     }
     if (this.src.headlightMaterials) {
-      const hlEmissive = hlLActive && hlRActive ? 3.2 : anyHeadlightActive ? 1.8 : 0.06;
+      const hlFull = 3.2 + nf * 1.4;
+      const hlEmissive = hlLActive && hlRActive ? hlFull : anyHeadlightActive ? hlFull * 0.56 : 0.06;
       for (let i = 0; i < this.src.headlightMaterials.length; i++) {
         this.src.headlightMaterials[i].emissiveIntensity = hlEmissive;
       }
@@ -5547,7 +5555,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const absFlash = this.replayBrakeOverride < 0 && this.absActive && speedKmhNow > 25 && Math.sin(this.absPhase * 0.55) > 0;
     // Crisp L-shaped LED taillight tubes: dark ruby when lights OFF, blazing pure crimson when lights ON, intense flare on brake
     const runningOn = hlOn || this.wetness > 0.15;
-    const tailEmissive = absFlash ? 14.0 : brakeLit ? 11.5 : runningOn ? 7.5 : 0.15;
+    const nightTailBoost = 1 + nf * 0.25;
+    const tailEmissive = (absFlash ? 14.0 : brakeLit ? 11.5 : runningOn ? 7.5 : 0.15) * (runningOn || brakeLit || absFlash ? nightTailBoost : 1);
     const tailHex = absFlash ? 0xff1808 : brakeLit ? 0xff0604 : runningOn ? 0xff0006 : 0x4a0406;
     const tailBaseCol = runningOn || brakeLit || absFlash ? 0xff0008 : 0x3b0406;
     this.src.materials.taillight.color.setHex(tailBaseCol);
@@ -5562,13 +5571,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
     }
     if (this.src.reverseMaterials) {
-      const revLit = this.telemetry.gear === 'R' ? 2.6 : 0;
+      const revLit = this.telemetry.gear === 'R' ? 2.6 + nf * 1.2 : 0;
       for (let i = 0; i < this.src.reverseMaterials.length; i++) {
         this.src.reverseMaterials[i].emissiveIntensity = revLit;
       }
     }
     // Vivid crimson road-reflection pool & optical LED bloom when lights are ON or braking
-    const wetBoost = 1 + this.wetness * 0.65;
+    const wetBoost = (1 + this.wetness * 0.65) * (1 + nf * 0.45);
     this.rearBounceLight.intensity = (absFlash ? 5.6 : brakeLit ? 4.6 : runningOn ? 2.8 : 0) * wetBoost;
     const showTailHalo = runningOn || brakeLit || absFlash;
     this.tailHaloL.visible = showTailHalo;

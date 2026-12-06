@@ -1,6 +1,6 @@
 import {
   BackSide, BoxGeometry, BufferGeometry, CanvasTexture, Color, ConeGeometry, CylinderGeometry, DoubleSide, Euler,
-  ExtrudeGeometry, Float32BufferAttribute, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial,
+  ExtrudeGeometry, Float32BufferAttribute, Group, InstancedMesh, Matrix4, Mesh, MeshBasicMaterial, MeshLambertMaterial, MeshStandardMaterial,
   PlaneGeometry, Quaternion, RepeatWrapping, RingGeometry, Shape, SRGBColorSpace, TorusGeometry, Vector2, Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -424,7 +424,9 @@ export class CrashArena implements CollisionWorld {
   private readonly tmpEuler = new Euler();
   private readonly tmpScale = new Vector3(1, 1, 1);
   private asphaltMat: MeshStandardMaterial | null = null;
+  private lampHeadMat: MeshLambertMaterial | null = null;
   private lastWetness = -1;
+  private lastNightFactor = -1;
 
   /** Dynamically lower asphalt roughness and boost wet reflections without recreating materials. */
   setWetness(wetness: number): void {
@@ -438,6 +440,14 @@ export class CrashArena implements CollisionWorld {
     this.asphaltMat.color.setRGB(tint, tint, tint);
     const ns = 0.32 - w * 0.16;
     this.asphaltMat.normalScale.set(ns, ns);
+  }
+
+  /** Dynamically illuminate roadside arena streetlamps in Night Mode with zero allocations. */
+  setNightFactor(nightFactor: number): void {
+    const n = Math.max(0, Math.min(1, nightFactor));
+    if (!this.lampHeadMat || Math.abs(n - this.lastNightFactor) < 0.005) return;
+    this.lastNightFactor = n;
+    this.lampHeadMat.emissiveIntensity = 0.06 + n * 3.14;
   }
 
   /** Fast O(1) check whether (x, z) lies on a wet asphalt / puddle patch. */
@@ -2708,8 +2718,8 @@ export class CrashArena implements CollisionWorld {
     // while disabling castShadow on map-wide static geometry so the directional shadow pass stays ultra-fast!
     emitMerged(concreteGeos, concreteMat, false, true);
     emitMerged(hazardGeos, hazardMat, false, true);
-    emitMerged(steelGeos, steelMat, false, false);
-    emitMerged(perimGeos, perimMat, false, false);
+    emitMerged(steelGeos, steelMat, false, true);
+    emitMerged(perimGeos, perimMat, false, true);
     emitMerged(bumpMetalGeos, bumpMetalMat, false, true);
     emitMerged(bumpPaintGeos, bumpPaintMat, false, true);
 
@@ -2768,8 +2778,8 @@ export class CrashArena implements CollisionWorld {
     if (poleMats.length > 0) {
       const pInst = new InstancedMesh(unitCyl, getCachedLambertMaterial({ color: 0x94a3b8 }), poleMats.length);
       poleMats.forEach((m, i) => pInst.setMatrixAt(i, m));
-      pInst.castShadow = false;
-      pInst.receiveShadow = false;
+      pInst.castShadow = !lowSpec;
+      pInst.receiveShadow = true;
       pInst.frustumCulled = true;
       pInst.computeBoundingSphere();
       g.add(pInst);
@@ -2778,7 +2788,7 @@ export class CrashArena implements CollisionWorld {
       const bInst = new InstancedMesh(unitCyl.clone(), getCachedLambertMaterial({ color: 0xf59e0b }), bollardMats.length);
       bollardMats.forEach((m, i) => bInst.setMatrixAt(i, m));
       bInst.castShadow = false;
-      bInst.receiveShadow = false;
+      bInst.receiveShadow = true;
       bInst.frustumCulled = true;
       bInst.computeBoundingSphere();
       g.add(bInst);
@@ -2789,7 +2799,7 @@ export class CrashArena implements CollisionWorld {
       const tInst = new InstancedMesh(tyreGeo, getCachedLambertMaterial({ color: 0x18181b }), tyreMats.length);
       tyreMats.forEach((m, i) => tInst.setMatrixAt(i, m));
       tInst.castShadow = false;
-      tInst.receiveShadow = false;
+      tInst.receiveShadow = true;
       tInst.frustumCulled = true;
       tInst.computeBoundingSphere();
       g.add(tInst);
@@ -2798,13 +2808,13 @@ export class CrashArena implements CollisionWorld {
       const postInst = new InstancedMesh(new CylinderGeometry(0.11, 0.14, 6.4, 10), getCachedLambertMaterial({ color: 0x64748b }), lampPosts.length);
       lampPosts.forEach((m, i) => postInst.setMatrixAt(i, m));
       postInst.castShadow = false;
-      postInst.receiveShadow = false;
+      postInst.receiveShadow = true;
       postInst.frustumCulled = true;
       postInst.computeBoundingSphere();
       g.add(postInst);
 
-      const lampHeadMat = getCachedLambertMaterial({ color: 0x334155, emissive: 0xfff3c4, emissiveIntensity: 0.95 });
-      const armInst = new InstancedMesh(new BoxGeometry(1.4, 0.14, 0.26), lampHeadMat, lampArms.length);
+      this.lampHeadMat = new MeshLambertMaterial({ color: 0x334155, emissive: 0xffd180, emissiveIntensity: 0.06 });
+      const armInst = new InstancedMesh(new BoxGeometry(1.4, 0.14, 0.26), this.lampHeadMat, lampArms.length);
       lampArms.forEach((m, i) => armInst.setMatrixAt(i, m));
       armInst.castShadow = false;
       armInst.receiveShadow = false;
@@ -2832,7 +2842,7 @@ export class CrashArena implements CollisionWorld {
         contInst.setColorAt(i, colObj);
       }
       contInst.castShadow = false;
-      contInst.receiveShadow = false;
+      contInst.receiveShadow = true;
       contInst.frustumCulled = true;
       contInst.computeBoundingSphere();
       if (contInst.instanceColor) contInst.instanceColor.needsUpdate = true;
@@ -2844,6 +2854,7 @@ export class CrashArena implements CollisionWorld {
     this.dynHazardMachineryMesh = new InstancedMesh(new BoxGeometry(1, 1, 1), hazardMat, this.pressBoxIds.length + this.pendulums.length);
     this.dynHazardMachineryMesh.frustumCulled = false;
     this.dynHazardMachineryMesh.castShadow = true;
+    this.dynHazardMachineryMesh.receiveShadow = true;
     g.add(this.dynHazardMachineryMesh);
 
     // 2. Dynamic Steel Pistons, Swing Arms & Crusher Rollers (4 + 4 + 3 = 11 instances)
@@ -2851,6 +2862,7 @@ export class CrashArena implements CollisionWorld {
     this.dynSteelMachineryMesh = new InstancedMesh(new CylinderGeometry(0.5, 0.5, 1.0, 18), brightSteelMat, this.pressBoxIds.length * 2 + this.pendulums.length + this.rollerCount);
     this.dynSteelMachineryMesh.frustumCulled = false;
     this.dynSteelMachineryMesh.castShadow = true;
+    this.dynSteelMachineryMesh.receiveShadow = true;
     g.add(this.dynSteelMachineryMesh);
     this.syncMachineryVisuals();
 
@@ -2864,7 +2876,7 @@ export class CrashArena implements CollisionWorld {
     if (this.dynJerseyMap.length > 0) {
       this.dynJerseyMesh = new InstancedMesh(jerseyGeometry(2.7), concreteMat, this.dynJerseyMap.length);
       this.dynJerseyMesh.frustumCulled = false;
-      this.dynJerseyMesh.castShadow = false;
+      this.dynJerseyMesh.castShadow = !lowSpec;
       this.dynJerseyMesh.receiveShadow = true;
       g.add(this.dynJerseyMesh);
     }
@@ -2874,6 +2886,7 @@ export class CrashArena implements CollisionWorld {
       this.dynGuardrailMesh = new InstancedMesh(grGeo, grMat, this.dynGuardrailMap.length);
       this.dynGuardrailMesh.frustumCulled = false;
       this.dynGuardrailMesh.castShadow = false;
+      this.dynGuardrailMesh.receiveShadow = true;
       g.add(this.dynGuardrailMesh);
     }
 
@@ -2888,6 +2901,7 @@ export class CrashArena implements CollisionWorld {
       );
       this.dynConeMesh.frustumCulled = false;
       this.dynConeMesh.castShadow = false;
+      this.dynConeMesh.receiveShadow = true;
       g.add(this.dynConeMesh);
     }
 
@@ -2901,7 +2915,8 @@ export class CrashArena implements CollisionWorld {
         this.dynBarrels.length,
       );
       this.dynBarrelMesh.frustumCulled = false;
-      this.dynBarrelMesh.castShadow = false;
+      this.dynBarrelMesh.castShadow = !lowSpec;
+      this.dynBarrelMesh.receiveShadow = true;
       g.add(this.dynBarrelMesh);
     }
 
@@ -2915,7 +2930,8 @@ export class CrashArena implements CollisionWorld {
         this.dynBlocks.length,
       );
       this.dynBlockMesh.frustumCulled = false;
-      this.dynBlockMesh.castShadow = false;
+      this.dynBlockMesh.castShadow = !lowSpec;
+      this.dynBlockMesh.receiveShadow = true;
       g.add(this.dynBlockMesh);
     }
     this.syncDynamicVisuals(true, true, true, true);
