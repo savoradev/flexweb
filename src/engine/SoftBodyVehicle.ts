@@ -1943,9 +1943,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
   private applyStrippedPartsToSolver(): void {
     const S = this.solver;
+    const stripLen = this.strippedPartGroups.length;
     for (let i = 0; i < S.nodeCount; i++) {
       const grp = S.group[i];
-      if (this.strippedPartGroups[grp] !== 0) {
+      if (grp < stripLen && this.strippedPartGroups[grp] !== 0) {
         S.nodeDetached[i] = 2;
         S.invMass[i] = 0;
         S.vx[i] = 0; S.vy[i] = 0; S.vz[i] = 0;
@@ -1957,8 +1958,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
     }
     for (let b = 0; b < S.beamCount; b++) {
-      const aDet = this.strippedPartGroups[S.group[S.beamA[b]]] !== 0;
-      const bDet = this.strippedPartGroups[S.group[S.beamB[b]]] !== 0;
+      const ga = S.group[S.beamA[b]];
+      const gb = S.group[S.beamB[b]];
+      const aDet = ga < stripLen && this.strippedPartGroups[ga] !== 0;
+      const bDet = gb < stripLen && this.strippedPartGroups[gb] !== 0;
       if (aDet || bDet) {
         S.beamState[b] = 2;
         S.flags[b] |= BEAM_BROKEN;
