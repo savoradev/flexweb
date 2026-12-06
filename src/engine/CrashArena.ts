@@ -431,6 +431,7 @@ export class CrashArena implements CollisionWorld {
   /** Dynamically lower asphalt roughness and boost wet reflections without recreating materials. */
   setWetness(wetness: number): void {
     const w = Math.max(0, Math.min(1, wetness));
+    this.customMap?.setWetness?.(w);
     if (!this.asphaltMat || Math.abs(w - this.lastWetness) < 0.002) return;
     this.lastWetness = w;
     this.asphaltMat.roughness = 0.98 - w * 0.80; // 0.98 dry -> 0.18 glossy wet tarmac
@@ -445,6 +446,7 @@ export class CrashArena implements CollisionWorld {
   /** Dynamically illuminate roadside arena streetlamps in Night Mode with zero allocations. */
   setNightFactor(nightFactor: number): void {
     const n = Math.max(0, Math.min(1, nightFactor));
+    this.customMap?.setNightFactor?.(n);
     if (!this.lampHeadMat || Math.abs(n - this.lastNightFactor) < 0.005) return;
     this.lastNightFactor = n;
     this.lampHeadMat.emissiveIntensity = 0.06 + n * 3.14;
@@ -452,6 +454,7 @@ export class CrashArena implements CollisionWorld {
 
   /** Fast O(1) check whether (x, z) lies on a wet asphalt / puddle patch. */
   isWetPatchAt(x: number, z: number): boolean {
+    if (this.customMap) return false;
     const cell = this.patchGrid.cellAt(x, z);
     if (cell < 0) return false;
     const start = this.patchGrid.cellStart[cell];
@@ -1308,7 +1311,9 @@ export class CrashArena implements CollisionWorld {
   }
 
   getBoxVelocity(boxIdx: number, outVel: Float32Array): boolean {
-    if (this.customMap) return false;
+    if (this.customMap) {
+      return this.customMap.getBoxVelocity ? this.customMap.getBoxVelocity(boxIdx, outVel) : false;
+    }
     const pend = this.pendulumByBox.get(boxIdx);
     if (pend) {
       outVel[0] = pend.vx;
@@ -1356,6 +1361,7 @@ export class CrashArena implements CollisionWorld {
   // ================================================================ Dynamic obstacles & Radar
 
   resetDynamic(): void {
+    if (this.customMap) return;
     // Reset hydraulic press to top-dead-center (2.92 m) so respawning at Station #8 never traps the vehicle
     this.simTime = (Math.PI * 0.5) / 0.9;
     for (let p = 0; p < this.pressBoxIds.length; p++) {
@@ -1460,6 +1466,7 @@ export class CrashArena implements CollisionWorld {
 
   /** Steps dynamic machinery & props with distant-zone sleeping. Strictly zero heap allocations. */
   updateDynamic(dt: number, solver: SoftBodySolver): void {
+    if (this.customMap) return;
     if (!Number.isFinite(dt) || dt <= 0) return;
     this.simTime += dt;
     const px = solver.px, py = solver.py, pz = solver.pz;

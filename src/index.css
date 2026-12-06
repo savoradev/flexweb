@@ -8431,4 +8431,194 @@ html[data-device="phone"] .aux-digital-box span {
   }
 }
 
+/* ================================================================
+ * Grand Prix Racing Circuit Map Card, AI Selector & Live Race HUD
+ * ================================================================ */
+.bng-map-placeholder.circuit {
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 10px 14px;
+  background:
+    radial-gradient(ellipse at 55% 45%, rgba(245, 158, 11, 0.16), rgba(9, 11, 17, 0.96) 72%),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.035) 0 1px, transparent 1px 22px),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.035) 0 1px, transparent 1px 22px);
+}
+
+.bng-circuit-svg {
+  width: min(210px, 84%);
+  height: auto;
+  filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.65));
+}
+
+.bng-circuit-caption {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.62rem;
+  font-weight: 800;
+  letter-spacing: 0.11em;
+  color: #fbbf24;
+}
+
+.bng-ai-selector {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(15, 18, 26, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.bng-ai-label {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #cbd5e1;
+}
+
+.bng-ai-pills {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.bng-ai-pill {
+  appearance: none;
+  padding: 6px 4px;
+  border-radius: 6px;
+  background: rgba(24, 24, 27, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #d4d4d8;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.7rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.bng-ai-pill:hover {
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #ffffff;
+}
+
+.bng-ai-pill.active {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: #f59e0b;
+  color: #fbbf24;
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.25);
+}
+
+.fx-race-hud {
+  position: fixed;
+  top: calc(74px + env(safe-area-inset-top, 0px));
+  left: calc(12px + env(safe-area-inset-left, 0px));
+  z-index: 28;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: rgba(9, 9, 11, 0.84);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.52);
+  pointer-events: auto;
+  user-select: none;
+}
+
+.fx-race-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 6px;
+  border-right: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+.fx-race-lbl {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.10em;
+  color: #94a3b8;
+}
+
+.fx-race-val {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.86rem;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+  line-height: 1.05;
+}
+
+.fx-race-val small {
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: #94a3b8;
+  margin-left: 1px;
+}
+
+.fx-race-val.amber {
+  color: #fbbf24;
+}
+
+.fx-race-val.green {
+  color: #34d399;
+}
+
+.fx-race-ai-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 2px;
+}
+
+.fx-race-ai-btn {
+  appearance: none;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: rgba(24, 24, 27, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #cbd5e1;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.62rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.fx-race-ai-btn:hover {
+  border-color: rgba(245, 158, 11, 0.6);
+  color: #ffffff;
+}
+
+.fx-race-ai-btn.active {
+  background: rgba(245, 158, 11, 0.22);
+  border-color: #f59e0b;
+  color: #fbbf24;
+}
+
+html[data-device="phone"] .fx-race-hud {
+  top: calc(52px + env(safe-area-inset-top, 0px));
+  left: calc(6px + env(safe-area-inset-left, 0px));
+  gap: 5px;
+  padding: 4px 7px;
+}
+
+html[data-device="phone"] .fx-race-cell {
+  padding: 0 4px;
+}
+
+html[data-device="phone"] .fx-race-val {
+  font-size: 0.72rem;
+}
+
+html[data-device="phone"] .fx-race-ai-switch {
+  display: none;
+}
+
+
 

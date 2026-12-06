@@ -38,6 +38,9 @@ export interface LoadedModMap {
   readonly mapZones: ArenaMapZone[];
   groundAt(x: number, z: number, out: GroundSample, refY?: number): void;
   queryBoxes(minX: number, minZ: number, maxX: number, maxZ: number, out: Int32Array, maxOut: number): number;
+  getBoxVelocity?(boxIdx: number, outVel: Float32Array): boolean;
+  setWetness?(wetness: number): void;
+  setNightFactor?(nightFactor: number): void;
   dispose(): void;
 }
 

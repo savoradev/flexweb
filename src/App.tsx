@@ -94,6 +94,21 @@ function loadCachedStudioPortraits(): Record<string, string> {
   }
 }
 
+function formatLapTime(sec: number | null | undefined): string {
+  if (sec === null || sec === undefined || !Number.isFinite(sec) || sec <= 0) return '--:--.--';
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  const cs = Math.floor((sec * 100) % 100);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(cs).padStart(2, '0')}`;
+}
+
+function formatOrdinal(n: number): string {
+  if (n === 1) return '1ST';
+  if (n === 2) return '2ND';
+  if (n === 3) return '3RD';
+  return `${n}TH`;
+}
+
 export function App(): React.ReactElement {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<EngineCore | null>(null);
@@ -136,6 +151,7 @@ export function App(): React.ReactElement {
   const [draggingFile, setDraggingFile] = useState(false);
   const [modMaps, setModMaps] = useState<SavedMapMetadata[]>([]);
   const [activeMapId, setActiveMapId] = useState<string>('stock-proving-ground');
+  const [racingAiCount, setRacingAiCount] = useState<number>(3);
   const [carModStatus, setCarModStatus] = useState<string | null>(null);
   const [carModError, setCarModError] = useState<string | null>(null);
   const [mapModStatus, setMapModStatus] = useState<string | null>(null);
@@ -470,6 +486,11 @@ export function App(): React.ReactElement {
         const car = demoCars[cycleIdx % demoCars.length];
         const zid = demoZoneIds[cycleIdx % demoZoneIds.length];
         cycleIdx++;
+
+        if (eng.activeMapId !== 'stock-proving-ground') {
+          eng.restoreStockMap();
+          setActiveMapId('stock-proving-ground');
+        }
 
         if (car && eng.activeCarId !== car.id) {
           await eng.selectCar(car);
@@ -1098,7 +1119,7 @@ export function App(): React.ReactElement {
     handleCustomizationChange(createDefaultCustomization(fallbackHex));
   };
 
-  const launchArenaPlay = async (explicitCar?: CarOption) => {
+  const launchArenaPlay = async (explicitCar?: CarOption, forceStock = false) => {
     const eng = engineRef.current;
     const targetCar =
       explicitCar ??
@@ -1109,9 +1130,11 @@ export function App(): React.ReactElement {
     }
     if (eng) {
       eng.unlockAudio();
-      if (eng.activeMapId !== 'stock-proving-ground') {
-        eng.restoreStockMap();
-        setActiveMapId('stock-proving-ground');
+      if (forceStock || (eng.activeMapId !== 'stock-proving-ground' && eng.activeMapId !== 'racing-track')) {
+        if (eng.activeMapId !== 'stock-proving-ground') {
+          eng.restoreStockMap();
+          setActiveMapId('stock-proving-ground');
+        }
       }
       eng.setShowroomMode(false);
       eng.setMenuDemoMode(false);
@@ -1119,6 +1142,27 @@ export function App(): React.ReactElement {
       eng.loop.paused = false;
       eng.loop.timeScale = 1.0;
       eng.reset(0, 0, 0, 0);
+    }
+    setScreen('playing');
+  };
+
+  const launchRacingTrackPlay = async (aiCount = racingAiCount) => {
+    const eng = engineRef.current;
+    const targetCar =
+      carOptions.find((c) => c.id === chosenCarId) ??
+      GITHUB_CAR_OPTIONS[0];
+    if (eng && targetCar && eng.activeCarId !== targetCar.id) {
+      await handleSelectCar(targetCar);
+    }
+    if (eng) {
+      eng.unlockAudio();
+      eng.setShowroomMode(false);
+      eng.setMenuDemoMode(false);
+      eng.setOverheadMapMode(false);
+      eng.loop.paused = false;
+      eng.loop.timeScale = 1.0;
+      eng.loadRacingTrack(aiCount);
+      setActiveMapId('racing-track');
     }
     setScreen('playing');
   };
@@ -1224,6 +1268,7 @@ export function App(): React.ReactElement {
           activeCarName={chosenCar?.name.replace(/\s*\((public\/|Saved)\)$/i, '') ?? 'Bavaria K4 GT'}
           fps={stats?.fps ?? 60}
           modMaps={modMaps}
+          racingAiCount={racingAiCount}
           onPlay={() => {
             engineRef.current?.unlockAudio();
             setScreen('maps');
@@ -1232,7 +1277,9 @@ export function App(): React.ReactElement {
           onOpenMods={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('mods'); }}
           onOpenSettings={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('settings'); }}
           onBackHome={() => setScreen('menu')}
-          onLaunchArena={() => { void launchArenaPlay(); }}
+          onLaunchArena={() => { void launchArenaPlay(undefined, true); }}
+          onChangeRacingAiCount={(cnt) => setRacingAiCount(cnt)}
+          onLaunchRacingTrack={(cnt) => { void launchRacingTrackPlay(cnt); }}
           onLaunchModMap={(m) => { void launchModMapPlay(m); }}
         />
       )}
@@ -1362,7 +1409,13 @@ export function App(): React.ReactElement {
           onOpenCars={() => { setReturnScreen('paused'); setScreen('cars'); }}
           onOpenSettings={() => { setReturnScreen('paused'); setScreen('settings'); }}
           onToggleTouch={() => setTouchEnabled((v) => !v)}
-          onMainMenu={() => setScreen('menu')}
+          onMainMenu={() => {
+            if (engineRef.current && engineRef.current.activeMapId !== 'stock-proving-ground') {
+              engineRef.current.restoreStockMap();
+              setActiveMapId('stock-proving-ground');
+            }
+            setScreen('menu');
+          }}
         />
       )}
 
@@ -1566,6 +1619,49 @@ export function App(): React.ReactElement {
               </div>
             )}
           </header>
+
+          {/* Compact Racing Circuit Telemetry Strip (Pos / Lap / Time / Best / AI Count) */}
+          {settings.showHud && stats?.race?.active && !stats?.replay?.active && (
+            <div className="fx-race-hud" role="region" aria-label="Race Telemetry">
+              <div className="fx-race-cell pos">
+                <span className="fx-race-lbl">POS</span>
+                <strong className="fx-race-val amber">
+                  {formatOrdinal(stats.race.position)}
+                  <small>/{stats.race.totalRacers}</small>
+                </strong>
+              </div>
+              <div className="fx-race-cell">
+                <span className="fx-race-lbl">LAP</span>
+                <strong className="fx-race-val">
+                  {stats.race.lap}
+                  <small>/{stats.race.totalLaps}</small>
+                </strong>
+              </div>
+              <div className="fx-race-cell mono">
+                <span className="fx-race-lbl">TIME</span>
+                <strong className="fx-race-val">{formatLapTime(stats.race.lapTimeSec)}</strong>
+              </div>
+              <div className="fx-race-cell mono">
+                <span className="fx-race-lbl">BEST</span>
+                <strong className="fx-race-val green">{formatLapTime(stats.race.bestLapSec)}</strong>
+              </div>
+              <div className="fx-race-ai-switch" title="Adjust AI Racers">
+                {[1, 2, 3, 4].map((n) => (
+                  <button
+                    key={n}
+                    type="button"
+                    className={`fx-race-ai-btn ${stats.race?.aiCount === n ? 'active' : ''}`}
+                    onClick={() => {
+                      setRacingAiCount(n);
+                      engineRef.current?.setRacingAiCount(n);
+                    }}
+                  >
+                    {n} AI
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Instant Crash Replay Timeline Bar */}
           {stats?.replay?.active && (
