@@ -142,7 +142,6 @@ export function App(): React.ReactElement {
   const [mapModError, setMapModError] = useState<string | null>(null);
 
   const device = useDeviceProfile();
-  const isTouchDevice = device.isTouch;
   const isPhone = device.deviceType === 'phone';
   const isPhonePortrait = isPhone && device.isPortrait;
   const pausedBeforePortraitRef = useRef<boolean | null>(null);
@@ -241,24 +240,31 @@ export function App(): React.ReactElement {
     };
   }, []);
 
-  // Automatically request true Chrome Android fullscreen + landscape lock on first user interaction
+  // Automatically enter fullscreen on Main Menu load (with seamless first-interaction fallback if browser requires a gesture)
   useEffect(() => {
-    if (!isTouchDevice) return;
+    enterFullscreen();
+    if (document.fullscreenElement) return;
     let triggered = false;
-    const onFirstTap = () => {
+    const onFirstGesture = () => {
       if (triggered) return;
       triggered = true;
       enterFullscreen();
-      window.removeEventListener('pointerdown', onFirstTap);
-      window.removeEventListener('touchstart', onFirstTap);
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('touchstart', onFirstGesture);
+      window.removeEventListener('click', onFirstGesture);
+      window.removeEventListener('keydown', onFirstGesture);
     };
-    window.addEventListener('pointerdown', onFirstTap, { passive: true });
-    window.addEventListener('touchstart', onFirstTap, { passive: true });
+    window.addEventListener('pointerdown', onFirstGesture, { passive: true });
+    window.addEventListener('touchstart', onFirstGesture, { passive: true });
+    window.addEventListener('click', onFirstGesture, { passive: true });
+    window.addEventListener('keydown', onFirstGesture, { passive: true });
     return () => {
-      window.removeEventListener('pointerdown', onFirstTap);
-      window.removeEventListener('touchstart', onFirstTap);
+      window.removeEventListener('pointerdown', onFirstGesture);
+      window.removeEventListener('touchstart', onFirstGesture);
+      window.removeEventListener('click', onFirstGesture);
+      window.removeEventListener('keydown', onFirstGesture);
     };
-  }, [isTouchDevice]);
+  }, []);
 
   const keyState = useRef({ up: false, down: false, left: false, right: false, space: false, e: false, q: false, shift: false, ctrl: false });
   const touchState = useRef({ left: false, right: false, throttle: false, brake: false, handbrake: false });
