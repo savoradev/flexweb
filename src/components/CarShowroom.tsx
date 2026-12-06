@@ -1,10 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { LiveryRenderer } from '../engine/LiveryRenderer';
+import React, { useEffect, useState } from 'react';
 import type { ShowroomCameraFocus } from '../engine/EngineCore';
 import {
   LIVERY_PATTERN_OPTIONS,
   LiveryLayer,
   LiveryLayerKind,
+  LiveryPatternId,
   PAINT_PRESETS,
   PaintFinish,
   REMOVABLE_PART_META,
@@ -12,6 +12,7 @@ import {
   RIM_COLOR_PRESETS,
   RIM_STYLE_OPTIONS,
   RimFinish,
+  RimStyleId,
   SUSPENSION_PRESETS,
   SavedCustomPreset,
   TIRE_COMPOUND_SPECS,
@@ -47,11 +48,19 @@ interface CarShowroomProps {
 
 const TAB_META: { id: ShowroomTab; label: string; focus: ShowroomCameraFocus }[] = [
   { id: 'paint', label: 'Paint', focus: 'hero' },
-  { id: 'livery', label: 'Livery', focus: 'top' },
+  { id: 'livery', label: 'Livery', focus: 'hero' },
   { id: 'wheels', label: 'Wheels & Tires', focus: 'wheels' },
   { id: 'parts', label: 'Body Parts', focus: 'hero' },
   { id: 'suspension', label: 'Suspension', focus: 'stance' },
 ];
+
+const RIM_THUMBS: Record<RimStyleId, string> = {
+  stock: '/thumbs/rims/stock.webp',
+  multispoke: '/thumbs/rims/multispoke.webp',
+  deepdish: '/thumbs/rims/deepdish.webp',
+  forgedmesh: '/thumbs/rims/forgedmesh.webp',
+  monoblock: '/thumbs/rims/monoblock.webp',
+};
 
 const FINISH_OPTIONS: { id: PaintFinish; label: string; clearcoat: number; roughness: number }[] = [
   { id: 'gloss', label: 'Gloss', clearcoat: 1.0, roughness: 0.08 },
@@ -68,14 +77,21 @@ const RIM_FINISH_OPTIONS: { id: RimFinish; label: string }[] = [
   { id: 'matte', label: 'Matte' },
 ];
 
-const LAYER_KIND_BUTTONS: { kind: LiveryLayerKind; label: string; defaultText: string }[] = [
-  { kind: 'number', label: '+ Number', defaultText: '82' },
-  { kind: 'text', label: '+ Text', defaultText: 'APEX' },
-  { kind: 'stripe', label: '+ Stripe', defaultText: '' },
-  { kind: 'star', label: '+ Star', defaultText: '' },
-  { kind: 'chevron', label: '+ Chevron', defaultText: '' },
-  { kind: 'circle', label: '+ Badge', defaultText: '' },
-  { kind: 'shield', label: '+ Crest', defaultText: '' },
+const STICKER_CATALOG: { kind: LiveryLayerKind; label: string; defaultText: string; defaultColor: string }[] = [
+  { kind: 'number', label: 'Race #82', defaultText: '82', defaultColor: '#09090b' },
+  { kind: 'text', label: 'APEX Banner', defaultText: 'APEX', defaultColor: '#ffffff' },
+  { kind: 'stripe', label: 'Speed Bar', defaultText: '', defaultColor: '#f59e0b' },
+  { kind: 'star', label: 'Star Emblem', defaultText: '', defaultColor: '#fbbf24' },
+  { kind: 'chevron', label: 'Aero Arrow', defaultText: '', defaultColor: '#ef4444' },
+  { kind: 'circle', label: 'Track Disc', defaultText: '', defaultColor: '#38bdf8' },
+  { kind: 'shield', label: 'Team Crest', defaultText: '', defaultColor: '#ffffff' },
+];
+
+const STICKER_PLACEMENTS: { label: string; x: number; y: number; mirror: boolean; focus: ShowroomCameraFocus }[] = [
+  { label: 'Side Doors', x: 0.17, y: 0.48, mirror: true, focus: 'hero' },
+  { label: 'Hood', x: 0.50, y: 0.74, mirror: false, focus: 'hero' },
+  { label: 'Roof', x: 0.50, y: 0.46, mirror: false, focus: 'top' },
+  { label: 'Rear', x: 0.50, y: 0.16, mirror: false, focus: 'rear' },
 ];
 
 const LAYER_QUICK_COLORS = ['#ffffff', '#09090b', '#f59e0b', '#ef4444', '#38bdf8', '#84cc16', '#facc15'];
@@ -85,7 +101,7 @@ const CAMERA_ANGLES: { id: ShowroomCameraFocus; label: string }[] = [
   { id: 'wheels', label: 'Wheels' },
   { id: 'stance', label: 'Stance' },
   { id: 'rear', label: 'Rear' },
-  { id: 'top', label: 'Top UV' },
+  { id: 'top', label: 'Top' },
 ];
 
 const TIRE_COMPOUND_ORDER: TireCompoundId[] = ['street', 'sport', 'drift', 'offroad'];
@@ -96,6 +112,157 @@ function normalizeHex(raw: string): string | null {
   if (/^#[0-9a-fA-F]{6}$/.test(clean)) return clean.toLowerCase();
   if (/^[0-9a-fA-F]{6}$/.test(clean)) return `#${clean.toLowerCase()}`;
   return null;
+}
+
+/** Visual graphic swatch for each base livery wrap pattern */
+function PatternPreviewSvg({
+  pattern,
+  baseColor,
+  primary,
+  secondary,
+}: {
+  pattern: LiveryPatternId;
+  baseColor: string;
+  primary: string;
+  secondary: string;
+}): React.ReactElement {
+  return (
+    <svg viewBox="0 0 120 56" className="shw-pattern-svg" aria-hidden="true">
+      <rect x="0" y="0" width="120" height="56" rx="4" fill={baseColor} />
+      {pattern === 'racing_stripes' && (
+        <>
+          <rect x="0" y="18" width="120" height="8" fill={primary} />
+          <rect x="0" y="30" width="120" height="8" fill={primary} />
+          <rect x="0" y="15.5" width="120" height="1.6" fill={secondary} />
+          <rect x="0" y="38.9" width="120" height="1.6" fill={secondary} />
+        </>
+      )}
+      {pattern === 'side_stripe' && (
+        <>
+          <polygon points="0,33 120,25 120,37 0,44" fill={primary} />
+          <polygon points="0,45 120,38 120,41 0,48" fill={secondary} />
+        </>
+      )}
+      {pattern === 'two_tone' && (
+        <>
+          <rect x="0" y="0" width="120" height="27" fill={primary} />
+          <rect x="0" y="26" width="120" height="3.2" fill={secondary} />
+        </>
+      )}
+      {pattern === 'chevron' && (
+        <>
+          <polygon points="10,56 36,0 54,0 28,56" fill={primary} />
+          <polygon points="44,56 70,0 84,0 58,56" fill={secondary} />
+          <polygon points="74,56 100,0 112,0 86,56" fill={primary} opacity="0.82" />
+        </>
+      )}
+      {pattern === 'camo_geo' && (
+        <>
+          <polygon points="4,8 34,2 26,30" fill={primary} opacity="0.85" />
+          <polygon points="30,18 68,4 58,40" fill={secondary} opacity="0.7" />
+          <polygon points="62,6 102,14 78,48" fill={primary} opacity="0.82" />
+          <polygon points="88,2 120,10 112,52 84,36" fill={secondary} opacity="0.65" />
+          <polygon points="8,36 46,32 34,56 2,54" fill={secondary} opacity="0.68" />
+        </>
+      )}
+      {/* Subtle studio gloss highlight */}
+      <rect x="0" y="0" width="120" height="22" fill="url(#shwGloss)" opacity="0.22" />
+      <defs>
+        <linearGradient id="shwGloss" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stopColor="#ffffff" />
+          <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+    </svg>
+  );
+}
+
+/** Crisp visual artwork for each sticker/decal tile */
+function StickerArtworkSvg({ kind, color }: { kind: LiveryLayerKind; color: string }): React.ReactElement {
+  switch (kind) {
+    case 'number':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <rect x="6" y="6" width="52" height="34" rx="4" fill="#ffffff" stroke="#09090b" strokeWidth="2.5" />
+          <text
+            x="32"
+            y="30"
+            textAnchor="middle"
+            fill="#09090b"
+            fontFamily="Inter, system-ui, sans-serif"
+            fontWeight="900"
+            fontStyle="italic"
+            fontSize="22"
+          >
+            82
+          </text>
+        </svg>
+      );
+    case 'text':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <text
+            x="32"
+            y="29"
+            textAnchor="middle"
+            fill={color}
+            fontFamily="Inter, system-ui, sans-serif"
+            fontWeight="900"
+            fontStyle="italic"
+            fontSize="17"
+            letterSpacing="1"
+          >
+            APEX
+          </text>
+          <rect x="10" y="33" width="44" height="3" rx="1" fill="#f59e0b" />
+        </svg>
+      );
+    case 'stripe':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <polygon points="8,16 56,16 50,24 2,24" fill={color} />
+          <polygon points="14,27 62,27 58,32 10,32" fill="#ffffff" opacity="0.85" />
+        </svg>
+      );
+    case 'star':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <polygon
+            points="32,5 37,18 51,18 40,26 44,40 32,32 20,40 24,26 13,18 27,18"
+            fill={color}
+          />
+        </svg>
+      );
+    case 'chevron':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <polygon points="14,34 32,12 50,34 41,34 32,22 23,34" fill={color} />
+          <polygon points="20,41 32,26 44,41 37,41 32,34 27,41" fill={color} opacity="0.65" />
+        </svg>
+      );
+    case 'circle':
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <circle cx="32" cy="23" r="16" fill="none" stroke={color} strokeWidth="5" />
+          <circle cx="32" cy="23" r="7" fill={color} />
+        </svg>
+      );
+    case 'shield':
+    default:
+      return (
+        <svg viewBox="0 0 64 46" className="shw-sticker-svg" aria-hidden="true">
+          <path
+            d="M32 5 L49 12 V24 C49 33 41 39 32 42 C23 39 15 33 15 24 V12 Z"
+            fill={color}
+          />
+          <path
+            d="M32 10 L43 14.5 V23.5 C43 29.5 38 34 32 36.5 V10 Z"
+            fill="#f59e0b"
+            opacity="0.75"
+          />
+        </svg>
+      );
+  }
 }
 
 export const CarShowroom: React.FC<CarShowroomProps> = ({
@@ -128,8 +295,6 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [presets, setPresets] = useState<SavedCustomPreset[]>(() => listSavedPresets(carId));
 
-  const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
-
   useEffect(() => {
     setHexDraft(customization.paint.colorHex);
   }, [customization.paint.colorHex]);
@@ -144,14 +309,6 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
       setSelectedLayerId(customization.livery.layers[0]?.id ?? null);
     }
   }, [customization.livery.layers, selectedLayerId]);
-
-  // Draw offscreen 2D livery UV preview when Livery tab is active
-  useEffect(() => {
-    if (activeTab !== 'livery' || panelCollapsed) return;
-    const canvas = previewCanvasRef.current;
-    if (!canvas) return;
-    LiveryRenderer.drawPreview(canvas, customization.paint, customization.livery);
-  }, [activeTab, panelCollapsed, customization.paint, customization.livery]);
 
   // Ensure auto-rotate off when unmounting showroom
   useEffect(() => {
@@ -188,25 +345,27 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
     onToggleAutoRotate(next);
   };
 
-  const handleAddLayer = (kind: LiveryLayerKind, defaultText: string) => {
+  const handleAddLayer = (item: (typeof STICKER_CATALOG)[number]) => {
     const id = `lyr_${Date.now().toString(36)}_${Math.floor(Math.random() * 999)}`;
-    const isNumberOrStripe = kind === 'number' || kind === 'stripe';
+    const isSideDefault = item.kind === 'number' || item.kind === 'stripe';
     const layer: LiveryLayer = {
       id,
-      kind,
-      text: defaultText,
-      color: kind === 'number' ? '#09090b' : '#ffffff',
-      x: isNumberOrStripe ? 0.17 : 0.50,
-      y: kind === 'number' ? 0.48 : kind === 'text' ? 0.72 : 0.52,
-      scale: kind === 'stripe' ? 1.25 : 0.95,
+      kind: item.kind,
+      text: item.defaultText,
+      color: item.defaultColor,
+      x: isSideDefault ? 0.17 : 0.50,
+      y: item.kind === 'number' ? 0.48 : item.kind === 'text' ? 0.74 : 0.68,
+      scale: item.kind === 'stripe' ? 1.25 : 1.0,
       rotation: 0,
       opacity: 1.0,
-      mirror: isNumberOrStripe,
+      mirror: isSideDefault,
     };
     updateCustom((d) => {
       d.livery.layers.push(layer);
     });
     setSelectedLayerId(id);
+    setActiveAngle('hero');
+    onFocusCamera('hero');
   };
 
   const handleUpdateLayer = (id: string, patch: Partial<LiveryLayer>) => {
@@ -231,15 +390,6 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
     setPresetName('');
     setSavedNotice(`Saved "${label}"`);
     window.setTimeout(() => setSavedNotice(null), 2200);
-  };
-
-  const handlePreviewCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (!selectedLayer) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    handleUpdateLayer(selectedLayer.id, { x: Number(x.toFixed(2)), y: Number(y.toFixed(2)) });
   };
 
   return (
@@ -519,65 +669,61 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
               </div>
             )}
 
-            {/* ---------------- 2. LIVERY TAB ---------------- */}
+            {/* ---------------- 2. LIVERY & STICKERS TAB ---------------- */}
             {activeTab === 'livery' && (
               <div className="shw-section-stack">
                 <div className="shw-group">
                   <div className="shw-group-head">
-                    <span>Live Body Wrap UV Canvas</span>
-                    <span className="shw-mono-tag">
-                      {selectedLayer ? 'Click preview to position layer' : `${customization.livery.layers.length} layers`}
-                    </span>
-                  </div>
-                  <canvas
-                    ref={previewCanvasRef}
-                    width={320}
-                    height={148}
-                    className={`shw-livery-canvas ${selectedLayer ? 'editable' : ''}`}
-                    onClick={handlePreviewCanvasClick}
-                  />
-                </div>
-
-                <div className="shw-group">
-                  <div className="shw-group-head">
-                    <span>Base Pattern</span>
+                    <span>Body Livery Wraps</span>
                     {(customization.livery.pattern !== 'none' || customization.livery.layers.length > 0) && (
                       <button
                         type="button"
                         className="shw-inline-link"
-                        onClick={() =>
+                        onClick={() => {
                           updateCustom((d) => {
                             d.livery.pattern = 'none';
                             d.livery.layers = [];
-                          })
-                        }
+                          });
+                          setSelectedLayerId(null);
+                        }}
                       >
                         Clear All
                       </button>
                     )}
                   </div>
-                  <div className="shw-pattern-grid">
-                    {LIVERY_PATTERN_OPTIONS.map((pat) => (
-                      <button
-                        key={pat.id}
-                        type="button"
-                        className={`shw-pill-btn ${customization.livery.pattern === pat.id ? 'active' : ''}`}
-                        onClick={() =>
-                          updateCustom((d) => {
-                            d.livery.pattern = pat.id;
-                          })
-                        }
-                      >
-                        {pat.name}
-                      </button>
-                    ))}
+
+                  {/* Visual Livery Wrap Cards */}
+                  <div className="shw-livery-grid">
+                    {LIVERY_PATTERN_OPTIONS.map((pat) => {
+                      const active = customization.livery.pattern === pat.id;
+                      return (
+                        <button
+                          key={pat.id}
+                          type="button"
+                          className={`shw-livery-card ${active ? 'active' : ''}`}
+                          onClick={() =>
+                            updateCustom((d) => {
+                              d.livery.pattern = pat.id;
+                            })
+                          }
+                        >
+                          <PatternPreviewSvg
+                            pattern={pat.id}
+                            baseColor={customization.paint.colorHex}
+                            primary={customization.livery.primaryColor}
+                            secondary={customization.livery.secondaryColor}
+                          />
+                          <span className="shw-card-caption">{pat.name}</span>
+                        </button>
+                      );
+                    })}
                   </div>
 
                   {customization.livery.pattern !== 'none' && (
                     <div className="shw-subbox">
                       <div className="shw-dual-colors">
                         <label className="shw-color-label">
-                          <span>Primary</span>
+                          <span>Wrap Color</span>
                           <input
                             type="color"
                             value={customization.livery.primaryColor}
@@ -603,7 +749,7 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                       </div>
                       <div className="shw-slider-row">
                         <div className="shw-slider-head">
-                          <span>Pattern Scale</span>
+                          <span>Wrap Scale</span>
                           <span>{customization.livery.patternScale.toFixed(2)}x</span>
                         </div>
                         <input
@@ -623,23 +769,29 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                   )}
                 </div>
 
+                {/* Visual Sticker & Decal Gallery */}
                 <div className="shw-group">
                   <div className="shw-group-head">
-                    <span>Add Decals &amp; Text Layers</span>
+                    <span>Stickers &amp; Decals</span>
+                    <span className="shw-mono-tag">Tap to Apply</span>
                   </div>
-                  <div className="shw-add-layer-grid">
-                    {LAYER_KIND_BUTTONS.map((btn) => (
+                  <div className="shw-sticker-grid">
+                    {STICKER_CATALOG.map((item) => (
                       <button
-                        key={btn.kind}
+                        key={item.kind}
                         type="button"
-                        className="shw-pill-btn"
-                        onClick={() => handleAddLayer(btn.kind, btn.defaultText)}
+                        className="shw-sticker-card"
+                        onClick={() => handleAddLayer(item)}
                       >
-                        {btn.label}
+                        <div className="shw-sticker-thumb">
+                          <StickerArtworkSvg kind={item.kind} color={item.defaultColor} />
+                        </div>
+                        <span className="shw-card-caption">{item.label}</span>
                       </button>
                     ))}
                   </div>
 
+                  {/* Applied Stickers Stack */}
                   {customization.livery.layers.length > 0 && (
                     <div className="shw-layer-list">
                       {customization.livery.layers.map((lyr, idx) => (
@@ -656,7 +808,7 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                           <button
                             type="button"
                             className="shw-layer-del"
-                            aria-label="Delete layer"
+                            aria-label="Delete sticker"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleDeleteLayer(lyr.id);
@@ -669,8 +821,33 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                     </div>
                   )}
 
+                  {/* Selected Sticker Controls */}
                   {selectedLayer && (
                     <div className="shw-subbox">
+                      <div className="shw-group-head">
+                        <span>Sticker Placement</span>
+                      </div>
+                      <div className="shw-place-row">
+                        {STICKER_PLACEMENTS.map((pl) => (
+                          <button
+                            key={pl.label}
+                            type="button"
+                            className="shw-pill-btn"
+                            onClick={() => {
+                              handleUpdateLayer(selectedLayer.id, {
+                                x: pl.x,
+                                y: pl.y,
+                                mirror: pl.mirror,
+                              });
+                              setActiveAngle(pl.focus);
+                              onFocusCamera(pl.focus);
+                            }}
+                          >
+                            {pl.label}
+                          </button>
+                        ))}
+                      </div>
+
                       {(selectedLayer.kind === 'text' || selectedLayer.kind === 'number') && (
                         <div className="shw-text-row">
                           <span>{selectedLayer.kind === 'number' ? 'Number' : 'Text'}</span>
@@ -687,7 +864,7 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                       <div className="shw-hex-row">
                         <input
                           type="color"
-                          aria-label="Decal Color"
+                          aria-label="Sticker Color"
                           className="shw-color-picker"
                           value={selectedLayer.color}
                           onChange={(e) => handleUpdateLayer(selectedLayer.id, { color: e.target.value })}
@@ -708,7 +885,7 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                       <div className="shw-slider-grid2">
                         <div className="shw-slider-row">
                           <div className="shw-slider-head">
-                            <span>Wrap X</span>
+                            <span>Position X</span>
                             <span>{Math.round(selectedLayer.x * 100)}%</span>
                           </div>
                           <input
@@ -722,7 +899,7 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                         </div>
                         <div className="shw-slider-row">
                           <div className="shw-slider-head">
-                            <span>Fore/Aft Y</span>
+                            <span>Position Y</span>
                             <span>{Math.round(selectedLayer.y * 100)}%</span>
                           </div>
                           <input
@@ -736,7 +913,7 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                         </div>
                         <div className="shw-slider-row">
                           <div className="shw-slider-head">
-                            <span>Scale</span>
+                            <span>Size</span>
                             <span>{selectedLayer.scale.toFixed(2)}x</span>
                           </div>
                           <input
@@ -800,22 +977,30 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                   <div className="shw-group-head">
                     <span>Rim Design</span>
                   </div>
-                  <div className="shw-card-list">
-                    {RIM_STYLE_OPTIONS.map((rim) => (
-                      <button
-                        key={rim.id}
-                        type="button"
-                        className={`shw-option-card ${customization.wheels.rimStyle === rim.id ? 'active' : ''}`}
-                        onClick={() =>
-                          updateCustom((d) => {
-                            d.wheels.rimStyle = rim.id;
-                          })
-                        }
-                      >
-                        <div className="shw-option-title">{rim.name}</div>
-                        <div className="shw-option-sub">{rim.subtitle}</div>
-                      </button>
-                    ))}
+                  <div className="shw-rim-grid">
+                    {RIM_STYLE_OPTIONS.map((rim) => {
+                      const active = customization.wheels.rimStyle === rim.id;
+                      return (
+                        <button
+                          key={rim.id}
+                          type="button"
+                          className={`shw-rim-card ${active ? 'active' : ''}`}
+                          onClick={() =>
+                            updateCustom((d) => {
+                              d.wheels.rimStyle = rim.id;
+                            })
+                          }
+                        >
+                          <div className="shw-rim-img-wrap">
+                            <img src={RIM_THUMBS[rim.id]} alt={rim.name} loading="lazy" />
+                          </div>
+                          <div className="shw-rim-meta">
+                            <div className="shw-option-title">{rim.name}</div>
+                            <div className="shw-option-sub">{rim.subtitle}</div>
+                          </div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 

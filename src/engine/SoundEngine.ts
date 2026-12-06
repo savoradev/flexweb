@@ -224,11 +224,11 @@ export class SoundEngine {
 
   setProfileFromCarName(name: string): void {
     let next: EngineAcousticProfile = PROFILES.gts_v8;
-    if (/mclaren|p1|ferrari|lamborghini/i.test(name)) {
+    if (/solarix|x1|mclaren|p1|ferrari|lamborghini/i.test(name)) {
       next = PROFILES.mclaren_p1;
-    } else if (/dodge|challenger|demon|hemi|hellcat/i.test(name)) {
+    } else if (/vanguard|dominator|dodge|challenger|demon|hemi|hellcat/i.test(name)) {
       next = PROFILES.dodge_demon;
-    } else if (/bmw|m4|csl|s58/i.test(name)) {
+    } else if (/bavaria|k4|bmw|m4|csl|s58/i.test(name)) {
       next = PROFILES.bmw_s58;
     }
     this.profile = next;

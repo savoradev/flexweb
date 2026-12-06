@@ -30,19 +30,19 @@ export interface RemoteCarPreset {
 export const GITHUB_CARS: RemoteCarPreset[] = [
   {
     id: 'github-bmw-m4-f82',
-    name: 'BMW M4 F82',
+    name: 'Bavaria K4 GT',
     remoteUrls: [
       '/models/bmw_m4_f82.glb',
     ],
   },
   {
     id: 'github-dodge-demon',
-    name: 'Dodge Challenger SRT Demon',
+    name: 'Vanguard Dominator V8',
     remoteUrls: [
       '/models/dodge_challenger_srt_demon.glb',
     ],
     attribution: {
-      title: 'Dodge Challenger SRT DEMON SDC',
+      title: 'Muscle Coupe 3D Model',
       modelUrl: 'https://sketchfab.com/3d-models/dodge-challenger-srt-demon-sdc-54d229c2c0ff4eac8bc872f50b25e36c',
       author: 'SDC PERFORMANCE™️',
       licenseName: 'Creative Commons Attribution',

@@ -7857,3 +7857,161 @@ html[data-device="phone"] .aux-digital-box span {
     justify-content: space-between;
   }
 }
+
+/* Visual Livery Wrap Cards, Sticker Gallery & Real Rim Image Catalog */
+.shw-livery-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 7px;
+}
+
+.shw-livery-card {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  background: rgba(24, 24, 27, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, transform 0.1s ease, background 0.14s ease;
+}
+
+.shw-livery-card:hover {
+  border-color: rgba(245, 158, 11, 0.6);
+  transform: translateY(-1px);
+}
+
+.shw-livery-card.active {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.14);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.4);
+}
+
+.shw-pattern-svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  border-radius: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.shw-sticker-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.shw-sticker-card {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 7px 5px 6px;
+  background: rgba(24, 24, 27, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, transform 0.1s ease, background 0.14s ease;
+}
+
+.shw-sticker-card:hover {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.12);
+  transform: translateY(-1px);
+}
+
+.shw-sticker-thumb {
+  width: 100%;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(9, 9, 11, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 3px;
+  padding: 3px;
+}
+
+.shw-sticker-svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.shw-card-caption {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: #e4e4e7;
+  text-align: center;
+  line-height: 1.2;
+}
+
+.shw-place-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+
+.shw-place-row .shw-pill-btn {
+  padding: 5px 4px;
+  font-size: 9px;
+}
+
+/* Real Rim Image Grid */
+.shw-rim-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.shw-rim-card {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  text-align: left;
+  padding: 6px;
+  gap: 6px;
+  background: rgba(24, 24, 27, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 5px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, transform 0.1s ease, background 0.14s ease;
+}
+
+.shw-rim-card:hover {
+  border-color: rgba(245, 158, 11, 0.65);
+  transform: translateY(-1px);
+}
+
+.shw-rim-card.active {
+  border-color: #f59e0b;
+  background: rgba(245, 158, 11, 0.14);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.45);
+}
+
+.shw-rim-img-wrap {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  background: #0c0e14;
+  border-radius: 4px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.shw-rim-img-wrap img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.shw-rim-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 0 2px 2px;
+}

@@ -1203,7 +1203,7 @@ export function App(): React.ReactElement {
         <MainMenu
           mode={screen === 'maps' ? 'maps' : 'home'}
           slides={menuSlides}
-          activeCarName={chosenCar?.name.replace(/\s*\((public\/|Saved)\)$/i, '') ?? 'BMW M4 F82'}
+          activeCarName={chosenCar?.name.replace(/\s*\((public\/|Saved)\)$/i, '') ?? 'Bavaria K4 GT'}
           fps={stats?.fps ?? 60}
           modMaps={modMaps}
           onPlay={() => {
@@ -1292,7 +1292,7 @@ export function App(): React.ReactElement {
       {screen === 'showroom' && (
         <CarShowroom
           carId={engineRef.current?.activeCarId || chosenCarId}
-          carName={chosenCar?.name.replace(/\s*\((public\/|Saved)\)$/i, '') ?? 'BMW M4 F82'}
+          carName={chosenCar?.name.replace(/\s*\((public\/|Saved)\)$/i, '') ?? 'Bavaria K4 GT'}
           baseMassKg={showroomBaseMassKg}
           currentMassKg={showroomMassKg}
           fps={stats?.fps ?? 60}

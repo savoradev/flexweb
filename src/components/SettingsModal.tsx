@@ -354,7 +354,7 @@ export function SettingsModal({
                 <div className="bng-setting-row">
                   <div>
                     <strong>Engine, Exhaust &amp; Supercharger</strong>
-                    <span>BMW I6 S58 · McLaren Flat-Plane V8 · Dodge HEMI Supercharger</span>
+                    <span>Twin-Turbo I6 · Flat-Plane Hybrid V8 · Supercharged Muscle V8</span>
                   </div>
                   <div className="bng-slider-wrap">
                     <input

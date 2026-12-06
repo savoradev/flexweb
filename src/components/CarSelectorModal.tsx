@@ -27,10 +27,10 @@ interface CarSpecInfo {
 }
 
 function getCarSpecs(opt: CarOption): CarSpecInfo {
-  const n = opt.name.toLowerCase();
-  if (n.includes('bmw') || n.includes('m4')) {
+  const n = `${opt.id} ${opt.name}`.toLowerCase();
+  if (n.includes('bavaria') || n.includes('k4') || n.includes('bmw') || n.includes('m4')) {
     return {
-      engine: '3.0L Twin-Turbo I6 (S58)',
+      engine: '3.0L Twin-Turbo Inline-6',
       power: '543 hp · 650 Nm',
       layout: 'Front-Engine · RWD',
       redline: '7,200 RPM',
@@ -38,9 +38,9 @@ function getCarSpecs(opt: CarOption): CarSpecInfo {
       badge: 'TWIN-TURBO I6',
     };
   }
-  if (n.includes('mclaren') || n.includes('p1')) {
+  if (n.includes('solarix') || n.includes('x1') || n.includes('mclaren') || n.includes('p1')) {
     return {
-      engine: '3.8L Twin-Turbo V8 + IPAS Hybrid',
+      engine: '3.8L Twin-Turbo V8 + E-Boost Hybrid',
       power: '903 hp · 900 Nm',
       layout: 'Mid-Engine · Active Aero Wing',
       redline: '8,500 RPM',
@@ -48,14 +48,14 @@ function getCarSpecs(opt: CarOption): CarSpecInfo {
       badge: 'HYBRID V8',
     };
   }
-  if (n.includes('dodge') || n.includes('demon') || n.includes('challenger')) {
+  if (n.includes('vanguard') || n.includes('dominator') || n.includes('dodge') || n.includes('demon') || n.includes('challenger')) {
     return {
-      engine: '6.2L Supercharged HEMI V8',
+      engine: '6.2L Supercharged Muscle V8',
       power: '840 hp · 1,044 Nm',
       layout: 'Front-Engine · Supercharged RWD',
       redline: '6,500 RPM',
       accent: '#fbbf24',
-      badge: 'HEMI V8 SC',
+      badge: 'SUPERCHARGED V8',
     };
   }
   return {
@@ -83,9 +83,9 @@ interface CarSelectorModalProps {
 
 function getStaticCarThumb(opt: CarOption): string | undefined {
   const key = `${opt.id} ${opt.name}`.toLowerCase();
-  if (key.includes('bmw') || key.includes('m4')) return '/thumbs/bmw-m4-f82.webp';
-  if (key.includes('dodge') || key.includes('demon') || key.includes('challenger')) return '/thumbs/dodge-challenger-srt-demon.webp';
-  if (key.includes('mclaren') || key.includes('p1')) return '/thumbs/mclaren-p1.webp';
+  if (key.includes('bavaria') || key.includes('k4') || key.includes('bmw') || key.includes('m4')) return '/thumbs/bmw-m4-f82.webp';
+  if (key.includes('vanguard') || key.includes('dominator') || key.includes('dodge') || key.includes('demon') || key.includes('challenger')) return '/thumbs/dodge-challenger-srt-demon.webp';
+  if (key.includes('solarix') || key.includes('x1') || key.includes('mclaren') || key.includes('p1')) return '/thumbs/mclaren-p1.webp';
   return undefined;
 }
 

@@ -594,8 +594,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.name = src.name;
     this.profile = src.profile;
     const P = this.profile;
-    const isMidRear = /mclaren|p1|ferrari|lamborghini|mid.?engine/i.test(src.name);
-    const isMuscleCar = /dodge|challenger|demon|hemi|hellcat/i.test(src.name);
+    const isMidRear = /solarix|x1|mclaren|p1|ferrari|lamborghini|mid.?engine/i.test(src.name);
+    const isMuscleCar = /vanguard|dominator|dodge|challenger|demon|hemi|hellcat/i.test(src.name);
     this.baseRedlineRpm = isMidRear ? 8500 : isMuscleCar ? 6600 : 7200;
     this.drivetrainRpmScale = isMidRear ? 3.85 : isMuscleCar ? 3.05 : 3.35;
 
@@ -6460,7 +6460,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   }
 
   // Ensure every GLB material is visible, properly lit (envMapIntensity), and opaque unless glass/alpha-blended
-  const isDodgeDemon = /dodge|demon|challenger/i.test(name);
+  const isDodgeDemon = /vanguard|dominator|dodge|demon|challenger/i.test(name);
   const defaultPaint = paintColor ?? (isSupercar ? 0xe06a10 : 0x8a9299);
   const materials = createCarMaterials(defaultPaint);
   const paintMaterials: MeshStandardMaterial[] = [materials.paint];
@@ -7217,7 +7217,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
 
   // Mount pre-modeled 3D engine (e.g., BMW M4 F82 S55 block + headers) around its centroid pivot for live torque rocking,
   // or build our procedural detailed 3D engine block if the GLB lacks one.
-  const isMidRearEngine = /mclaren|p1|ferrari|lamborghini|mid.?engine/i.test(name);
+  const isMidRearEngine = /solarix|x1|mclaren|p1|ferrari|lamborghini|mid.?engine/i.test(name);
   const hasPreModeledEngine = rawPreEngineEntries.length > 0 || bodyEntries.some((e) =>
     /(?:^|\/)(?:ARm4_)?(engine_i6|enginebay|header_i6|engine_block|motor)(?:[/_.]|$)/i.test(e.path),
   );
