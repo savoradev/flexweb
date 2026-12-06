@@ -54,6 +54,7 @@ export interface DeformBinding {
   maxDeformSq: number;         // peak squared displacement on this panel
   smoothIterations: number;
   fastAnalyticalNormals: boolean;
+  transient?: boolean;
 }
 
 export class MeshDeformer {
@@ -190,7 +191,7 @@ export class MeshDeformer {
   }
 
   /** Bind a mesh (positions already in car-local rest space) to a deform group. */
-  bind(mesh: Mesh, group: number, restLocal: Float32Array): DeformBinding {
+  bind(mesh: Mesh, group: number, restLocal: Float32Array, transient = false): DeformBinding {
     const geo = mesh.geometry as BufferGeometry;
     ensurePlainAttributes(geo);
     if (!geo.getAttribute('normal')) geo.computeVertexNormals();
@@ -429,6 +430,7 @@ export class MeshDeformer {
       maxDeformSq: 0,
       smoothIterations,
       fastAnalyticalNormals: this.totalVehicleVerts > 15000 || vertCount > 3500,
+      transient,
     };
     this.bindings.push(binding);
     return binding;
@@ -520,9 +522,19 @@ export class MeshDeformer {
     return binding;
   }
 
+  /** Removes a dynamic/transient mesh binding (e.g. when swapping body kits or spoilers). */
+  unbind(mesh: Mesh): void {
+    for (let i = this.bindings.length - 1; i >= 0; i--) {
+      if (this.bindings[i].mesh === mesh) {
+        this.totalVehicleVerts = Math.max(0, this.totalVehicleVerts - this.bindings[i].vertCount);
+        this.bindings.splice(i, 1);
+      }
+    }
+  }
+
   /** Exports precomputed typed arrays for saving into IndexedDB (`FlexWebMeshCache`). */
   exportBindingsForCache(): PrecomputedBindingData[] {
-    return this.bindings.map((b) => ({
+    return this.bindings.filter((b) => !b.transient).map((b) => ({
       group: b.group,
       vertCount: b.vertCount,
       uniqueCount: b.uniqueCount,

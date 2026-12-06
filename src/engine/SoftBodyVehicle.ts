@@ -1597,6 +1597,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const key = `${aero.bodyKit}:${aero.spoiler}:${aero.spoilerFinish}:${lowSpec ? 1 : 0}`;
     if (this.activeAeroKey !== key) {
       if (this.aeroKit) {
+        for (let i = 0; i < this.aeroKit.parts.length; i++) {
+          this.deformer.unbind(this.aeroKit.parts[i].mesh);
+        }
         this.aeroKit.dispose();
         this.aeroKit = null;
       }
@@ -1608,6 +1611,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       if (built) {
         this.aeroKit = built;
         this.root.add(built.group);
+        // Bind every body kit & spoiler mesh to its soft-body DeformGroup so it crumples & detaches with crashes!
+        for (let i = 0; i < built.parts.length; i++) {
+          const kp = built.parts[i];
+          this.deformer.bind(kp.mesh, kp.group, this.restLocal, true);
+        }
       }
     } else if (this.aeroKit) {
       this.aeroKit.syncPaint(cfg.paint);
@@ -1899,6 +1907,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
     if (this.spoilerGroup) {
       this.spoilerGroup.visible = !removed.trunk;
+    }
+    if (this.aeroKit) {
+      for (let i = 0; i < this.aeroKit.parts.length; i++) {
+        const kp = this.aeroKit.parts[i];
+        kp.mesh.visible = this.strippedPartGroups[kp.group] === 0;
+      }
     }
 
     let strippedKg = computeStrippedMassKg(removed);
@@ -5862,8 +5876,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.liveryRenderer = null;
     this.customWheelSet?.dispose();
     this.customWheelSet = null;
-    this.aeroKit?.dispose();
-    this.aeroKit = null;
+    if (this.aeroKit) {
+      for (let i = 0; i < this.aeroKit.parts.length; i++) {
+        this.deformer.unbind(this.aeroKit.parts[i].mesh);
+      }
+      this.aeroKit.dispose();
+      this.aeroKit = null;
+    }
     this.tailHaloMat.dispose();
     this.root.removeFromParent();
     this.glass.dispose();

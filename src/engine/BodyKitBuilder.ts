@@ -13,12 +13,13 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { CarProfile } from './CarProfile';
-import type { CarPart } from './ProceduralCar';
+import { DeformGroup, type CarPart } from './ProceduralCar';
 import { getCarbonFiberTextures } from './ProceduralTextures';
 import type { AeroConfig, PaintConfig } from '../types/customization';
 
 export interface BuiltAeroKit {
   group: Group;
+  parts: { mesh: Mesh; group: DeformGroup }[];
   geos: BufferGeometry[];
   mats: Material[];
   syncPaint: (paint: PaintConfig) => void;
@@ -459,11 +460,12 @@ function buildSweptCanards(fit: VehicleSurfaceFit, doubleStacked: boolean, extra
 }
 
 /**
- * High-poly contoured side skirts anchored 6 cm into the real rocker panel underside (`fit.sideMinY`).
+ * High-poly contoured side skirt for one side (`sgn = +1` left, `-1` right) anchored into `fit.sideMinY`.
  */
-function buildSculptedSideSkirts(
+function buildSculptedSideSkirtSide(
   P: CarProfile,
   fit: VehicleSurfaceFit,
+  sgn: -1 | 1,
   extraWidth: number,
   lowSpec: boolean,
 ): BufferGeometry {
@@ -475,43 +477,41 @@ function buildSculptedSideSkirts(
   const out = 0.055 + extraWidth;
 
   const parts: BufferGeometry[] = [];
-  for (const sgn of [-1, 1]) {
-    const rings: Vec3Tuple[][] = [];
-    for (let i = 0; i <= segs; i++) {
-      const t = i / segs;
-      const z = zStart + (zEnd - zStart) * t;
-      const rearFlare = Math.pow(Math.max(0, 1 - t * 2.4), 2) * 0.026;
-      const xIn = sgn * (fit.sideHalfW - 0.09);
-      const xOut = sgn * (fit.sideHalfW + out + rearFlare);
-      rings.push([
-        [xIn, yTop, z],
-        [xOut - sgn * 0.014, yTop - 0.008, z],
-        [xOut, (yTop + yBot) * 0.5, z],
-        [xOut - sgn * 0.010, yBot, z],
-        [xIn, yBot, z],
-      ]);
-    }
-    parts.push(buildLoftedSurface(rings, true, sgn < 0));
-
-    // Vertical aero blade ahead of rear wheel arch
-    const finShape = new Shape();
-    finShape.moveTo(0, 0);
-    finShape.lineTo(0.20, 0);
-    finShape.quadraticCurveTo(0.14, 0.095, 0.02, 0.125);
-    finShape.lineTo(0, 0.10);
-    finShape.closePath();
-    const fin = new ExtrudeGeometry(finShape, {
-      depth: 0.012,
-      bevelEnabled: true,
-      bevelThickness: 0.003,
-      bevelSize: 0.003,
-      bevelSegments: 2,
-      curveSegments: 10,
-    });
-    fin.rotateY(-Math.PI / 2);
-    fin.translate(sgn * (fit.sideHalfW + out + 0.018), yBot + 0.006, zStart);
-    parts.push(fin);
+  const rings: Vec3Tuple[][] = [];
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const z = zStart + (zEnd - zStart) * t;
+    const rearFlare = Math.pow(Math.max(0, 1 - t * 2.4), 2) * 0.026;
+    const xIn = sgn * (fit.sideHalfW - 0.09);
+    const xOut = sgn * (fit.sideHalfW + out + rearFlare);
+    rings.push([
+      [xIn, yTop, z],
+      [xOut - sgn * 0.014, yTop - 0.008, z],
+      [xOut, (yTop + yBot) * 0.5, z],
+      [xOut - sgn * 0.010, yBot, z],
+      [xIn, yBot, z],
+    ]);
   }
+  parts.push(buildLoftedSurface(rings, true, sgn < 0));
+
+  // Vertical aero blade ahead of rear wheel arch
+  const finShape = new Shape();
+  finShape.moveTo(0, 0);
+  finShape.lineTo(0.20, 0);
+  finShape.quadraticCurveTo(0.14, 0.095, 0.02, 0.125);
+  finShape.lineTo(0, 0.10);
+  finShape.closePath();
+  const fin = new ExtrudeGeometry(finShape, {
+    depth: 0.012,
+    bevelEnabled: true,
+    bevelThickness: 0.003,
+    bevelSize: 0.003,
+    bevelSegments: 2,
+    curveSegments: 10,
+  });
+  fin.rotateY(-Math.PI / 2);
+  fin.translate(sgn * (fit.sideHalfW + out + 0.018), yBot + 0.006, zStart);
+  parts.push(fin);
   return mergeKitGeos(parts);
 }
 
@@ -1023,13 +1023,15 @@ export function buildAeroBodyKit(
 
   const geos: BufferGeometry[] = [];
   const mats: Material[] = [carbonMat, glossBlackMat, paintedMat, metalMat, billetMat];
+  const kitParts: { mesh: Mesh; group: DeformGroup }[] = [];
 
-  const addMesh = (geo: BufferGeometry, mat: Material, castShadow = true) => {
+  const addMesh = (geo: BufferGeometry, mat: Material, deformGroup: DeformGroup, castShadow = true) => {
     geos.push(geo);
     const m = new Mesh(geo, mat);
     m.castShadow = castShadow;
     m.receiveShadow = true;
     group.add(m);
+    kitParts.push({ mesh: m, group: deformGroup });
   };
 
   // ---------------- 1. BODY KITS ----------------
@@ -1040,42 +1042,42 @@ export function buildAeroBodyKit(
     const flareOut = isDrift ? 0.068 : isWide ? 0.062 : 0;
 
     if (isWide) {
-      const paintedFlares: BufferGeometry[] = [];
-      const lipFlares: BufferGeometry[] = [];
       for (const side of [-1, 1] as const) {
+        const sideGrp = side > 0 ? DeformGroup.SideL : DeformGroup.SideR;
         const flF = buildSculptedFenderFlare(side, profile.frontAxleZ, fit.frontArchHalfW, profile.wheelRadius, fit.sideMinY, flareOut, lowSpec);
         const flR = buildSculptedFenderFlare(side, profile.rearAxleZ, fit.rearArchHalfW, profile.wheelRadius, fit.sideMinY, flareOut, lowSpec);
-        paintedFlares.push(flF.paintedGeo, flR.paintedGeo);
-        lipFlares.push(flF.innerLipGeo, flR.innerLipGeo);
+        addMesh(mergeKitGeos([flF.paintedGeo, flR.paintedGeo]), paintedMat, sideGrp);
+        addMesh(mergeKitGeos([flF.innerLipGeo, flR.innerLipGeo]), glossBlackMat, sideGrp, false);
       }
-      addMesh(mergeKitGeos(paintedFlares), paintedMat);
-      addMesh(mergeKitGeos(lipFlares), glossBlackMat, false);
     }
 
-    // Front Splitter
+    // Front Splitter (deforms & detaches with Front Bumper)
     const splitProtrusion = isTrack ? 0.15 : isWide ? 0.11 : 0.085;
     const splitExtraW = isWide ? flareOut * 0.72 : isTrack ? 0.04 : 0.02;
     const splitter = buildContouredFrontSplitter(fit, splitProtrusion, splitExtraW, isTrack || aero.bodyKit === 'street_lip', lowSpec);
-    addMesh(splitter.carbonGeo, carbonMat);
-    if (splitter.metalGeo) addMesh(splitter.metalGeo, metalMat, false);
+    addMesh(splitter.carbonGeo, carbonMat, DeformGroup.BumperF);
+    if (splitter.metalGeo) addMesh(splitter.metalGeo, metalMat, DeformGroup.BumperF, false);
 
-    // Front Corner Dive-Planes / Canards
+    // Front Corner Dive-Planes / Canards (deform with Front Bumper)
     if (isWide || isTrack) {
-      addMesh(buildSweptCanards(fit, isTrack, splitExtraW), carbonMat);
+      addMesh(buildSweptCanards(fit, isTrack, splitExtraW), carbonMat, DeformGroup.BumperF);
     }
 
-    // Sculpted Side Skirts
-    addMesh(buildSculptedSideSkirts(profile, fit, isWide ? flareOut * 0.72 : 0.015, lowSpec), isWide ? paintedMat : carbonMat);
+    // Sculpted Side Skirts (deform independently with Left & Right rocker panels)
+    const skirtMat = isWide ? paintedMat : carbonMat;
+    const skirtExtra = isWide ? flareOut * 0.72 : 0.015;
+    addMesh(buildSculptedSideSkirtSide(profile, fit, 1, skirtExtra, lowSpec), skirtMat, DeformGroup.SideL);
+    addMesh(buildSculptedSideSkirtSide(profile, fit, -1, skirtExtra, lowSpec), skirtMat, DeformGroup.SideR);
 
-    // Sculpted Rear Diffuser + Exhaust Tips (replaces stock diffuser & exhaust)
+    // Sculpted Rear Diffuser + Exhaust Tips (deform with Rear Bumper & replace stock diffuser/exhaust)
     const diff = buildSculptedRearDiffuser(fit, isWide || isTrack ? 6 : 4, isDrift, lowSpec);
-    addMesh(diff.carbonGeo, carbonMat);
-    addMesh(diff.metalGeo, metalMat, false);
-    addMesh(diff.darkBoreGeo, billetMat, false);
+    addMesh(diff.carbonGeo, carbonMat, DeformGroup.BumperR);
+    addMesh(diff.metalGeo, metalMat, DeformGroup.BumperR, false);
+    addMesh(diff.darkBoreGeo, billetMat, DeformGroup.BumperR, false);
 
-    // Roof Scoop for Time Attack Pro
+    // Roof Scoop for Time Attack Pro (deforms with roof/body)
     if (isTrack) {
-      addMesh(buildRoofScoop(profile, fit), carbonMat);
+      addMesh(buildRoofScoop(profile, fit), carbonMat, DeformGroup.Body);
     }
   }
 
@@ -1089,13 +1091,15 @@ export function buildAeroBodyKit(
           : aero.spoilerFinish === 'gloss_black'
             ? glossBlackMat
             : carbonMat;
-      addMesh(sp.bladeGeo, spMat);
-      if (sp.mountGeo) addMesh(sp.mountGeo, billetMat);
+      const spGroup = aero.spoiler === 'chassis_drift' ? DeformGroup.BumperR : DeformGroup.Trunk;
+      addMesh(sp.bladeGeo, spMat, spGroup);
+      if (sp.mountGeo) addMesh(sp.mountGeo, billetMat, spGroup);
     }
   }
 
   return {
     group,
+    parts: kitParts,
     geos,
     mats,
     syncPaint(nextPaint: PaintConfig): void {
