@@ -593,6 +593,15 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     rm.castShadow = true;
     rm.receiveShadow = true;
     group.add(rm);
+    // Solid concrete back wall at the tall end (lz = +len/2) so driving into the rear face
+    // crashes solidly instead of teleporting/launching the car onto the ramp deck.
+    if (h >= 0.75) {
+      const backDist = len * 0.5 - 0.24;
+      const bx = x + Math.sin(yaw) * backDist;
+      const bz = z + Math.cos(yaw) * backDist;
+      const wallH = h - 0.12;
+      addBox(bx, baseY + wallH * 0.5, bz, w * 0.5 - 0.06, wallH * 0.5, 0.24, yaw, 0.85);
+    }
   };
 
   // Articulation offset concrete ramps + desert canyon launch ramp
@@ -837,7 +846,7 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
       if (Math.abs(lx) > r.w * 0.5 || Math.abs(lz) > r.len * 0.5) continue;
       const t = (lz + r.len * 0.5) / r.len;
       const rh = r.baseY + t * r.h;
-      if (rh > bestH && (refY === undefined || refY >= rh - 1.4)) {
+      if (rh > bestH && (refY === undefined || rh <= r.baseY + 0.65 || refY >= rh - 0.55)) {
         const slope = r.h / r.len;
         const rInv = 1 / Math.sqrt(slope * slope + 1);
         const lny = rInv;

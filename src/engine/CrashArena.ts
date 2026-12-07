@@ -1183,6 +1183,36 @@ export class CrashArena implements CollisionWorld {
     this.addBox(L + 1, 1.4, 0, 1.0, 1.4, L + 2, 0, 0.6);
     this.addBox(-L - 1, 1.4, 0, 1.0, 1.4, L + 2, 0, 0.6);
 
+    // Solid concrete back walls on freestanding launch/landing ramps (skip bridge-connected ramps)
+    // so driving into the tall vertical back face crashes solidly instead of launching into the air.
+    for (let i = 0; i < this.ramps.length; i++) {
+      const r = this.ramps[i];
+      if (r.h < 0.85) continue;
+      const s = Math.sin(r.yaw), c = Math.cos(r.yaw);
+      const topX = r.x + s * (r.len + 0.6);
+      const topZ = r.z + c * (r.len + 0.6);
+      const topY = (r.baseY ?? 0) + r.h;
+      let meetsDeck = false;
+      for (let dIdx = 0; dIdx < this.decks.length; dIdx++) {
+        const dk = this.decks[dIdx];
+        if (Math.abs(dk.y - topY) > 0.65) continue;
+        const ddx = topX - dk.x, ddz = topZ - dk.z;
+        const dc = Math.cos(dk.yaw), ds = Math.sin(dk.yaw);
+        const alongD = ddx * ds + ddz * dc;
+        const latD = ddx * dc - ddz * ds;
+        if (Math.abs(alongD) <= dk.len * 0.5 + 1.2 && Math.abs(latD) <= dk.w * 0.5 + 1.2) {
+          meetsDeck = true;
+          break;
+        }
+      }
+      if (meetsDeck) continue;
+      const wallDist = r.len - 0.28;
+      const wallH = r.h - 0.14;
+      const bx = r.x + s * wallDist;
+      const bz = r.z + c * wallDist;
+      this.addBox(bx, (r.baseY ?? 0) + wallH * 0.5, bz, r.w * 0.5 - 0.06, wallH * 0.5, 0.28, r.yaw, 0.85);
+    }
+
     // Pack contiguous Float32Array collision buffers
     this.boxes = new Float32Array(this.boxList.length * BOX_STRIDE);
     for (let i = 0; i < this.boxList.length; i++) this.boxes.set(this.boxList[i], i * BOX_STRIDE);
@@ -2080,8 +2110,10 @@ export class CrashArena implements CollisionWorld {
         const lat = dx * c - dz * s;
         if (along < 0 || along > r.len || lat < -r.w * 0.5 || lat > r.w * 0.5) continue;
         const slope = r.h / r.len;
-        const h = (r.baseY ?? 0) + along * slope;
-        if ((r.baseY ?? 0) > 2.0 && refY !== undefined && h > 2.4 && refY < h - 1.35) continue;
+        const baseY = r.baseY ?? 0;
+        const h = baseY + along * slope;
+        // Prevent ground-level vehicles hitting the tall back/side wall of a ramp from teleporting onto the top deck
+        if (refY !== undefined && h > baseY + 0.65 && refY < h - 0.55) continue;
         if (h > out.h) {
           out.h = h;
           const inv = 1 / Math.sqrt(1 + slope * slope);

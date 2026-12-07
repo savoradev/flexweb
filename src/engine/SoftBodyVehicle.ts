@@ -4171,11 +4171,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
     this.settleSheetMetalPanels(dt);
 
-    // Clean position-only post-solve Hood-vs-Engine non-penetration guard: ensures a crumpled hood drapes OVER the solid engine block
-    // without ever pushing sloped low-hood cars (e.g. BMW M4) above their factory rest contour or shaking the chassis.
+    // Solid, mass-weighted two-way Hood-vs-Engine collision in postStep() (zero Euler force explosions, zero chassis shake):
+    // When crumpled or pressed, the hood collides solidly against both the top valve covers and front face of the engine block,
+    // draping/tenting realistically over the engine while transferring a realistic mass-weighted nudge (6%) into the engine nodes.
     if (this.frontImpacted && !this.telemetry.midRearEngine && this.engineNodes.length > 0 && this.parts[0].state !== 'detached') {
+      const engCount = this.engineNodes.length;
       let eMinX = 1e9, eMaxX = -1e9, eTopY = -1e9, eMinZ = 1e9, eMaxZ = -1e9;
-      for (let e = 0; e < this.engineNodes.length; e++) {
+      for (let e = 0; e < engCount; e++) {
         const ei = this.engineNodes[e];
         const dx = px[ei] - ox, dy = py[ei] - oy, dz = pz[ei] - oz;
         const lx = dx * Xx + dy * Xy + dz * Xz;
@@ -4187,9 +4189,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         if (lz < eMinZ) eMinZ = lz;
         if (lz > eMaxZ) eMaxZ = lz;
       }
-      eMinX -= 0.16; eMaxX += 0.16;
-      eMinZ -= 0.12; eMaxZ += 0.12;
-      const engClearY = eTopY + 0.04;
+      eMinX -= 0.19; eMaxX += 0.19;
+      eMinZ -= 0.14; eMaxZ += 0.16;
+      const engClearY = eTopY + 0.075;
+      const hoodDeformed = S.zoneDamage[Zone.Hood] > 0.015;
+      let engPushY = 0;
+      let engPushZ = 0;
       for (let c = 0; c < this.hoodColumns.length; c++) {
         const col = this.hoodColumns[c];
         for (let rIdx = 0; rIdx < col.length; rIdx++) {
@@ -4201,20 +4206,52 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           const lz = dx * Zx + dy * Zy + dz * Zz;
           if (lz < eMinZ || lz > eMaxZ) continue;
           const ly = dx * Yx + dy * Yy + dz * Yz;
-          // Never force a hood node higher than its own factory rest height (prevents conflict on low-slung hoods like BMW M4)
-          const nodeMinY = Math.min(engClearY, R[ni * 3 + 1] - 0.008);
+          // While hood is undamaged, respect factory sloped contour; once crumpled, drape solidly over the engine block
+          const nodeMinY = hoodDeformed ? engClearY : Math.min(engClearY, R[ni * 3 + 1] - 0.005);
           if (ly < nodeMinY) {
-            const pen = nodeMinY - ly;
-            px[ni] += Yx * pen;
-            py[ni] += Yy * pen;
-            pz[ni] += Yz * pen;
-            const relVy = (vx[ni] - bvx) * Yx + (vy[ni] - bvy) * Yy + (vz[ni] - bvz) * Yz;
-            if (relVy < 0) {
-              vx[ni] -= Yx * relVy;
-              vy[ni] -= Yy * relVy;
-              vz[ni] -= Yz * relVy;
+            const penY = nodeMinY - ly;
+            const penFront = eMaxZ - lz;
+            if (penFront < penY * 0.70 && penFront < 0.14) {
+              // Hood leading edge slammed rearward into the front face of the engine block
+              const pZ = Math.min(0.14, penFront);
+              px[ni] += Zx * pZ * 0.94;
+              py[ni] += Zy * pZ * 0.94;
+              pz[ni] += Zz * pZ * 0.94;
+              engPushZ -= pZ * 0.06;
+              const relVz = (vx[ni] - bvx) * Zx + (vy[ni] - bvy) * Zy + (vz[ni] - bvz) * Zz;
+              if (relVz < 0) {
+                vx[ni] -= Zx * relVz;
+                vy[ni] -= Zy * relVz;
+                vz[ni] -= Zz * relVz;
+              }
+            } else {
+              // Hood surface pushed onto top of engine block -> tent/drape cleanly over valve covers & intake
+              const pY = Math.min(0.18, penY);
+              px[ni] += Yx * pY * 0.94;
+              py[ni] += Yy * pY * 0.94;
+              pz[ni] += Yz * pY * 0.94;
+              engPushY -= pY * 0.06;
+              const relVy = (vx[ni] - bvx) * Yx + (vy[ni] - bvy) * Yy + (vz[ni] - bvz) * Yz;
+              if (relVy < 0) {
+                vx[ni] -= Yx * relVy;
+                vy[ni] -= Yy * relVy;
+                vz[ni] -= Yz * relVy;
+              }
             }
           }
+        }
+      }
+      // Subtle mass-weighted two-way position nudge on engine block nodes (capped for stability)
+      if (engPushY !== 0 || engPushZ !== 0) {
+        const invEng = 1 / engCount;
+        const dY = Math.max(-0.012, Math.min(0.012, engPushY * invEng));
+        const dZ = Math.max(-0.012, Math.min(0.012, engPushZ * invEng));
+        for (let e = 0; e < engCount; e++) {
+          const ei = this.engineNodes[e];
+          if (S.invMass[ei] === 0) continue;
+          px[ei] += Yx * dY + Zx * dZ;
+          py[ei] += Yy * dY + Zy * dZ;
+          pz[ei] += Yz * dY + Zz * dZ;
         }
       }
     }
