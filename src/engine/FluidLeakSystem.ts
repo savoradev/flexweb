@@ -28,6 +28,7 @@ const COLOR_SPARK_HOT = new Color(0xfff1a8);
 const COLOR_SPARK_ORANGE = new Color(0xff8418);
 const COLOR_TIRE_SMOKE = new Color(0xd8dde4);  // warm pale rubber drift smoke
 const COLOR_WET_SPRAY = new Color(0xbfd0de);   // translucent wet tire mist/spray
+const COLOR_DESERT_DUST = new Color(0xd1ab79); // warm Mojave sand/dirt kick-up plume
 
 interface PuddleTexturePack {
   map: CanvasTexture;
@@ -1042,6 +1043,23 @@ export class FluidLeakSystem {
         (isWet ? 0.62 : 1.05) + k * 0.55,
       );
     }
+  }
+
+  /**
+   * Emits zero-GC pooled desert sand/dirt dust plumes behind tires driving or sliding off-road.
+   */
+  emitDesertDustFX(wx: number, wy: number, wz: number, intensity: number): void {
+    const k = Math.max(0.18, Math.min(1.0, intensity));
+    this.emitWispyParticle(
+      wx,
+      wy + 0.14,
+      wz,
+      COLOR_DESERT_DUST,
+      0.32 * k,
+      0.62 + k * 0.55,
+      0.85 + k * 0.65,
+      1.15 + k * 0.75,
+    );
   }
 
   /**

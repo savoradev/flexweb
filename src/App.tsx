@@ -43,6 +43,7 @@ import {
 } from './components/MetalTouchControls';
 import { abortThumbnailCapture } from './engine/VehicleThumbnailCapturer';
 import type { ArenaMapZone } from './engine/CrashArena';
+import { DESERT_MAP_ID } from './engine/DesertArena';
 import {
   DEFAULT_SETTINGS,
   loadSimulatorSettings,
@@ -1130,6 +1131,30 @@ export function App(): React.ReactElement {
     setScreen('playing');
   };
 
+  const launchDesertPlay = async (explicitCar?: CarOption) => {
+    const eng = engineRef.current;
+    const targetCar =
+      explicitCar ??
+      carOptions.find((c) => c.id === chosenCarId) ??
+      GITHUB_CAR_OPTIONS[0];
+    if (eng && targetCar && eng.activeCarId !== targetCar.id) {
+      await handleSelectCar(targetCar);
+    }
+    if (eng) {
+      eng.unlockAudio();
+      if (eng.activeMapId !== DESERT_MAP_ID) {
+        eng.loadDesertProvingGrounds();
+        setActiveMapId(DESERT_MAP_ID);
+      }
+      eng.setShowroomMode(false);
+      eng.setMenuDemoMode(false);
+      eng.setOverheadMapMode(false);
+      eng.loop.paused = false;
+      eng.loop.timeScale = 1.0;
+    }
+    setScreen('playing');
+  };
+
   const launchModMapPlay = async (map: SavedMapMetadata) => {
     const eng = engineRef.current;
     const targetCar =
@@ -1240,6 +1265,7 @@ export function App(): React.ReactElement {
           onOpenSettings={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('settings'); }}
           onBackHome={() => setScreen('menu')}
           onLaunchArena={() => { void launchArenaPlay(undefined, true); }}
+          onLaunchDesert={() => { void launchDesertPlay(); }}
           onLaunchModMap={(m) => { void launchModMapPlay(m); }}
         />
       )}
@@ -1430,6 +1456,25 @@ export function App(): React.ReactElement {
                       <line x1="2.2" y1="8" x2="13.8" y2="8" stroke="currentColor" strokeWidth="1.2" />
                     </svg>
                     <span>MAP</span>
+                  </button>
+
+                  <button
+                    id="switch-desert-arena-btn"
+                    type="button"
+                    className={`fx-alu-btn ${activeMapId === DESERT_MAP_ID ? 'active' : ''}`}
+                    title={activeMapId === DESERT_MAP_ID ? 'Switch to Crash Test Arena' : 'Switch to Desert Proving Grounds'}
+                    onClick={() => {
+                      if (activeMapId === DESERT_MAP_ID) {
+                        void launchArenaPlay(undefined, true);
+                      } else {
+                        void launchDesertPlay();
+                      }
+                    }}
+                  >
+                    <svg viewBox="0 0 16 16" className="fx-alu-ico" aria-hidden="true">
+                      <path d="M1.5 12.5L5.8 6.2L9.2 10.2L11.6 7.4L14.5 12.5H1.5Z" fill="currentColor" />
+                    </svg>
+                    <span>{activeMapId === DESERT_MAP_ID ? 'ARENA' : 'DESERT'}</span>
                   </button>
 
                   <button

@@ -14,6 +14,7 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { getBrakeDiscTextures } from './ProceduralTextures';
+import { getTireTreadTextures } from './TextureFactory';
 import type { RimFinish, RimStyleId, TireCompoundId } from '../types/customization';
 
 export interface SharedAftermarketWheelSet {
@@ -585,10 +586,14 @@ export function buildSharedAftermarketWheelSet(
   caliperGeo.translate(-width * 0.05, 0, 0);
 
   const discPack = getBrakeDiscTextures(lowSpec);
+  const treadPack = getTireTreadTextures(lowSpec);
   const tireMat = new MeshStandardMaterial({
     color: tireCompound === 'sport' ? 0x16181c : 0x111215,
+    normalMap: treadPack.normalMap,
+    normalScale: new Vector2(0.85, 0.85),
+    roughnessMap: treadPack.roughnessMap,
     metalness: 0.03,
-    roughness: tireCompound === 'offroad' ? 0.95 : tireCompound === 'sport' ? 0.78 : 0.88,
+    roughness: tireCompound === 'offroad' ? 0.96 : tireCompound === 'sport' ? 0.80 : 0.88,
   });
   const rimMat = new MeshPhysicalMaterial({
     color: rimColorHex,

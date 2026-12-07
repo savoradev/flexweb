@@ -293,7 +293,7 @@ interface WheelState {
   s: number; sPrev: number; contact: boolean; load: number;
   spin: number; omega: number; steer: number; slip: number;
   slipRatio: number; combinedSlip: number; camberDyn: number;
-  contactX: number; contactY: number; contactZ: number;
+  contactX: number; contactY: number; contactZ: number; surfaceMu: number;
   prevSkidX: number; prevSkidZ: number; hasPrevSkid: boolean;
   bentCamber: number; bentToe: number; detached: boolean;
   tyreFlat: number; tyreLeaking: number;
@@ -1354,7 +1354,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         s: this.suspTop, sPrev: this.suspTop, contact: false, load: 0,
         spin: 0, omega: 0, steer: 0, slip: 0,
         slipRatio: 0, combinedSlip: 0, camberDyn: 0,
-        contactX: 0, contactY: 0, contactZ: 0,
+        contactX: 0, contactY: 0, contactZ: 0, surfaceMu: 1.0,
         prevSkidX: 0, prevSkidZ: 0, hasPrevSkid: false,
         bentCamber: 0, bentToe: 0, detached: false,
         tyreFlat: 0, tyreLeaking: 0,
@@ -2757,10 +2757,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       W.contact = true;
       groundedCount++;
 
-      // World contact patch coordinates (zero-GC for skidmarks & smoke)
+      // World contact patch coordinates & ground friction (zero-GC for skidmarks, smoke & desert dust)
       W.contactX = hx - Yx * (s + effRadius);
       W.contactY = gs.h;
       W.contactZ = hz - Yz * (s + effRadius);
+      W.surfaceMu = gs.mu;
 
       // Calibrated per-axle progressive coil spring + filtered asymmetric compression/rebound damping
       const axleSpringK = W.front ? this.springK : this.rearSpringK;
@@ -3144,6 +3145,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       } else {
         Fx = 0;
         Fy = 0;
+      }
+
+      // Authentic loose-surface rolling resistance (deep desert sand drags tires more than compacted dirt or asphalt)
+      if (gmu < 0.78 && Math.abs(vLong) > 0.35) {
+        const looseFactor = (0.78 - gmu) / 0.22; // 0 on dirt/asphalt -> 1 on soft desert sand
+        const crrLoose = (0.022 + 0.045 * looseFactor) * (1 - this.looseSurfaceGripBonus * 0.35);
+        Fx -= Math.sign(vLong) * FzTire * crrLoose;
       }
 
       // Combined normalized slip intensity for tire smoke, wet spray, skidmarks & tire screech audio
@@ -5178,10 +5186,19 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         Wh.hasPrevSkid = false;
         continue;
       }
+      const isLooseSurface = Wh.contact && !Wh.detached && Wh.surfaceMu <= 0.78 && this.wetness < 0.35;
       const isBurnoutSpin = Wh.driven && Math.abs(Wh.slipRatio) > 0.30 && Math.abs(Wh.omega) > 6.5 && (this.input.throttle > 0.20 || this.input.handbrake > 0);
       const isHardSlide = Wh.combinedSlip > slipThresh && speedAbsNow > minSlideSpeed && (!assistCalm || Math.abs(Wh.slip) > 0.22 || Math.abs(Wh.slipRatio) > 0.35);
       const isUndersteerPush = Wh.front && Math.abs(Wh.slip) > 0.19 && speedAbsNow > 6.5;
       const isSliding = Wh.contact && !Wh.detached && (isHardSlide || isUndersteerPush || isBurnoutSpin);
+
+      // Pooled off-road desert sand/dirt kick-up dust clouds (zero per-frame allocations)
+      if (isLooseSurface && allowSmokeBurst && (speedAbsNow > 4.5 || isSliding)) {
+        const dustK = Math.min(1.0, (speedAbsNow - 3.5) / 22.0 + (isSliding ? 0.38 : 0));
+        this.fluids.emitDesertDustFX(Wh.contactX, Wh.contactY, Wh.contactZ, dustK);
+        emittedSmoke = true;
+      }
+
       if (!isSliding) {
         Wh.hasPrevSkid = false;
         continue;

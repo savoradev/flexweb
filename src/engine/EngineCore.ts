@@ -7,6 +7,7 @@ import {
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { getSharedGltfLoader } from './SharedGltfLoader';
 import { CrashArena, CrashTestPreset, SKY_COLOR, STUDIO_SHOWROOM_Y } from './CrashArena';
+import { buildDesertProvingGrounds, DESERT_MAP_ID } from './DesertArena';
 import { clearOldAssetCaches, getCachedAssetBytes, putCachedAssetBytes, withModelCacheVersion } from './AssetCache';
 import { RainWeatherSystem, WeatherMode } from './RainWeatherSystem';
 import { LoadedModMap, loadModMapFromBuffer, loadModMapFromUrl } from './ModMapLoader';
@@ -199,8 +200,13 @@ export class EngineCore {
   private readonly tmpFogCol = new Color();
   private readonly shadowFrustumHalf = 9.5;
   private readonly pmrem: PMREMGenerator;
+  private readonly desertSunCol = new Color(0xffeacc);
+  private readonly desertHemiSky = new Color(0xd6e9ff);
+  private readonly desertHemiGround = new Color(0x7c5a3c);
+  private readonly desertSkyCol = new Color(0xdcc7a8);
   private readonly studioEnvRT: WebGLRenderTarget;
   private readonly dayEnvRT: WebGLRenderTarget;
+  private readonly desertEnvRT: WebGLRenderTarget;
   private readonly nightEnvRT: WebGLRenderTarget;
   private readonly cubeRT: WebGLCubeRenderTarget;
   private readonly cubeCamera: CubeCamera;
@@ -500,6 +506,7 @@ export class EngineCore {
     this.pmrem.compileCubemapShader();
     this.studioEnvRT = this.pmrem.fromScene(new RoomEnvironment(), 0.04);
     this.dayEnvRT = this.bakeLightingEnv('day');
+    this.desertEnvRT = this.bakeLightingEnv('desert');
     this.nightEnvRT = this.bakeLightingEnv('night');
     this.scene.environment = this.dayEnvRT.texture;
     this.scene.environmentIntensity = 1.05;
@@ -604,6 +611,14 @@ export class EngineCore {
     this.renderDirty = true;
   }
 
+  /** Loads the built-in "Desert Proving Grounds" off-road map and applies sunlit Mojave desert lighting/PMREM. */
+  loadDesertProvingGrounds(): void {
+    const lowSpec = this.isMobilePhone || this.constrained;
+    const desertMap = buildDesertProvingGrounds(lowSpec);
+    this.activateModMap(desertMap);
+    this.applyLightingMood(this.rain.intensity);
+  }
+
   /** Unloads and disposes any active custom map mod and restores the built-in Proving Ground map. */
   restoreStockMap(): void {
     if (this.activeModMap) {
@@ -616,6 +631,7 @@ export class EngineCore {
     this.replay.clear();
     this.vehicle.spawn(0, -20, 0, 0, false);
     this.mobileReflBaked = false;
+    this.applyLightingMood(this.rain.intensity);
     this.renderDirty = true;
   }
 
@@ -623,9 +639,9 @@ export class EngineCore {
 
   /**
    * Pre-bakes a lightweight procedural PMREM environment map once at startup (zero per-frame allocations)
-   * so metallic paint, glass, and chrome reflect authentic outdoor Daylight or moody Night lightformers.
+   * so metallic paint, glass, and chrome reflect authentic outdoor Daylight, Mojave Desert, or Night lightformers.
    */
-  private bakeLightingEnv(mode: 'day' | 'night'): WebGLRenderTarget {
+  private bakeLightingEnv(mode: 'day' | 'desert' | 'night'): WebGLRenderTarget {
     const envScene = new Scene();
     const disposables: { dispose: () => void }[] = [];
     const track = <T extends { dispose: () => void }>(item: T): T => {
@@ -634,15 +650,16 @@ export class EngineCore {
     };
 
     const isNight = mode === 'night';
+    const isDesert = mode === 'desert';
     const domeGeo = track(new SphereGeometry(24, 24, 16));
     const domeMat = track(
       new ShaderMaterial({
         side: BackSide,
         depthWrite: false,
         uniforms: {
-          uTop: { value: new Color(isNight ? 0x040814 : 0x3b7dd8) },
-          uHorizon: { value: new Color(isNight ? 0x0e1a33 : 0xd2e4f8) },
-          uGround: { value: new Color(isNight ? 0x06080d : 0x2a2f38) },
+          uTop: { value: new Color(isNight ? 0x040814 : isDesert ? 0x2f6ec4 : 0x3b7dd8) },
+          uHorizon: { value: new Color(isNight ? 0x0e1a33 : isDesert ? 0xe6d3b3 : 0xd2e4f8) },
+          uGround: { value: new Color(isNight ? 0x06080d : isDesert ? 0x7c5736 : 0x2a2f38) },
         },
         vertexShader: `
           varying vec3 vPos;
@@ -725,7 +742,8 @@ export class EngineCore {
   }
 
   private getActiveFallbackEnv(): WebGLRenderTarget {
-    return this.nightFactor >= 0.5 ? this.nightEnvRT : this.dayEnvRT;
+    if (this.nightFactor >= 0.5) return this.nightEnvRT;
+    return this.activeMapId === DESERT_MAP_ID ? this.desertEnvRT : this.dayEnvRT;
   }
 
   /** Switch between Day and Night Mode (smoothly transitions sky, lighting, PMREM env & fog; auto-enables headlights). */
@@ -743,7 +761,7 @@ export class EngineCore {
     if (!this.showroomMode) {
       this.scene.environment = (this.reflectionQuality !== 'off' && !this.isMobilePhone && this.envRT
         ? this.envRT
-        : (night ? this.nightEnvRT : this.dayEnvRT)).texture;
+        : (night ? this.nightEnvRT : (this.activeMapId === DESERT_MAP_ID ? this.desertEnvRT : this.dayEnvRT))).texture;
     }
     this.renderDirty = true;
   }
@@ -768,10 +786,11 @@ export class EngineCore {
     return this.headlightsOn;
   }
 
-  /** Unified zero-GC Day / Dusk / Night / Rain / Fog / Lightning lighting, PMREM env & fog mood controller. */
+  /** Unified zero-GC Day / Desert / Night / Rain / Fog / Lightning lighting, PMREM env & fog mood controller. */
   private applyLightingMood(r: number): void {
     const n = this.nightFactor;
     const fRaw = this.fogFactor;
+    const isDesert = this.activeMapId === DESERT_MAP_ID;
     // Cubic smoothstep easing for cinematic, non-linear fog roll-in & roll-out
     const f = fRaw * fRaw * (3 - 2 * fRaw);
     const flash = this.lightningFlash;
@@ -783,27 +802,27 @@ export class EngineCore {
     this.vehicle.nightFactor = n;
     this.arena.setNightFactor(n);
 
-    // Calibrated Day sun (2.55) vs true Night moonlight (0.24)
-    const dayDirI = Math.max(0.45, 2.55 - r * 1.55 - f * 1.55);
+    // Calibrated Day sun (2.55 / 2.75 Mojave Desert) vs true Night moonlight (0.24)
+    const dayDirI = Math.max(0.45, (isDesert ? 2.75 : 2.55) - r * 1.55 - f * 1.55);
     const nightDirI = Math.max(0.12, 0.24 - r * 0.08 - f * 0.08);
     this.dirLight.intensity = dayDirI + (nightDirI - dayDirI) * n + flash * (1.75 - n * 0.2);
 
-    this.tmpLightCol.copy(this.drySunCol).lerp(this.wetSunCol, Math.min(1, r + f * 0.80)).lerp(this.nightMoonCol, n);
+    this.tmpLightCol.copy(isDesert ? this.desertSunCol : this.drySunCol).lerp(this.wetSunCol, Math.min(1, r + f * 0.80)).lerp(this.nightMoonCol, n);
     this.dirLight.color.copy(this.tmpLightCol);
 
-    // Hemisphere sky-to-ground fill: bright daylight bounce vs subtle moody night sky + warm ground silhouette fill
-    const dayHemiI = 0.92 - r * 0.32 + f * 0.12;
+    // Hemisphere sky-to-ground fill: bright daylight / warm desert terracotta bounce vs subtle night sky
+    const dayHemiI = (isDesert ? 0.98 : 0.92) - r * 0.32 + f * 0.12;
     const nightHemiI = 0.24 - r * 0.06 + f * 0.05;
     this.hemiLight.intensity = dayHemiI + (nightHemiI - dayHemiI) * n + flash * (0.48 - n * 0.1);
 
-    this.tmpLightCol.copy(this.dryHemiSky).lerp(this.wetHemiSky, Math.min(1, r + f * 0.72)).lerp(this.nightHemiSky, n);
+    this.tmpLightCol.copy(isDesert ? this.desertHemiSky : this.dryHemiSky).lerp(this.wetHemiSky, Math.min(1, r + f * 0.72)).lerp(this.nightHemiSky, n);
     this.hemiLight.color.copy(this.tmpLightCol);
-    this.hemiLight.groundColor.copy(this.dryHemiGround).lerp(this.nightHemiGround, n);
+    this.hemiLight.groundColor.copy(isDesert ? this.desertHemiGround : this.dryHemiGround).lerp(this.nightHemiGround, n);
 
-    // ACESFilmic exposure calibrated for crisp daylight vs deep high-contrast night
-    this.renderer.toneMappingExposure = (1.08 - r * 0.12 - f * 0.07) * (1 - n) + (0.86 - f * 0.04) * n;
+    // ACESFilmic exposure calibrated for crisp daylight / sunlit desert vs deep high-contrast night
+    this.renderer.toneMappingExposure = ((isDesert ? 1.05 : 1.08) - r * 0.12 - f * 0.07) * (1 - n) + (0.86 - f * 0.04) * n;
 
-    // Scale environment reflection strength & swap static Day/Night PMREM when live CubeCamera is off
+    // Scale environment reflection strength & swap static Day/Desert/Night PMREM when live CubeCamera is off
     if (!this.showroomMode) {
       this.scene.environmentIntensity = (1.05 - r * 0.20) * (1 - n) + (0.55 - r * 0.10) * n + flash * 0.35;
       if (this.isMobilePhone || this.reflectionQuality === 'off' || !this.envRT) {
@@ -814,7 +833,8 @@ export class EngineCore {
       }
     }
 
-    this.tmpSkyBg.copy(r > 0.001 ? this.rain.outSkyColor : SKY_COLOR).lerp(this.nightSkyCol, n);
+    const baseSky = r > 0.001 ? this.rain.outSkyColor : (isDesert ? this.desertSkyCol : SKY_COLOR);
+    this.tmpSkyBg.copy(baseSky).lerp(this.nightSkyCol, n);
     if (f > 0.001) {
       this.tmpFogCol.copy(this.fogSkyCol).lerp(this.nightFogSkyCol, n);
       this.tmpSkyBg.lerp(this.tmpFogCol, f);
@@ -825,8 +845,8 @@ export class EngineCore {
     }
     if (this.scene.fog instanceof FogExp2) {
       this.scene.fog.color.copy(this.tmpSkyBg);
-      // Close, dense cinematic fog (clearly visible at 20-65 m, thick atmospheric wall beyond 70 m)
-      const dayFog = 0.000055 + r * 0.00055 + f * 0.026;
+      // Subtle warm atmospheric distance haze on Desert Proving Grounds; dense fog when Weather=Fog
+      const dayFog = (isDesert ? 0.00048 : 0.000055) + r * 0.00055 + f * 0.026;
       const nightFog = 0.00058 + r * 0.00065 + f * 0.032;
       this.scene.fog.density = dayFog + (nightFog - dayFog) * n;
     }
@@ -3587,6 +3607,7 @@ export class EngineCore {
     this.cubeRT.dispose();
     this.studioEnvRT.dispose();
     this.dayEnvRT.dispose();
+    this.desertEnvRT.dispose();
     this.nightEnvRT.dispose();
     this.envRT?.dispose();
     this.pmrem.dispose();
