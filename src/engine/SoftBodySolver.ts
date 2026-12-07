@@ -67,17 +67,17 @@ export interface ZoneParams {
  *  4. Outer Sheet-Metal (Fenders, Doors, Hood) + Hinges & Latches.
  */
 export const DEFAULT_ZONES: ZoneParams[] = [
-  /* 0: Cabin          */ { spring: 1.05e7, damp: 18500, plasticThreshold: 0.038, hardening: 0.55, breakStrain: 0 },
-  /* 1: Longeron       */ { spring: 6.8e6, damp: 14500, plasticThreshold: 0.026, hardening: 0.40, breakStrain: 0 },
-  /* 2: Crumple        */ { spring: 2.35e6, damp: 11800, plasticThreshold: 0.013, hardening: 0.20, breakStrain: 0 },
-  /* 3: Fender         */ { spring: 1.45e6, damp: 7600, plasticThreshold: 0.012, hardening: 0.18, breakStrain: 0 },
-  /* 4: Hood           */ { spring: 1.15e6, damp: 6800, plasticThreshold: 0.014, hardening: 0.22, breakStrain: 0 },
-  /* 5: Trunk          */ { spring: 2.20e6, damp: 10800, plasticThreshold: 0.020, hardening: 0.30, breakStrain: 0 },
-  /* 6: Bumper         */ { spring: 1.85e6, damp: 12500, plasticThreshold: 0.014, hardening: 0.24, breakStrain: 0 },
-  /* 7: Hinge          */ { spring: 3.6e6, damp: 6200, plasticThreshold: 0.068, hardening: 0.0, breakStrain: 0.55 },
-  /* 8: Latch          */ { spring: 1.45e6, damp: 4200, plasticThreshold: 0.048, hardening: 0.0, breakStrain: 0.24 },
-  /* 9: Suspension     */ { spring: 5.8e6, damp: 6400, plasticThreshold: 0.052, hardening: 0.80, breakStrain: 0.38 },
-  /* 10: EngineSubframe*/ { spring: 1.25e7, damp: 19500, plasticThreshold: 0.095, hardening: 1.00, breakStrain: 0 },
+  /* 0: Cabin          */ { spring: 9.5e6, damp: 11000, plasticThreshold: 0.036, hardening: 0.55, breakStrain: 0 },
+  /* 1: Longeron       */ { spring: 4.8e6, damp: 6200, plasticThreshold: 0.020, hardening: 0.35, breakStrain: 0 },
+  /* 2: Crumple        */ { spring: 1.45e6, damp: 3400, plasticThreshold: 0.010, hardening: 0.16, breakStrain: 0 },
+  /* 3: Fender         */ { spring: 1.05e6, damp: 2800, plasticThreshold: 0.010, hardening: 0.16, breakStrain: 0 },
+  /* 4: Hood           */ { spring: 9.5e5, damp: 3200, plasticThreshold: 0.011, hardening: 0.18, breakStrain: 0 },
+  /* 5: Trunk          */ { spring: 1.65e6, damp: 4800, plasticThreshold: 0.018, hardening: 0.25, breakStrain: 0 },
+  /* 6: Bumper         */ { spring: 1.15e6, damp: 3600, plasticThreshold: 0.010, hardening: 0.18, breakStrain: 0 },
+  /* 7: Hinge          */ { spring: 3.2e6, damp: 4500, plasticThreshold: 0.065, hardening: 0.0, breakStrain: 0.55 },
+  /* 8: Latch          */ { spring: 1.35e6, damp: 3200, plasticThreshold: 0.045, hardening: 0.0, breakStrain: 0.24 },
+  /* 9: Suspension     */ { spring: 5.5e6, damp: 5400, plasticThreshold: 0.052, hardening: 0.80, breakStrain: 0.38 },
+  /* 10: EngineSubframe*/ { spring: 1.15e7, damp: 12500, plasticThreshold: 0.090, hardening: 1.00, breakStrain: 0 },
 ];
 
 export const BEAM_BROKEN = 1;
@@ -549,11 +549,11 @@ export class SoftBodySolver {
       vx[i] = dx * inv;
       vy[i] = dy * inv;
       vz[i] = dz * inv;
-      // Bleed off elastic rebound energy on nodes struck by obstacles so gentle & high-speed crashes stay inelastic
+      // Gentle contact friction bleed on obstacle nodes (rebound is already killed cleanly in applyRestitution)
       if (this.cObstacle[i] && this.lastImpact > 2.5) {
-        const rb = this.lastImpact > 32 ? 0.80 : 0.88;
+        const rb = this.lastImpact > 32 ? 0.94 : 0.96;
         vx[i] *= rb;
-        vy[i] *= rb * 0.96;
+        vy[i] *= rb * 0.98;
         vz[i] *= rb;
       }
     }
@@ -659,8 +659,10 @@ export class SoftBodySolver {
                   ? 0.80
                   : 0.72;
         const overRatio = Math.min(1.0, (absLam - deformCap) / (deformCap + 1e-9));
-        const progRelax = Math.min(0.88, buckleRelax * (0.24 + overRatio * 0.56));
-        L -= sign * (excess * 0.94 + (deformCap * progRelax) * denomEl);
+        const progRelax = Math.min(0.75, buckleRelax * (0.18 + overRatio * 0.45));
+        // Progressive per-substep plastic flow: folds smoothly across multiple frames as cabin inertia
+        // decelerates through the crumple zone, instead of snapping/stopping dead in 1-2 frames.
+        L -= sign * (excess * 0.62 + (deformCap * progRelax * 0.35) * denomEl);
         if (L < minL) L = minL;
         else if (L > maxL) L = maxL;
 
@@ -674,7 +676,9 @@ export class SoftBodySolver {
           zoneDamage[z] += plastic;
           this.plasticWork += (deformCap * invH2) * plastic;
         }
-        lamEl = sign * deformCap * Math.max(0.08, 1 - progRelax);
+        // Constant-force automotive crush plateau: resists steadily while collapsing so the vehicle
+        // absorbs kinetic energy smoothly over the full crumple stroke without springing back.
+        lamEl = sign * deformCap * Math.max(0.26, 1 - progRelax * 0.52);
 
         if (fl & BEAM_BREAKABLE) {
           const invL0 = invRest0[j];
@@ -697,8 +701,8 @@ export class SoftBodySolver {
         }
 
         lambda[j] = lamEl;
-        // Near-critical damping while steel yields: bends crisply once and stays bent without jelly springback
-        const gYield = gamma * (isSheetPanel ? 5.2 : 3.4);
+        // Moderate plastic damping: eliminates jelly springback while letting the crumple zone fold smoothly
+        const gYield = gamma * (isSheetPanel ? 1.85 : 1.35);
         const dlDamp = (-gYield * vrel) / ((1 + gYield) * w + alpha);
         corr = (lamEl - prevLam) + dlDamp;
       }
