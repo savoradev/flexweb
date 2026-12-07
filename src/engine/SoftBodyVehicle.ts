@@ -720,10 +720,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       this.oilPanNodeA = engNodes[0];
       this.oilPanNodeB = engNodes[4];
       this.fuelTankNode = stations[S - 2][1];
-      // Ultra-rigid cross-bracing across all 15 pairs of the engine block
+      // Cross-bracing across all 15 pairs of the engine block (heavy cast metal that visibly crushes & bends on hard crashes)
       for (let i = 0; i < engNodes.length; i++) {
         for (let j = i + 1; j < engNodes.length; j++) {
-          addBeam(engNodes[i], engNodes[j], Zone.EngineSubframe, BEAM_COLLIDE | BEAM_UNBREAKABLE, 1.15, 1.2, 1.3);
+          addBeam(engNodes[i], engNodes[j], Zone.EngineSubframe, BEAM_COLLIDE | BEAM_UNBREAKABLE, 0.85, 1.0, 0.85);
         }
       }
       // Mount engine cradle to firewall (tablier) + subframe longerons
@@ -7412,8 +7412,9 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
       });
   }
 
-  // Mount pre-modeled 3D engine (e.g., BMW M4 F82 S55 block + headers) around its centroid pivot for live torque rocking,
-  // or build our procedural detailed 3D engine block if the GLB lacks one.
+  // Bind pre-modeled 3D engine (e.g., BMW M4 F82 S55 block + headers) or procedural detailed 3D engine
+  // directly into deformable `parts` (DeformGroup.Body, which skins to NODE_ENGINE + subframe/crumple nodes)
+  // so the engine block, intake, turbos, and headers visibly crush, twist, and bend during crashes!
   const isMidRearEngine = /solarix|x1|mclaren|p1|ferrari|lamborghini|mid.?engine/i.test(name);
   const hasPreModeledEngine = rawPreEngineEntries.length > 0 || bodyEntries.some((e) =>
     /(?:^|\/)(?:ARm4_)?(engine_i6|enginebay|header_i6|engine_block|motor)(?:[/_.]|$)/i.test(e.path),
@@ -7426,17 +7427,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     enginePivot = [ec.x, ec.y, ec.z];
     for (let i = 0; i < rawPreEngineEntries.length; i++) {
       const re = rawPreEngineEntries[i];
-      const g = re.geo.clone();
-      g.translate(-enginePivot[0], -enginePivot[1], -enginePivot[2]);
-      if (!g.getAttribute('normal')) g.computeVertexNormals();
-      g.computeBoundingBox();
-      g.computeBoundingSphere();
-      const em = new Mesh(g, re.mat);
-      em.name = re.path || `s55_engine_${i}`;
-      em.castShadow = false;
-      em.receiveShadow = true;
-      em.frustumCulled = true;
-      engineMeshes.push(em);
+      parts.push(makePart(re.geo.clone(), re.mat, re.path || `s55_engine_${i}`, DeformGroup.Body));
     }
   } else if (!hasPreModeledEngine) {
     const engineAssembly = buildDetailedEngineAssembly(profile, isMidRearEngine ? 'rear' : 'front', materials);
@@ -7447,7 +7438,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
       g.computeBoundingSphere();
       em.visible = true;
       em.frustumCulled = true;
-      engineMeshes.push(em);
+      parts.push({ name: em.name || 'engine_block', group: DeformGroup.Body, mesh: em });
     }
     for (const dp of engineAssembly.deformable) {
       parts.push(dp);

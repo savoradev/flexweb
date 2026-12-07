@@ -77,7 +77,7 @@ export const DEFAULT_ZONES: ZoneParams[] = [
   /* 7: Hinge          */ { spring: 1.9e6, damp: 2800, plasticThreshold: 0.048, hardening: 0.0, breakStrain: 0.42 },
   /* 8: Latch          */ { spring: 6.0e5, damp: 1650, plasticThreshold: 0.025, hardening: 0.0, breakStrain: 0.14 },
   /* 9: Suspension     */ { spring: 3.4e6, damp: 3200, plasticThreshold: 0.032, hardening: 0.65, breakStrain: 0.28 },
-  /* 10: EngineSubframe*/ { spring: 6.4e6, damp: 11500, plasticThreshold: 0.065, hardening: 0.90, breakStrain: 0 },
+  /* 10: EngineSubframe*/ { spring: 2.8e6, damp: 7200, plasticThreshold: 0.018, hardening: 0.35, breakStrain: 0 },
 ];
 
 export const BEAM_BROKEN = 1;
@@ -156,7 +156,7 @@ export class SoftBodySolver {
   restitution = 0.06;
   minRatio = 0.46;
   minRatioBumper = 0.80;
-  minRatioEngine = 0.88;
+  minRatioEngine = 0.56;
   maxRatio = 1.32;
   airDamping = 0.014;
   /** Per-substep velocity ceiling (~345 km/h) preventing numerical blowup on extreme crashes. */

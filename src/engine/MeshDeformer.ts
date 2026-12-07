@@ -96,8 +96,8 @@ export class MeshDeformer {
       for (let i = 0; i < n; i++) {
         const ng = nodeGroup[i];
         // DeformGroup.Body (0) includes welded outer flank/fender nodes (SideL=7, SideR=8)
-        // so unified unibody shells (e.g. Dodge Challenger) deform continuously without cut-line holes.
-        if (ng === g || (g === 0 && (ng === 7 || ng === 8))) list.push(i);
+        // and engine block nodes (NODE_ENGINE=251) so unibody shells and 3D engine assemblies deform seamlessly.
+        if (ng === g || (g === 0 && (ng === 7 || ng === 8 || ng === 251))) list.push(i);
       }
       const arr = this.pool.u16(list.length);
       arr.set(list);
