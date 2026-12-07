@@ -71,7 +71,7 @@ export const DEFAULT_ZONES: ZoneParams[] = [
   /* 1: Longeron       */ { spring: 6.8e6, damp: 14500, plasticThreshold: 0.026, hardening: 0.40, breakStrain: 0 },
   /* 2: Crumple        */ { spring: 2.35e6, damp: 11800, plasticThreshold: 0.013, hardening: 0.20, breakStrain: 0 },
   /* 3: Fender         */ { spring: 1.45e6, damp: 7600, plasticThreshold: 0.012, hardening: 0.18, breakStrain: 0 },
-  /* 4: Hood           */ { spring: 1.55e6, damp: 12200, plasticThreshold: 0.014, hardening: 0.22, breakStrain: 0 },
+  /* 4: Hood           */ { spring: 1.15e6, damp: 6800, plasticThreshold: 0.014, hardening: 0.22, breakStrain: 0 },
   /* 5: Trunk          */ { spring: 2.20e6, damp: 10800, plasticThreshold: 0.020, hardening: 0.30, breakStrain: 0 },
   /* 6: Bumper         */ { spring: 1.85e6, damp: 12500, plasticThreshold: 0.014, hardening: 0.24, breakStrain: 0 },
   /* 7: Hinge          */ { spring: 3.6e6, damp: 6200, plasticThreshold: 0.068, hardening: 0.0, breakStrain: 0.55 },

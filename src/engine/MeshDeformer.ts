@@ -728,9 +728,13 @@ export class MeshDeformer {
     this.hasDeformedThisFrame = true;
     this.dirtyBounds = true;
 
-    // Targeted local computeVertexNormals strictly on triangles touching deformed vertices (throttled to every 2nd frame on Low Settings)
-    const allowNormalsThisFrame = !this.lowQualityNormals || ((this.normalFrameCounter++ & 1) === 0);
-    const recomputeLocalNormals = allowNormalsThisFrame && maxD2 > 0.00048 && maxFrameDeltaSq > 2e-5 && B.triU.length > 0;
+    // Targeted local computeVertexNormals strictly on triangles touching deformed vertices.
+    // Throttle high-poly GLB meshes (e.g. BMW M4 hood/body) so active crash frames never stall the CPU;
+    // intermediate frames still rotate analytical normals smoothly at full 60 FPS.
+    const triLen = B.triU.length;
+    const normalStride = this.lowQualityNormals ? (triLen > 18000 ? 4 : 2) : (triLen > 18000 ? 3 : 1);
+    const allowNormalsThisFrame = normalStride <= 1 || ((++this.normalFrameCounter % normalStride) === 0);
+    const recomputeLocalNormals = allowNormalsThisFrame && maxD2 > 0.00048 && maxFrameDeltaSq > 2e-5 && triLen > 0;
     const uNrm = B.uniqueNrm;
     if (recomputeLocalNormals) {
       let minCreaseU = uCount, maxCreaseU = -1;
