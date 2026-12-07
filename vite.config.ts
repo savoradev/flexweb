@@ -277,6 +277,7 @@ function uploadCarEndpoint(): Plugin {
 }
 
 export default defineConfig({
+  base: './',
   plugins: [react(), flexwebCars(), uploadCarEndpoint()],
   server: {
     host: '0.0.0.0',
