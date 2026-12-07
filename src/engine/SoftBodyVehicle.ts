@@ -3032,7 +3032,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           }
         }
         if (escOversteer > 0.02 && Math.abs(drive) > 0.08) {
-          df *= Math.max(0.15, 1 - escOversteer * 0.85);
+          df *= Math.max(0.45, 1 - escOversteer * 0.55);
         }
       }
 
@@ -3113,7 +3113,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           ? Math.max(-1.5, Math.min(2.2, (W.omega * effRadius - vLong) / effDenom))
           : Math.max(-1.2, Math.min(1.2, (W.omega * effRadius - vLong) / effDenom));
 
-        const fxAvail = W.driven ? FxPeak * (0.58 + 0.42 * rearGripScale) : FxPeak;
+        // Keep strong forward propulsion during throttle-on drifts so the car carries momentum instead of bogging down
+        const fxAvail = W.driven ? FxPeak * (0.78 + 0.22 * rearGripScale) : FxPeak;
         Fx = fxAvail * Math.sin(1.26 * Math.atan(H.longitudinalStiffness * kappa));
         // Low-speed hill/stop hold with foot brake or zero-speed creep prevention
         if (brk > 0 && Math.abs(drive) < 0.05 && Math.abs(vLong) < 2.0 && Math.abs(W.omega) < 1.5 && Math.abs(vLong) > 1e-4) {
@@ -3127,7 +3128,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
       W.slipRatio = kappa;
 
-      // ---- Combined-Slip Friction Ellipse: front retains crisp lateral bite; rear wheelspin frees tail smoothly
+      // ---- Combined-Slip Friction Ellipse: front retains crisp lateral bite; rear wheelspin carries drift speed cleanly
       const FmaxLong = Math.max(FxPeak, 1);
       const longLatDrop = W.front ? 0.52 : 0.68;
       const FmaxLat = Math.max(FmaxLatBase * (1 - Math.min(longLatDrop, Math.abs(kappa) * longLatDrop)), 1);
@@ -3137,10 +3138,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const ellip = Math.sqrt(nx * nx + ny * ny);
         if (ellip > 1.0) {
           const invE = 1.0 / ellip;
-          const fxDriftFloor = (W.driven && !this.tcsEnabled && !this.escActive && drive > 0.15 && absBeta > 0.18) ? Fx * Math.min(0.86, 0.58 + drive * 0.28) : 0;
+          const fxDriftFloor = (W.driven && !this.tcsEnabled && drive > 0.12 && absBeta > 0.15)
+            ? Fx * Math.min(0.98, 0.80 + drive * 0.20)
+            : 0;
           Fx *= invE;
           if (Math.abs(fxDriftFloor) > Math.abs(Fx)) Fx = fxDriftFloor;
           Fy *= invE;
+        }
+        // Trim excessive rear lateral scrub drag on sustained high-angle throttle drifts
+        if (W.driven && !this.tcsEnabled && drive > 0.15 && absBeta > 0.22) {
+          Fy *= 0.88;
         }
       } else {
         Fx = 0;
