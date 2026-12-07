@@ -1,4 +1,4 @@
-package com.flexweb.simulator;
+package com.flexweb.crashsim;
 
 import android.os.Bundle;
 import android.view.WindowManager;

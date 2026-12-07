@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">FlexWeb</string>
-    <string name="title_activity_main">FlexWeb</string>
-    <string name="package_name">com.flexweb.simulator</string>
-    <string name="custom_url_scheme">com.flexweb.simulator</string>
+    <string name="app_name">FLEXWEB</string>
+    <string name="title_activity_main">FLEXWEB</string>
+    <string name="package_name">com.flexweb.crashsim</string>
+    <string name="custom_url_scheme">com.flexweb.crashsim</string>
 </resources>
