@@ -153,7 +153,7 @@ export class SoftBodySolver {
   substeps = 12;
   iterations = 1;
   gravity = -9.81;
-  restitution = 0.015;
+  restitution = 0.004;
   minRatio = 0.46;
   minRatioBumper = 0.80;
   minRatioEngine = 0.88;
@@ -659,8 +659,8 @@ export class SoftBodySolver {
                   ? 0.80
                   : 0.72;
         const overRatio = Math.min(1.0, (absLam - deformCap) / (deformCap + 1e-9));
-        const progRelax = buckleRelax * overRatio * 0.45;
-        L -= sign * (excess * 0.92 + (deformCap * progRelax) * denomEl);
+        const progRelax = Math.min(0.88, buckleRelax * (0.24 + overRatio * 0.56));
+        L -= sign * (excess * 0.94 + (deformCap * progRelax) * denomEl);
         if (L < minL) L = minL;
         else if (L > maxL) L = maxL;
 
@@ -1350,12 +1350,15 @@ export class SoftBodySolver {
     }
   }
 
-  /** Clamp post-contact normal velocity to -e * v_pre: heavy slam & scrape with zero rubbery rebound. */
+  /** Clamp post-contact normal velocity to -e * v_pre and bleed off whole-chassis elastic springback along the obstacle normal. */
   private applyRestitution(): void {
     const e = this.restitution;
-    const { vx, vy, vz, cnx, cny, cnz, cvn, cHit, cObstacle } = this;
+    const { vx, vy, vz, cnx, cny, cnz, cvn, cHit, cObstacle, invMass, nodeDetached } = this;
+    const n = this.nodeCount;
     let impact = this.lastImpact;
-    for (let i = 0; i < this.nodeCount; i++) {
+    let obsHits = 0;
+    let sumNx = 0, sumNy = 0, sumNz = 0;
+    for (let i = 0; i < n; i++) {
       if (!cHit[i]) continue;
       const pre = cvn[i];
       const nx = cnx[i], ny = cny[i], nz = cnz[i];
@@ -1366,6 +1369,8 @@ export class SoftBodySolver {
         vx[i] += nx * d; vy[i] += ny * d; vz[i] += nz * d;
       }
       if (cObstacle[i]) {
+        obsHits++;
+        sumNx += nx; sumNy += ny; sumNz += nz;
         if (-pre > impact) impact = -pre;
       } else if (-pre > 4.8) {
         // Heavy ground slam / rollover roof impact feeds metallic crunch sound, sparks & telemetry
@@ -1373,6 +1378,35 @@ export class SoftBodySolver {
         if (gImpact > impact) impact = gImpact;
       }
     }
+
+    // Whole-chassis inelastic crash absorption: while obstacle nodes are in contact, bleed off
+    // elastic spring recoil along the outward wall normal (and vertical hop on horizontal walls)
+    // so the 1.5-ton steel chassis plants heavily into the barrier instead of bouncing like rubber.
+    if (obsHits > 0 && impact > 2.2) {
+      const nLen = Math.sqrt(sumNx * sumNx + sumNy * sumNy + sumNz * sumNz);
+      if (nLen > 1e-4) {
+        const invL = 1 / nLen;
+        const anx = sumNx * invL, any = sumNy * invL, anz = sumNz * invL;
+        const isWallHit = Math.abs(any) < 0.45;
+        // Stronger rebound kill on high-speed hits; preserves tangential wall-scraping freely
+        const reboundKill = impact > 14 ? 0.52 : impact > 6 ? 0.42 : 0.34;
+        for (let i = 0; i < n; i++) {
+          if (invMass[i] === 0 || nodeDetached[i] !== 0) continue;
+          const vnOut = vx[i] * anx + vy[i] * any + vz[i] * anz;
+          if (vnOut > 0.15) {
+            const cut = vnOut * reboundKill;
+            vx[i] -= anx * cut;
+            vy[i] -= any * cut;
+            vz[i] -= anz * cut;
+          }
+          // Prevent unreal upward hop during horizontal wall/pole crashes
+          if (isWallHit && vy[i] > 0.6) {
+            vy[i] *= 0.84;
+          }
+        }
+      }
+    }
+
     this.lastImpact = impact;
     if (impact > this.peakImpact) this.peakImpact = impact;
   }
