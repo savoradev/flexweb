@@ -6944,6 +6944,29 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     }
   }
 
+  // Exact Dodge Challenger SRT Demon factory panel & trim grouping (keeps Air-Grabber scoop on Hood,
+  // carbon wing on Trunk, and side mirrors on Doors so nothing floats mid-air during crashes)
+  if (isDodgeDemon) {
+    for (let idx = 0; idx < bodyEntries.length; idx++) {
+      const p = bodyEntries[idx].path;
+      if (/(?:^|\/)(Object_52|Object_29|Object_30)(?:[/_.]|$)/i.test(p)) {
+        factoryGroupByIdx.set(idx, DeformGroup.Hood);
+        detectedFactoryHood = true;
+      } else if (/(?:^|\/)(Object_53|Object_22|Object_34)(?:[/_.]|$)/i.test(p)) {
+        factoryGroupByIdx.set(idx, DeformGroup.Trunk);
+        detectedFactoryTrunk = true;
+      } else if (/(?:^|\/)(Object_51|Object_12|Object_13|Object_15)(?:[/_.]|$)/i.test(p)) {
+        factoryGroupByIdx.set(idx, 'DOOR_LR');
+      } else if (/(?:^|\/)Object_38(?:[/_.]|$)/i.test(p)) {
+        factoryGroupByIdx.set(idx, DeformGroup.BumperF);
+        detectedFactoryFrontBumper = true;
+      } else if (/(?:^|\/)Object_16(?:[/_.]|$)/i.test(p)) {
+        factoryGroupByIdx.set(idx, DeformGroup.BumperR);
+        detectedFactoryRearBumper = true;
+      }
+    }
+  }
+
   const hasExplicitFrontBumper = detectedFactoryFrontBumper || bodyEntries.some((e) => /(?:^|\/)(FRONT_BUMPER|g_Bumper_F|ARm4_bumper_F)(?:[/_.]|$)|(bumper|splitter).*(front|f\b)/i.test(e.path));
   const hasExplicitRearBumper = detectedFactoryRearBumper || bodyEntries.some((e) => /(?:^|\/)(REAR_BUMPER|g_Diffuser|ARm4_bumper_R)(?:[/_.]|$)|(bumper|diffuser|valance).*(rear|back|r\b)/i.test(e.path));
   const hasExplicitHood = detectedFactoryHood || bodyEntries.some((e) => /(?:^|\/)(HOOD|GEO_HOOD|bonnet|capot|frunk|ARm4_hood)(?:[/_.]|$)/i.test(e.path));
@@ -7330,6 +7353,11 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
       for (const [grp, geo] of split) rawParts.push(makePart(geo, e.mat, `${e.path || 'door'}_${grp}`, grp));
     } else if (byFactory !== undefined) {
       rawParts.push(makePart(e.geo, e.mat, e.path || `factory_${idx}`, byFactory));
+    } else if (isDodgeDemon) {
+      // Dodge Challenger SRT Demon has a single seamless painted unibody mesh (Object_0 + Object_49)
+      // plus mounted grilles/lights; keep it intact in DeformGroup.Body (which skins to Body + SideL/SideR nodes)
+      // so impacts crumple continuously like stamped steel with zero artificial cut-line tears.
+      rawParts.push(makePart(e.geo, e.mat, e.path || `dodge_body_${idx}`, DeformGroup.Body));
     } else if ((s.z > profile.length * 0.35 || s.x > profile.width * 0.65) && !/COCKPIT|WIPER|Windows|g_Wing_Guide/i.test(e.path)) {
       const split = splitGeometryByRegion(e.geo, classifyPoint);
       for (const [grp, geo] of split) rawParts.push(makePart(geo, e.mat, `${e.path || 'body'}_${grp}`, grp));
