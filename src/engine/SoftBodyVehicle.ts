@@ -32,7 +32,7 @@ import { REPLAY_WHEEL_STRIDE } from './ReplayRecorder';
 
 const GEAR_RATIOS = [3.55, 2.42, 1.78, 1.36, 1.08, 0.88, 0.72] as const;
 /** Front-latch release threshold (normal impact speed in m/s on a front node, ~48 km/h). Below this the hood stays locked flat. */
-const HOOD_LATCH_BREAK_IMPULSE = 19.5;
+const HOOD_LATCH_BREAK_IMPULSE = 13.5;
 
 let sharedTailGlowTex: CanvasTexture | null = null;
 function getSharedTaillightGlowTexture(): CanvasTexture {
@@ -767,84 +767,84 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const dScale = rearStation ? 1.8 : 1.0;
       const pScale = rearStation ? 1.9 : 1.0;
 
-      // 1. Inner Roll-Cage & Floor Core Bracing (rigid steel safety cell — never wobbles or collapses on normal driving/bumps)
+      // 1. Inner Roll-Cage & Floor Core Bracing (ultra-rigid in Cabin so roof/pillars never collapse on side pole impacts)
       const coreNodes = coreRing.map((k) => A[k]).filter((v) => v >= 0);
       for (let i = 0; i < coreNodes.length; i++) {
         for (let j = i + 1; j < coreNodes.length; j++) {
-          addBeam(coreNodes[i], coreNodes[j], coreZone, 0, isCabin ? 1.35 : 1.05, isCabin ? 1.35 * dScale : dScale, isCabin ? 1.45 : pScale);
+          addBeam(coreNodes[i], coreNodes[j], coreZone, 0, isCabin ? 1.15 : 1.0, dScale, isCabin ? 1.25 : pScale);
         }
       }
 
-      // 2. Outer Side Body Skins (SideL = [7,8], SideR = [3,4]) connected inward via steel-stiffened lateral crush struts
-      const latSpring = isCabin ? 0.92 : rearStation ? 1.15 : 0.88;
-      const latDamp = isCabin ? 1.85 : 1.50 * dScale;
-      const latPlastic = isCabin ? 1.35 : rearStation ? 1.65 : 1.05;
+      // 2. Outer Side Body Skins (SideL = [7,8], SideR = [3,4]) connected inward via deformable lateral crush struts
+      const latSpring = isCabin ? 0.34 : rearStation ? 0.95 : 0.62;
+      const latDamp = isCabin ? 1.45 : 1.25 * dScale;
+      const latPlastic = isCabin ? 0.42 : rearStation ? 1.5 : 0.72;
       // vertical side skin ribs
-      addBeam(A[3], A[4], Zone.Fender, BEAM_COLLIDE, 1.15, dScale * 1.25, latPlastic * 1.20);
-      addBeam(A[7], A[8], Zone.Fender, BEAM_COLLIDE, 1.15, dScale * 1.25, latPlastic * 1.20);
+      addBeam(A[3], A[4], Zone.Fender, BEAM_COLLIDE, 0.85, dScale, latPlastic * 1.15);
+      addBeam(A[7], A[8], Zone.Fender, BEAM_COLLIDE, 0.85, dScale, latPlastic * 1.15);
       // right outer skin -> right inner sill (A[2]) & center tunnel (A[1])
       addBeam(A[3], A[2], Zone.Fender, 0, latSpring, latDamp, latPlastic);
       addBeam(A[4], A[2], Zone.Fender, 0, latSpring, latDamp, latPlastic);
-      addBeam(A[3], A[1], Zone.Fender, 0, latSpring * 0.90, latDamp, latPlastic);
-      addBeam(A[4], A[1], Zone.Fender, 0, latSpring * 0.82, latDamp, latPlastic);
-      if (A[5] >= 0) addBeam(A[4], A[5], Zone.Fender, 0, 0.82, latDamp, 1.15);
+      addBeam(A[3], A[1], Zone.Fender, 0, latSpring * 0.85, latDamp, latPlastic);
+      addBeam(A[4], A[1], Zone.Fender, 0, latSpring * 0.75, latDamp, latPlastic);
+      if (A[5] >= 0) addBeam(A[4], A[5], Zone.Fender, 0, 0.42, latDamp, 0.55);
       // left outer skin -> left inner sill (A[0]) & center tunnel (A[1])
       addBeam(A[8], A[0], Zone.Fender, 0, latSpring, latDamp, latPlastic);
       addBeam(A[7], A[0], Zone.Fender, 0, latSpring, latDamp, latPlastic);
-      addBeam(A[8], A[1], Zone.Fender, 0, latSpring * 0.90, latDamp, latPlastic);
-      addBeam(A[7], A[1], Zone.Fender, 0, latSpring * 0.82, latDamp, latPlastic);
-      if (A[6] >= 0) addBeam(A[7], A[6], Zone.Fender, 0, 0.82, latDamp, 1.15);
+      addBeam(A[8], A[1], Zone.Fender, 0, latSpring * 0.85, latDamp, latPlastic);
+      addBeam(A[7], A[1], Zone.Fender, 0, latSpring * 0.75, latDamp, latPlastic);
+      if (A[6] >= 0) addBeam(A[7], A[6], Zone.Fender, 0, 0.42, latDamp, 0.55);
 
       if (s + 1 < S) {
         const B = stations[s + 1];
         const nextCabin = stationCoreZone[s + 1] === Zone.Cabin;
-        const segLatSpring = (isCabin || nextCabin) ? 0.88 : latSpring;
-        const segLatPlastic = (isCabin || nextCabin) ? 1.30 : latPlastic;
+        const segLatSpring = (isCabin || nextCabin) ? 0.32 : latSpring;
+        const segLatPlastic = (isCabin || nextCabin) ? 0.42 : latPlastic;
 
         // Inner core longitudinal & diagonal shear bracing
         for (const k of coreRing) {
-          if (A[k] >= 0 && B[k] >= 0) addBeam(A[k], B[k], undefined, BEAM_COLLIDE, 1.08, dScale * 1.15, pScale);
+          if (A[k] >= 0 && B[k] >= 0) addBeam(A[k], B[k], undefined, BEAM_COLLIDE, 1.0, dScale, pScale);
         }
         const corePairs: [number, number][] = [[0, 1], [1, 2], [0, 2], [5, 6], [0, 6], [2, 5], [1, 5], [1, 6]];
         for (const [p, q] of corePairs) {
-          if (A[p] >= 0 && B[q] >= 0) addBeam(A[p], B[q], undefined, 0, 1.08, dScale * 1.15, pScale);
-          if (A[q] >= 0 && B[p] >= 0) addBeam(A[q], B[p], undefined, 0, 1.08, dScale * 1.15, pScale);
+          if (A[p] >= 0 && B[q] >= 0) addBeam(A[p], B[q], undefined, 0, 1.0, dScale, pScale);
+          if (A[q] >= 0 && B[p] >= 0) addBeam(A[q], B[p], undefined, 0, 1.0, dScale, pScale);
         }
         // Roof A-pillar / C-pillar transitions into inner floor longerons & belt shoulders
         for (const k of [5, 6]) {
           const sill = k === 5 ? 2 : 0;
           const shoulder = k === 5 ? 4 : 7;
           if (A[k] >= 0 && B[k] < 0) {
-            addBeam(A[k], B[sill], Zone.Cabin, 0, 1.25, dScale * 1.2, pScale * 1.2);
-            addBeam(A[k], B[1], Zone.Cabin, 0, 1.15, dScale * 1.2, pScale * 1.2);
-            addBeam(A[k], B[shoulder], Zone.Fender, 0, 0.85, dScale * 1.2, pScale * 1.1);
+            addBeam(A[k], B[sill], Zone.Cabin, 0, 1.1, dScale, pScale);
+            addBeam(A[k], B[1], Zone.Cabin, 0, 1.0, dScale, pScale);
+            addBeam(A[k], B[shoulder], Zone.Fender, 0, 0.55, dScale, pScale);
           }
           if (B[k] >= 0 && A[k] < 0) {
-            addBeam(B[k], A[sill], Zone.Cabin, 0, 1.25, dScale * 1.2, pScale * 1.2);
-            addBeam(B[k], A[1], Zone.Cabin, 0, 1.15, dScale * 1.2, pScale * 1.2);
-            addBeam(B[k], A[shoulder], Zone.Fender, 0, 0.85, dScale * 1.2, pScale * 1.1);
+            addBeam(B[k], A[sill], Zone.Cabin, 0, 1.1, dScale, pScale);
+            addBeam(B[k], A[1], Zone.Cabin, 0, 1.0, dScale, pScale);
+            addBeam(B[k], A[shoulder], Zone.Fender, 0, 0.55, dScale, pScale);
           }
         }
 
         // Outer side skin longitudinal & shear diagonals (with BEAM_COLLIDE so poles/bollards catch side beams)
         for (const k of sideRing) {
-          addBeam(A[k], B[k], Zone.Fender, BEAM_COLLIDE, 0.95, dScale * 1.2, segLatPlastic);
+          addBeam(A[k], B[k], Zone.Fender, BEAM_COLLIDE, 0.65, dScale, segLatPlastic);
         }
-        addBeam(A[3], B[4], Zone.Fender, BEAM_COLLIDE, 0.85, dScale * 1.2, segLatPlastic);
-        addBeam(A[4], B[3], Zone.Fender, BEAM_COLLIDE, 0.85, dScale * 1.2, segLatPlastic);
-        addBeam(A[7], B[8], Zone.Fender, BEAM_COLLIDE, 0.85, dScale * 1.2, segLatPlastic);
-        addBeam(A[8], B[7], Zone.Fender, BEAM_COLLIDE, 0.85, dScale * 1.2, segLatPlastic);
+        addBeam(A[3], B[4], Zone.Fender, BEAM_COLLIDE, 0.58, dScale, segLatPlastic);
+        addBeam(A[4], B[3], Zone.Fender, BEAM_COLLIDE, 0.58, dScale, segLatPlastic);
+        addBeam(A[7], B[8], Zone.Fender, BEAM_COLLIDE, 0.58, dScale, segLatPlastic);
+        addBeam(A[8], B[7], Zone.Fender, BEAM_COLLIDE, 0.58, dScale, segLatPlastic);
 
         // Diagonal lateral crush struts from outer side skin to adjacent station inner floor sill
         addBeam(A[3], B[2], Zone.Fender, 0, segLatSpring, latDamp, segLatPlastic);
         addBeam(B[3], A[2], Zone.Fender, 0, segLatSpring, latDamp, segLatPlastic);
-        addBeam(A[4], B[2], Zone.Fender, 0, segLatSpring * 0.88, latDamp, segLatPlastic);
-        addBeam(B[4], A[2], Zone.Fender, 0, segLatSpring * 0.88, latDamp, segLatPlastic);
+        addBeam(A[4], B[2], Zone.Fender, 0, segLatSpring * 0.85, latDamp, segLatPlastic);
+        addBeam(B[4], A[2], Zone.Fender, 0, segLatSpring * 0.85, latDamp, segLatPlastic);
 
         addBeam(A[8], B[0], Zone.Fender, 0, segLatSpring, latDamp, segLatPlastic);
         addBeam(B[8], A[0], Zone.Fender, 0, segLatSpring, latDamp, segLatPlastic);
-        addBeam(A[7], B[0], Zone.Fender, 0, segLatSpring * 0.88, latDamp, segLatPlastic);
-        addBeam(B[7], A[0], Zone.Fender, 0, segLatSpring * 0.88, latDamp, segLatPlastic);
+        addBeam(A[7], B[0], Zone.Fender, 0, segLatSpring * 0.85, latDamp, segLatPlastic);
+        addBeam(B[7], A[0], Zone.Fender, 0, segLatSpring * 0.85, latDamp, segLatPlastic);
 
         // Surface Collision Triangles (`coltris`) along left/right flanks, sills, and roof
         addColQuad(A[8], A[7], B[7], B[8]); // Left flank outer skin
@@ -856,25 +856,25 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         }
       }
 
-      // Next-neighbour bending beams (progressive in crumple zones, rigid in cabin)
+      // Next-neighbour bending beams (softer in front/rear crumple zones so accordion folding progresses smoothly)
       if (s + 2 < S) {
         const C = stations[s + 2];
         const isCrumpleSpan = coreZone === Zone.Crumple || stationCoreZone[s + 2] === Zone.Crumple;
-        const bendScale = isCrumpleSpan ? 0.52 : rearStation ? 0.95 : 0.78;
+        const bendScale = isCrumpleSpan ? 0.36 : rearStation ? 0.85 : 0.58;
         for (const k of coreRing) {
-          if (A[k] >= 0 && C[k] >= 0) addBeam(A[k], C[k], undefined, 0, bendScale, dScale * 1.15, pScale);
+          if (A[k] >= 0 && C[k] >= 0) addBeam(A[k], C[k], undefined, 0, bendScale, dScale, pScale);
         }
         for (const k of sideRing) {
-          if (A[k] >= 0 && C[k] >= 0) addBeam(A[k], C[k], Zone.Fender, 0, rearStation ? 0.80 : 0.58, dScale * 1.15, latPlastic);
+          if (A[k] >= 0 && C[k] >= 0) addBeam(A[k], C[k], Zone.Fender, 0, rearStation ? 0.65 : 0.35, dScale, latPlastic);
         }
       }
     }
     // Cross-diagonal survival cell X-brace across cabin floor & roof corners
-    addBeam(stations[firstCabin][0], stations[lastCabin][2], Zone.Cabin, BEAM_UNBREAKABLE, 1.45, 1.4, 1.65);
-    addBeam(stations[firstCabin][2], stations[lastCabin][0], Zone.Cabin, BEAM_UNBREAKABLE, 1.45, 1.4, 1.65);
+    addBeam(stations[firstCabin][0], stations[lastCabin][2], Zone.Cabin, BEAM_UNBREAKABLE, 1.25, 1.2, 1.4);
+    addBeam(stations[firstCabin][2], stations[lastCabin][0], Zone.Cabin, BEAM_UNBREAKABLE, 1.25, 1.2, 1.4);
     if (stations[firstCabin][5] >= 0 && stations[lastCabin][6] >= 0) {
-      addBeam(stations[firstCabin][5], stations[lastCabin][6], Zone.Cabin, BEAM_UNBREAKABLE, 1.40, 1.4, 1.65);
-      addBeam(stations[firstCabin][6], stations[lastCabin][5], Zone.Cabin, BEAM_UNBREAKABLE, 1.40, 1.4, 1.65);
+      addBeam(stations[firstCabin][5], stations[lastCabin][6], Zone.Cabin, BEAM_UNBREAKABLE, 1.15, 1.2, 1.4);
+      addBeam(stations[firstCabin][6], stations[lastCabin][5], Zone.Cabin, BEAM_UNBREAKABLE, 1.15, 1.2, 1.4);
     }
 
     this.refNodes = [stations[firstCabin][0], stations[firstCabin][2], stations[lastCabin][0], stations[lastCabin][2]];
@@ -896,18 +896,15 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
     for (let r = 0; r < hoodRows; r++) for (let c = 0; c < hoodCols; c++) {
       const n = hoodGrid[r][c];
-      // Progressive front-to-back grading: front nose of hood creases first, middle V-folds smoothly, cowl stays rigid longest
-      const frontGrade = r >= 3 ? 0.62 : r === 2 ? 0.78 : r === 1 ? 0.90 : 1.05;
-      if (c + 1 < hoodCols) addBeam(n, hoodGrid[r][c + 1], Zone.Hood, BEAM_COLLIDE, 1.55, 1.35, 2.6);
-      if (r + 1 < hoodRows) addBeam(n, hoodGrid[r + 1][c], Zone.Hood, BEAM_COLLIDE | BEAM_HOOD_LONG, 0.85 * frontGrade, 1.15, 0.82 * frontGrade);
+      if (c + 1 < hoodCols) addBeam(n, hoodGrid[r][c + 1], Zone.Hood, BEAM_COLLIDE, 2.6, 2.8, 3.2);
+      if (r + 1 < hoodRows) addBeam(n, hoodGrid[r + 1][c], Zone.Hood, BEAM_COLLIDE | BEAM_HOOD_LONG, 0.92, 1.9, 0.95);
       if (r + 1 < hoodRows && c + 1 < hoodCols) {
-        addBeam(n, hoodGrid[r + 1][c + 1], Zone.Hood, 0, 1.15 * frontGrade, 1.20, 1.65);
-        addBeam(hoodGrid[r][c + 1], hoodGrid[r + 1][c], Zone.Hood, 0, 1.15 * frontGrade, 1.20, 1.65);
+        addBeam(n, hoodGrid[r + 1][c + 1], Zone.Hood, 0, 1.55, 2.4, 2.2);
+        addBeam(hoodGrid[r][c + 1], hoodGrid[r + 1][c], Zone.Hood, 0, 1.55, 2.4, 2.2);
         addColQuad(n, hoodGrid[r][c + 1], hoodGrid[r + 1][c + 1], hoodGrid[r + 1][c]);
       }
-      if (c + 2 < hoodCols) addBeam(n, hoodGrid[r][c + 2], Zone.Hood, 0, 1.35, 1.30, 2.4);
-      // Softened skip-row longitudinal bending beams allow smooth progressive V-fold creasing across the middle of the hood
-      if (r + 2 < hoodRows) addBeam(n, hoodGrid[r + 2][c], Zone.Hood, 0, 0.38 * frontGrade, 0.95, 0.55 * frontGrade);
+      if (c + 2 < hoodCols) addBeam(n, hoodGrid[r][c + 2], Zone.Hood, 0, 2.2, 2.6, 3.0);
+      if (r + 2 < hoodRows) addBeam(n, hoodGrid[r + 2][c], Zone.Hood, 0, 0.68, 1.9, 0.95);
     }
     for (let c = 0; c < hoodCols; c++) {
       const col: number[] = [];
@@ -3494,16 +3491,14 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           }
           const chord = Math.sqrt((px[col[4]] - px[col[0]]) ** 2 + (py[col[4]] - py[col[0]]) ** 2 + (pz[col[4]] - pz[col[0]]) ** 2);
           const kappa = 1 - chord / this.hoodColumnRest[c];
-          // Progressive V-fold upward buckle: starts gently as soon as the nose shortens > ~2 cm,
-          // ramping smoothly from a subtle crease on light hits to a deep V-fold on high-speed crashes.
-          if (S.lastImpact > 6.5 && kappa > 0.018 && len > 0) {
-            const t = Math.min(1, (kappa - 0.018) / 0.16);
-            const f = (0.25 * t + 0.75 * t * t) * 1400;
-            fx[col[1]] += Yx * f * 0.55; fy[col[1]] += Yy * f * 0.55; fz[col[1]] += Yz * f * 0.55;
+          // Apply V-fold upward buckle ONLY during an active frontal impact (never continuously after the crash!)
+          if (S.lastImpact > 3.5 && kappa > 0.065 && len > 0) {
+            const f = Math.min(1, (kappa - 0.065) * 5.2) * 2600;
+            fx[col[1]] += Yx * f * 0.6; fy[col[1]] += Yy * f * 0.6; fz[col[1]] += Yz * f * 0.6;
             fx[col[2]] += Yx * f; fy[col[2]] += Yy * f; fz[col[2]] += Yz * f;
-            fx[col[3]] += Yx * f * 0.65; fy[col[3]] += Yy * f * 0.65; fz[col[3]] += Yz * f * 0.65;
-            fx[col[0]] -= Yx * f * 1.05; fy[col[0]] -= Yy * f * 1.05; fz[col[0]] -= Yz * f * 1.05;
-            fx[col[4]] -= Yx * f * 1.15; fy[col[4]] -= Yy * f * 1.15; fz[col[4]] -= Yz * f * 1.15;
+            fx[col[3]] += Yx * f * 0.6; fy[col[3]] += Yy * f * 0.6; fz[col[3]] += Yz * f * 0.6;
+            fx[col[0]] -= Yx * f * 1.1; fy[col[0]] -= Yy * f * 1.1; fz[col[0]] -= Yz * f * 1.1;
+            fx[col[4]] -= Yx * f * 1.1; fy[col[4]] -= Yy * f * 1.1; fz[col[4]] -= Yz * f * 1.1;
           }
           if (hoodUnlatched) {
             const hingeZ = R[col[0] * 3 + 2];
@@ -3953,13 +3948,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const frontZoneZ = this.profile.frontAxleZ - 0.15;
     const rearZoneZ = this.profile.rearAxleZ + 0.15;
     this.frontContactNow = false;
-    const significantHit = S.lastImpact > 4.5; // ~16 km/h: unlocks natural localized denting without snapping panels back to factory shape
     for (let i = 0; i < S.nodeCount; i++) {
       if (!S.cObstacle[i]) continue;
       const g = S.group[i];
       const isFrontNode = g === DeformGroup.Hood || g === DeformGroup.BumperF || (g === NODE_BODY && R[i * 3 + 2] > frontZoneZ);
       if (isFrontNode) this.frontContactNow = true;
-      if (!significantHit) continue;
       if (!this.frontImpacted && isFrontNode) {
         this.frontImpacted = true;
       }

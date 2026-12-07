@@ -67,17 +67,17 @@ export interface ZoneParams {
  *  4. Outer Sheet-Metal (Fenders, Doors, Hood) + Hinges & Latches.
  */
 export const DEFAULT_ZONES: ZoneParams[] = [
-  /* 0: Cabin          */ { spring: 9.5e6, damp: 11000, plasticThreshold: 0.036, hardening: 0.55, breakStrain: 0 },
-  /* 1: Longeron       */ { spring: 4.8e6, damp: 6200, plasticThreshold: 0.020, hardening: 0.35, breakStrain: 0 },
-  /* 2: Crumple        */ { spring: 1.45e6, damp: 3400, plasticThreshold: 0.010, hardening: 0.16, breakStrain: 0 },
-  /* 3: Fender         */ { spring: 1.05e6, damp: 2800, plasticThreshold: 0.010, hardening: 0.16, breakStrain: 0 },
-  /* 4: Hood           */ { spring: 6.8e5, damp: 2100, plasticThreshold: 0.0075, hardening: 0.14, breakStrain: 0 },
-  /* 5: Trunk          */ { spring: 1.65e6, damp: 4800, plasticThreshold: 0.018, hardening: 0.25, breakStrain: 0 },
-  /* 6: Bumper         */ { spring: 1.15e6, damp: 3600, plasticThreshold: 0.010, hardening: 0.18, breakStrain: 0 },
-  /* 7: Hinge          */ { spring: 3.2e6, damp: 4500, plasticThreshold: 0.065, hardening: 0.0, breakStrain: 0.55 },
-  /* 8: Latch          */ { spring: 1.35e6, damp: 3200, plasticThreshold: 0.045, hardening: 0.0, breakStrain: 0.24 },
-  /* 9: Suspension     */ { spring: 5.5e6, damp: 5400, plasticThreshold: 0.052, hardening: 0.80, breakStrain: 0.38 },
-  /* 10: EngineSubframe*/ { spring: 1.15e7, damp: 12500, plasticThreshold: 0.090, hardening: 1.00, breakStrain: 0 },
+  /* 0: Cabin          */ { spring: 4.5e6, damp: 9600, plasticThreshold: 0.009, hardening: 0.20, breakStrain: 0 },
+  /* 1: Longeron       */ { spring: 3.5e6, damp: 8600, plasticThreshold: 0.015, hardening: 0.24, breakStrain: 0 },
+  /* 2: Crumple        */ { spring: 1.45e6, damp: 7400, plasticThreshold: 0.0062, hardening: 0.08, breakStrain: 0 },
+  /* 3: Fender         */ { spring: 4.8e5, damp: 2800, plasticThreshold: 0.0048, hardening: 0.07, breakStrain: 0 },
+  /* 4: Hood           */ { spring: 5.4e5, damp: 8800, plasticThreshold: 0.0058, hardening: 0.12, breakStrain: 0 },
+  /* 5: Trunk          */ { spring: 1.45e6, damp: 6500, plasticThreshold: 0.020, hardening: 0.22, breakStrain: 0 },
+  /* 6: Bumper         */ { spring: 1.40e6, damp: 9600, plasticThreshold: 0.018, hardening: 0.22, breakStrain: 0 },
+  /* 7: Hinge          */ { spring: 1.9e6, damp: 2800, plasticThreshold: 0.048, hardening: 0.0, breakStrain: 0.42 },
+  /* 8: Latch          */ { spring: 6.0e5, damp: 1650, plasticThreshold: 0.025, hardening: 0.0, breakStrain: 0.14 },
+  /* 9: Suspension     */ { spring: 3.4e6, damp: 3200, plasticThreshold: 0.032, hardening: 0.65, breakStrain: 0.28 },
+  /* 10: EngineSubframe*/ { spring: 6.4e6, damp: 11500, plasticThreshold: 0.065, hardening: 0.90, breakStrain: 0 },
 ];
 
 export const BEAM_BROKEN = 1;
@@ -549,12 +549,11 @@ export class SoftBodySolver {
       vx[i] = dx * inv;
       vy[i] = dy * inv;
       vz[i] = dz * inv;
-      // Gentle contact friction bleed on obstacle nodes (rebound is already killed cleanly in applyRestitution)
-      if (this.cObstacle[i] && this.lastImpact > 2.5) {
-        const rb = this.lastImpact > 32 ? 0.94 : 0.96;
-        vx[i] *= rb;
-        vy[i] *= rb * 0.98;
-        vz[i] *= rb;
+      // Bleed off extreme elastic rebound energy on nodes struck during >130 km/h crashes so mesh stays clean
+      if (this.cObstacle[i] && this.lastImpact > 36) {
+        vx[i] *= 0.84;
+        vy[i] *= 0.80;
+        vz[i] *= 0.84;
       }
     }
     this.applyRestitution();
@@ -620,14 +619,7 @@ export class SoftBodySolver {
       const denomEl = w + alpha;
       const prevLam = lambda[j];
       let lamEl = prevLam + (-C - alpha * prevLam) / denomEl;
-      const z = zone[j];
-      // Protect only the steel survival cell (Cabin & Longeron) on light < 20 km/h curb taps;
-      // bumpers, crumple boxes, fenders & hood can take realistic small permanent dents instead of bouncing back.
-      const lowSpeedElasticBoost =
-        !this.pressActive && this.lastImpact < 5.5 && (z === Zone.Cabin || z === Zone.Longeron)
-          ? 1.35
-          : 1.0;
-      const deformCap = beamDeform[j] * lowSpeedElasticBoost * h2;
+      const deformCap = beamDeform[j] * h2;
       let corr: number;
 
       if (lamEl <= deformCap && lamEl >= -deformCap) {
@@ -636,33 +628,30 @@ export class SoftBodySolver {
         const dlDamp = (-gamma * vrel) / ((1 + gamma) * w + alpha);
         corr = (lamEl - prevLam) + dlDamp;
       } else {
+        const z = zone[j];
         const L0 = restLength0[j];
         const minL = minLen[j];
         const maxL = maxLen[j];
         const sign = lamEl > 0 ? 1 : -1;
-        const absLam = Math.abs(lamEl);
-        const excess = (absLam - deformCap) * denomEl;
+        const excess = (Math.abs(lamEl) - deformCap) * denomEl;
         const oldL = L;
-        // Progressive stamped-steel plasticity: converts actual over-yield strain into permanent set
-        // without instantaneous low-speed collapse, ramping accordion buckling smoothly at medium/high impact speeds.
+        // Accordion buckling in crumple zones & longitudinal hood columns absorbs axial compression plastically (minimal rubbery bounce)
+        // Stamped sheet-metal panels (hood / trunk lid) use a high plasticity ratio (~0.88–0.92): almost all
+        // yield excess becomes permanent set, leaving very little elastic springback to "jelly" around.
         const isHoodAxialBuckle = (fl & BEAM_HOOD_LONG) !== 0 && sign > 0;
         const isSheetPanel = z === Zone.Hood || z === Zone.Trunk;
         const buckleRelax = isHoodAxialBuckle
-          ? 0.90
+          ? 0.92
           : z === Zone.Hood
-            ? 0.88
+            ? 0.90
             : z === Zone.Trunk
-              ? 0.86
+              ? 0.88
               : (z === Zone.Crumple && sign > 0)
-                ? 0.85
+                ? 0.88
                 : (z === Zone.Fender && sign > 0)
-                  ? 0.80
-                  : 0.72;
-        const overRatio = Math.min(1.0, (absLam - deformCap) / (deformCap + 1e-9));
-        const progRelax = Math.min(0.75, buckleRelax * (0.18 + overRatio * 0.45));
-        // Progressive per-substep plastic flow: folds smoothly across multiple frames as cabin inertia
-        // decelerates through the crumple zone, instead of snapping/stopping dead in 1-2 frames.
-        L -= sign * (excess * 0.62 + (deformCap * progRelax * 0.35) * denomEl);
+                  ? 0.84
+                  : 0.78;
+        L -= sign * (excess + (deformCap * buckleRelax) * denomEl);
         if (L < minL) L = minL;
         else if (L > maxL) L = maxL;
 
@@ -676,9 +665,7 @@ export class SoftBodySolver {
           zoneDamage[z] += plastic;
           this.plasticWork += (deformCap * invH2) * plastic;
         }
-        // Constant-force automotive crush plateau: resists steadily while collapsing so the vehicle
-        // absorbs kinetic energy smoothly over the full crumple stroke without springing back.
-        lamEl = sign * deformCap * Math.max(0.26, 1 - progRelax * 0.52);
+        lamEl = sign * deformCap * (1 - buckleRelax);
 
         if (fl & BEAM_BREAKABLE) {
           const invL0 = invRest0[j];
@@ -701,8 +688,8 @@ export class SoftBodySolver {
         }
 
         lambda[j] = lamEl;
-        // Moderate plastic damping: eliminates jelly springback while letting the crumple zone fold smoothly
-        const gYield = gamma * (isSheetPanel ? 1.85 : 1.35);
+        // Near-critical damping while a sheet panel is yielding: it bends crisply once and does not rebound
+        const gYield = gamma * (isSheetPanel ? 4.2 : 2.6);
         const dlDamp = (-gYield * vrel) / ((1 + gYield) * w + alpha);
         corr = (lamEl - prevLam) + dlDamp;
       }
@@ -831,7 +818,6 @@ export class SoftBodySolver {
   }
 
   private nearRollers = false;
-  private pressActive = false;
 
   private solveCollisions(h: number, runColtris: boolean): void {
     const world = this.world;
@@ -844,7 +830,6 @@ export class SoftBodySolver {
 
     let hammerShoveX = 0, hammerShoveY = 0, hammerShoveZ = 0, hammerHits = 0;
     let pressCrushedNodes = 0;
-    this.pressActive = false;
 
     for (let i = 0; i < this.nodeCount; i++) {
       if (invMass[i] === 0 || nodeDetached[i] !== 0) continue;
@@ -1113,7 +1098,6 @@ export class SoftBodySolver {
 
     // Post-press stability damping: bleed off residual elastic spring energy across the crushed chassis so it never jitters
     if (pressCrushedNodes > 0) {
-      this.pressActive = true;
       for (let i = 0; i < this.nodeCount; i++) {
         if (invMass[i] === 0 || nodeDetached[i] !== 0) continue;
         this.vx[i] *= 0.90;
@@ -1354,15 +1338,12 @@ export class SoftBodySolver {
     }
   }
 
-  /** Clamp post-contact normal velocity to -e * v_pre and bleed off whole-chassis elastic springback along the obstacle normal. */
+  /** Clamp post-contact normal velocity to -e * v_pre: heavy slam & scrape with zero rubbery rebound. */
   private applyRestitution(): void {
     const e = this.restitution;
-    const { vx, vy, vz, cnx, cny, cnz, cvn, cHit, cObstacle, invMass, nodeDetached } = this;
-    const n = this.nodeCount;
+    const { vx, vy, vz, cnx, cny, cnz, cvn, cHit, cObstacle } = this;
     let impact = this.lastImpact;
-    let obsHits = 0;
-    let sumNx = 0, sumNy = 0, sumNz = 0;
-    for (let i = 0; i < n; i++) {
+    for (let i = 0; i < this.nodeCount; i++) {
       if (!cHit[i]) continue;
       const pre = cvn[i];
       const nx = cnx[i], ny = cny[i], nz = cnz[i];
@@ -1373,8 +1354,6 @@ export class SoftBodySolver {
         vx[i] += nx * d; vy[i] += ny * d; vz[i] += nz * d;
       }
       if (cObstacle[i]) {
-        obsHits++;
-        sumNx += nx; sumNy += ny; sumNz += nz;
         if (-pre > impact) impact = -pre;
       } else if (-pre > 4.8) {
         // Heavy ground slam / rollover roof impact feeds metallic crunch sound, sparks & telemetry
@@ -1382,34 +1361,6 @@ export class SoftBodySolver {
         if (gImpact > impact) impact = gImpact;
       }
     }
-
-    // Whole-chassis crash rebound control: tames excessive rubbery slingshot rebound while preserving
-    // a natural, slight metallic kickback (~2-6 km/h) off concrete walls and poles.
-    if (obsHits > 0 && impact > 2.8) {
-      const nLen = Math.sqrt(sumNx * sumNx + sumNy * sumNy + sumNz * sumNz);
-      if (nLen > 1e-4) {
-        const invL = 1 / nLen;
-        const anx = sumNx * invL, any = sumNy * invL, anz = sumNz * invL;
-        const isWallHit = Math.abs(any) < 0.45;
-        // Preserve slight natural rebound below ~0.85 m/s, smoothly trim excessive recoil above it
-        const reboundKill = impact > 14 ? 0.11 : impact > 6 ? 0.08 : 0.06;
-        for (let i = 0; i < n; i++) {
-          if (invMass[i] === 0 || nodeDetached[i] !== 0) continue;
-          const vnOut = vx[i] * anx + vy[i] * any + vz[i] * anz;
-          if (vnOut > 0.85) {
-            const cut = (vnOut - 0.85) * reboundKill;
-            vx[i] -= anx * cut;
-            vy[i] -= any * cut;
-            vz[i] -= anz * cut;
-          }
-          // Trim only excessive upward hop during horizontal wall crashes
-          if (isWallHit && vy[i] > 1.2) {
-            vy[i] *= 0.94;
-          }
-        }
-      }
-    }
-
     this.lastImpact = impact;
     if (impact > this.peakImpact) this.peakImpact = impact;
   }
