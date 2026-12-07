@@ -71,7 +71,7 @@ export const DEFAULT_ZONES: ZoneParams[] = [
   /* 1: Longeron       */ { spring: 4.8e6, damp: 6200, plasticThreshold: 0.020, hardening: 0.35, breakStrain: 0 },
   /* 2: Crumple        */ { spring: 1.45e6, damp: 3400, plasticThreshold: 0.010, hardening: 0.16, breakStrain: 0 },
   /* 3: Fender         */ { spring: 1.05e6, damp: 2800, plasticThreshold: 0.010, hardening: 0.16, breakStrain: 0 },
-  /* 4: Hood           */ { spring: 9.5e5, damp: 3200, plasticThreshold: 0.011, hardening: 0.18, breakStrain: 0 },
+  /* 4: Hood           */ { spring: 6.8e5, damp: 2100, plasticThreshold: 0.0075, hardening: 0.14, breakStrain: 0 },
   /* 5: Trunk          */ { spring: 1.65e6, damp: 4800, plasticThreshold: 0.018, hardening: 0.25, breakStrain: 0 },
   /* 6: Bumper         */ { spring: 1.15e6, damp: 3600, plasticThreshold: 0.010, hardening: 0.18, breakStrain: 0 },
   /* 7: Hinge          */ { spring: 3.2e6, damp: 4500, plasticThreshold: 0.065, hardening: 0.0, breakStrain: 0.55 },
@@ -153,7 +153,7 @@ export class SoftBodySolver {
   substeps = 12;
   iterations = 1;
   gravity = -9.81;
-  restitution = 0.004;
+  restitution = 0.06;
   minRatio = 0.46;
   minRatioBumper = 0.80;
   minRatioEngine = 0.88;
@@ -1383,29 +1383,28 @@ export class SoftBodySolver {
       }
     }
 
-    // Whole-chassis inelastic crash absorption: while obstacle nodes are in contact, bleed off
-    // elastic spring recoil along the outward wall normal (and vertical hop on horizontal walls)
-    // so the 1.5-ton steel chassis plants heavily into the barrier instead of bouncing like rubber.
-    if (obsHits > 0 && impact > 2.2) {
+    // Whole-chassis crash rebound control: tames excessive rubbery slingshot rebound while preserving
+    // a natural, slight metallic kickback (~2-6 km/h) off concrete walls and poles.
+    if (obsHits > 0 && impact > 2.8) {
       const nLen = Math.sqrt(sumNx * sumNx + sumNy * sumNy + sumNz * sumNz);
       if (nLen > 1e-4) {
         const invL = 1 / nLen;
         const anx = sumNx * invL, any = sumNy * invL, anz = sumNz * invL;
         const isWallHit = Math.abs(any) < 0.45;
-        // Stronger rebound kill on high-speed hits; preserves tangential wall-scraping freely
-        const reboundKill = impact > 14 ? 0.52 : impact > 6 ? 0.42 : 0.34;
+        // Preserve slight natural rebound below ~0.85 m/s, smoothly trim excessive recoil above it
+        const reboundKill = impact > 14 ? 0.11 : impact > 6 ? 0.08 : 0.06;
         for (let i = 0; i < n; i++) {
           if (invMass[i] === 0 || nodeDetached[i] !== 0) continue;
           const vnOut = vx[i] * anx + vy[i] * any + vz[i] * anz;
-          if (vnOut > 0.15) {
-            const cut = vnOut * reboundKill;
+          if (vnOut > 0.85) {
+            const cut = (vnOut - 0.85) * reboundKill;
             vx[i] -= anx * cut;
             vy[i] -= any * cut;
             vz[i] -= anz * cut;
           }
-          // Prevent unreal upward hop during horizontal wall/pole crashes
-          if (isWallHit && vy[i] > 0.6) {
-            vy[i] *= 0.84;
+          // Trim only excessive upward hop during horizontal wall crashes
+          if (isWallHit && vy[i] > 1.2) {
+            vy[i] *= 0.94;
           }
         }
       }

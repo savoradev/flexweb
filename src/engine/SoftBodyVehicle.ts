@@ -896,15 +896,18 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
     for (let r = 0; r < hoodRows; r++) for (let c = 0; c < hoodCols; c++) {
       const n = hoodGrid[r][c];
-      if (c + 1 < hoodCols) addBeam(n, hoodGrid[r][c + 1], Zone.Hood, BEAM_COLLIDE, 1.65, 1.45, 2.8);
-      if (r + 1 < hoodRows) addBeam(n, hoodGrid[r + 1][c], Zone.Hood, BEAM_COLLIDE | BEAM_HOOD_LONG, 0.90, 1.30, 0.95);
+      // Progressive front-to-back grading: front nose of hood creases first, middle V-folds smoothly, cowl stays rigid longest
+      const frontGrade = r >= 3 ? 0.62 : r === 2 ? 0.78 : r === 1 ? 0.90 : 1.05;
+      if (c + 1 < hoodCols) addBeam(n, hoodGrid[r][c + 1], Zone.Hood, BEAM_COLLIDE, 1.55, 1.35, 2.6);
+      if (r + 1 < hoodRows) addBeam(n, hoodGrid[r + 1][c], Zone.Hood, BEAM_COLLIDE | BEAM_HOOD_LONG, 0.85 * frontGrade, 1.15, 0.82 * frontGrade);
       if (r + 1 < hoodRows && c + 1 < hoodCols) {
-        addBeam(n, hoodGrid[r + 1][c + 1], Zone.Hood, 0, 1.25, 1.35, 2.0);
-        addBeam(hoodGrid[r][c + 1], hoodGrid[r + 1][c], Zone.Hood, 0, 1.25, 1.35, 2.0);
+        addBeam(n, hoodGrid[r + 1][c + 1], Zone.Hood, 0, 1.15 * frontGrade, 1.20, 1.65);
+        addBeam(hoodGrid[r][c + 1], hoodGrid[r + 1][c], Zone.Hood, 0, 1.15 * frontGrade, 1.20, 1.65);
         addColQuad(n, hoodGrid[r][c + 1], hoodGrid[r + 1][c + 1], hoodGrid[r + 1][c]);
       }
-      if (c + 2 < hoodCols) addBeam(n, hoodGrid[r][c + 2], Zone.Hood, 0, 1.45, 1.40, 2.6);
-      if (r + 2 < hoodRows) addBeam(n, hoodGrid[r + 2][c], Zone.Hood, 0, 0.68, 1.30, 0.95);
+      if (c + 2 < hoodCols) addBeam(n, hoodGrid[r][c + 2], Zone.Hood, 0, 1.35, 1.30, 2.4);
+      // Softened skip-row longitudinal bending beams allow smooth progressive V-fold creasing across the middle of the hood
+      if (r + 2 < hoodRows) addBeam(n, hoodGrid[r + 2][c], Zone.Hood, 0, 0.38 * frontGrade, 0.95, 0.55 * frontGrade);
     }
     for (let c = 0; c < hoodCols; c++) {
       const col: number[] = [];
@@ -3491,14 +3494,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           }
           const chord = Math.sqrt((px[col[4]] - px[col[0]]) ** 2 + (py[col[4]] - py[col[0]]) ** 2 + (pz[col[4]] - pz[col[0]]) ** 2);
           const kappa = 1 - chord / this.hoodColumnRest[c];
-          // Apply V-fold upward buckle ONLY during medium/high-speed active frontal impacts (> ~48 km/h)
-          if (S.lastImpact > 13.5 && kappa > 0.085 && len > 0) {
-            const f = Math.min(1, (kappa - 0.085) * 4.2) * 1150;
-            fx[col[1]] += Yx * f * 0.6; fy[col[1]] += Yy * f * 0.6; fz[col[1]] += Yz * f * 0.6;
+          // Progressive V-fold upward buckle: starts gently as soon as the nose shortens > ~2 cm,
+          // ramping smoothly from a subtle crease on light hits to a deep V-fold on high-speed crashes.
+          if (S.lastImpact > 6.5 && kappa > 0.018 && len > 0) {
+            const t = Math.min(1, (kappa - 0.018) / 0.16);
+            const f = (0.25 * t + 0.75 * t * t) * 1400;
+            fx[col[1]] += Yx * f * 0.55; fy[col[1]] += Yy * f * 0.55; fz[col[1]] += Yz * f * 0.55;
             fx[col[2]] += Yx * f; fy[col[2]] += Yy * f; fz[col[2]] += Yz * f;
-            fx[col[3]] += Yx * f * 0.6; fy[col[3]] += Yy * f * 0.6; fz[col[3]] += Yz * f * 0.6;
-            fx[col[0]] -= Yx * f * 1.1; fy[col[0]] -= Yy * f * 1.1; fz[col[0]] -= Yz * f * 1.1;
-            fx[col[4]] -= Yx * f * 1.1; fy[col[4]] -= Yy * f * 1.1; fz[col[4]] -= Yz * f * 1.1;
+            fx[col[3]] += Yx * f * 0.65; fy[col[3]] += Yy * f * 0.65; fz[col[3]] += Yz * f * 0.65;
+            fx[col[0]] -= Yx * f * 1.05; fy[col[0]] -= Yy * f * 1.05; fz[col[0]] -= Yz * f * 1.05;
+            fx[col[4]] -= Yx * f * 1.15; fy[col[4]] -= Yy * f * 1.15; fz[col[4]] -= Yz * f * 1.15;
           }
           if (hoodUnlatched) {
             const hingeZ = R[col[0] * 3 + 2];
