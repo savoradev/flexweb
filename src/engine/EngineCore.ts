@@ -1,6 +1,6 @@
 import {
   ACESFilmicToneMapping, BackSide, BufferAttribute, BufferGeometry, CanvasTexture, CircleGeometry, Color, CubeCamera, CylinderGeometry, DirectionalLight, DoubleSide, FogExp2,
-  Group, HemisphereLight, LinearMipmapLinearFilter, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, Object3D,
+  Group, HemisphereLight, LinearMipmapLinearFilter, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, NoToneMapping, Object3D,
   PCFSoftShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, PointLight, Quaternion, Raycaster, Scene, ShaderMaterial, SphereGeometry, SRGBColorSpace,
   Texture, TorusGeometry, Vector2, Vector3, WebGLCubeRenderTarget, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
@@ -513,7 +513,7 @@ export class EngineCore {
     this.scene.environment = this.dayEnvRT.texture;
     this.scene.environmentIntensity = 1.05;
 
-    const cubeRes = this.constrained ? 96 : 256;
+    const cubeRes = this.constrained ? 128 : 256;
     this.cubeRT = new WebGLCubeRenderTarget(cubeRes, {
       generateMipmaps: true,
       minFilter: LinearMipmapLinearFilter,
@@ -802,9 +802,14 @@ export class EngineCore {
     }
     this.applyLightingMood(this.rain.intensity);
     if (!this.showroomMode) {
-      this.scene.environment = (this.reflectionQuality !== 'off' && !this.isMobilePhone && this.envRT
-        ? this.envRT
-        : (night ? this.nightEnvRT : (this.activeMapId === DESERT_MAP_ID ? this.desertEnvRT : this.dayEnvRT))).texture;
+      if (this.reflectionQuality === 'off') {
+        this.scene.environment = null;
+        this.scene.environmentIntensity = 0;
+      } else if (this.reflectionQuality === 'high' && this.envRT) {
+        this.scene.environment = this.envRT.texture;
+      } else {
+        this.scene.environment = (night ? this.nightEnvRT : (this.activeMapId === DESERT_MAP_ID ? this.desertEnvRT : this.dayEnvRT)).texture;
+      }
     }
     this.renderDirty = true;
   }
@@ -865,11 +870,17 @@ export class EngineCore {
     // ACESFilmic exposure 0.80 daylight (0.85 desert) for deep contrast, no glare; rich cobalt-blue night
     this.renderer.toneMappingExposure = ((isDesert ? 0.85 : 0.80) - r * 0.06 - f * 0.04) * (1 - n) + (0.94 - f * 0.04) * n;
 
-    // Scale environment reflection strength & swap static Day/Desert/Night PMREM when live CubeCamera is off
+    // Scale environment reflection strength: 'off' = truly OFF (no envMap), 'low' = crisp pre-baked 512 PMREM, 'high' = live CubeCamera PMREM
     if (!this.showroomMode) {
-      this.scene.environmentIntensity = (1.05 - r * 0.08) * (1 - n) + (0.55 - r * 0.10) * n + flash * 0.35;
-      if (this.isMobilePhone || this.reflectionQuality === 'off' || !this.envRT) {
-        const targetEnv = this.getActiveFallbackEnv().texture;
+      if (this.reflectionQuality === 'off') {
+        this.scene.environment = null;
+        this.scene.environmentIntensity = 0;
+      } else {
+        const reflBoost = this.reflectionQuality === 'high' ? 1.18 : 1.08;
+        this.scene.environmentIntensity = ((reflBoost - r * 0.08) * (1 - n) + (0.58 - r * 0.10) * n + flash * 0.35);
+        const targetEnv = (this.reflectionQuality === 'high' && this.envRT
+          ? this.envRT
+          : this.getActiveFallbackEnv()).texture;
         if (this.scene.environment !== targetEnv) {
           this.scene.environment = targetEnv;
         }
@@ -1148,16 +1159,13 @@ export class EngineCore {
       ? 1e9
       : (FRefl[0] - this.lastReflX) * (FRefl[0] - this.lastReflX) + (FRefl[2] - this.lastReflZ) * (FRefl[2] - this.lastReflZ);
     const reflWeatherChanged = Math.abs(this.rain.intensity - this.lastReflRain) > 0.08;
+    // Only run live CubeCamera capture in 'high' mode ('low' uses crisp pre-baked 512 PMREM at 0 ms/frame; 'off' disables reflections)
     const shouldUpdateRefl =
       !this.showroomMode &&
-      this.reflectionQuality !== 'off' &&
-      (this.isMobilePhone
-        ? this.reflectionQuality === 'high'
-          ? (this.reflFrameCounter++ % 240) === 0 && (reflDistSq > 225 || reflWeatherChanged)
-          : !this.mobileReflBaked
-        : (!this.mobileReflBaked ||
-            ((this.reflFrameCounter++ % (this.reflectionQuality === 'high' ? 90 : 180)) === 0 &&
-              (reflDistSq > 144 || reflWeatherChanged))));
+      this.reflectionQuality === 'high' &&
+      (!this.mobileReflBaked ||
+        ((this.reflFrameCounter++ % (this.isMobilePhone ? 240 : 90)) === 0 &&
+          (reflDistSq > (this.isMobilePhone ? 225 : 144) || reflWeatherChanged)));
 
     if (shouldUpdateRefl) {
       this.mobileReflBaked = true;
@@ -1171,15 +1179,19 @@ export class EngineCore {
       const prevBlob = this.blobShadow ? this.blobShadow.visible : false;
       const prevShadowEnabled = this.renderer.shadowMap.enabled;
       const prevShadowNeeds = this.renderer.shadowMap.needsUpdate;
+      const prevToneMapping = this.renderer.toneMapping;
 
       this.vehicle.root.visible = false;
       if (this.latticeLines) this.latticeLines.visible = false;
       if (this.blobShadow) this.blobShadow.visible = false;
       this.renderer.shadowMap.enabled = false;
       this.renderer.shadowMap.needsUpdate = false;
+      // Disable toneMapping during CubeCamera capture so reflections are NOT double-tone-mapped dark!
+      this.renderer.toneMapping = NoToneMapping;
 
       this.cubeCamera.update(this.renderer, this.scene);
 
+      this.renderer.toneMapping = prevToneMapping;
       this.renderer.shadowMap.enabled = prevShadowEnabled;
       this.renderer.shadowMap.needsUpdate = prevShadowNeeds;
       this.vehicle.root.visible = prevVis;
@@ -1568,10 +1580,13 @@ export class EngineCore {
       this.dirLight.shadow.camera.updateProjectionMatrix();
 
       this.applyLightingMood(this.rain.intensity);
-      if (this.isMobilePhone || this.reflectionQuality === 'off') {
-        this.scene.environment = this.getActiveFallbackEnv().texture;
+      if (this.reflectionQuality === 'off') {
+        this.scene.environment = null;
+        this.scene.environmentIntensity = 0;
+      } else if (this.reflectionQuality === 'high' && this.envRT) {
+        this.scene.environment = this.envRT.texture;
       } else {
-        this.scene.environment = (this.envRT ?? this.getActiveFallbackEnv()).texture;
+        this.scene.environment = this.getActiveFallbackEnv().texture;
       }
       if (this.latticeLines) this.latticeLines.visible = this.showLattice;
       const useBlob =
@@ -1994,15 +2009,12 @@ export class EngineCore {
     this.vehicle.solver.substeps = this.loop.maxSubstepsPerFrame;
     this.vehicle.deformer.lowQualityNormals = isLowPerf;
 
-    // 5. Graphics: Real-time Reflections (Mobile phones & 'off' use zero-cost pre-baked Day/Night PMREM env)
-    this.reflectionQuality = this.isMobilePhone ? 'off' : s.reflectionQuality;
-    if (!this.showroomMode) {
-      if (this.isMobilePhone || s.reflectionQuality === 'off') {
-        this.scene.environment = this.getActiveFallbackEnv().texture;
-      } else {
-        this.scene.environment = (this.envRT ?? this.getActiveFallbackEnv()).texture;
-      }
+    // 5. Graphics: Reflections ('off' = disabled, 'low' = crisp 512 pre-baked PMREM, 'high' = live CubeCamera PMREM)
+    this.reflectionQuality = s.reflectionQuality;
+    if (s.reflectionQuality === 'high') {
+      this.mobileReflBaked = false;
     }
+    this.applyLightingMood(this.rain.intensity);
 
     // 6. Graphics: Pixel Quality (strict caps: <= 0.85 mobile phones, <= 1.0 4GB tablets/constrained, <= 2.0 desktop Ultra)
     this.dynamicPRScale = 1.0;
