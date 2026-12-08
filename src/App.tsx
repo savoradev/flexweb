@@ -58,6 +58,9 @@ import {
   type VehicleCustomization,
 } from './types/customization';
 
+/** Vehicles removed from the game (filters stale saved selections / leftover public files). */
+const REMOVED_CAR_RE = /dodge|demon|challenger/i;
+
 const GITHUB_CAR_OPTIONS: CarOption[] = GITHUB_CARS.map((g) => ({
   id: g.id,
   name: g.name,
@@ -118,16 +121,21 @@ export function App(): React.ReactElement {
   const initialCars: CarOption[] = [
     ...GITHUB_CAR_OPTIONS,
     ...discoverPublicCars()
-      .filter((c) => !/(bmw_m4_f82|dodge_challenger_srt_demon)\.glb$/i.test(c.url))
+      .filter((c) => !/bmw_m4_f82\.glb$/i.test(c.url) && !REMOVED_CAR_RE.test(c.url))
       .map((c) => ({ id: c.id, name: c.name, url: c.url, bytes: c.bytes })),
   ];
   const [carOptions, setCarOptions] = useState<CarOption[]>(initialCars);
   const [chosenCarId, setChosenCarId] = useState<string>(() => {
     const saved = getLastSelectedCarId();
-    return saved && !saved.startsWith('builtin-') ? saved : GITHUB_CAR_OPTIONS[0].id;
+    return saved && !saved.startsWith('builtin-') && !REMOVED_CAR_RE.test(saved) ? saved : GITHUB_CAR_OPTIONS[0].id;
   });
   const [activeCustomization, setActiveCustomization] = useState<VehicleCustomization>(() =>
-    loadVehicleCustomization(getLastSelectedCarId() || GITHUB_CAR_OPTIONS[0].id),
+    loadVehicleCustomization(
+      (() => {
+        const saved = getLastSelectedCarId();
+        return saved && !REMOVED_CAR_RE.test(saved) ? saved : GITHUB_CAR_OPTIONS[0].id;
+      })(),
+    ),
   );
   const [showroomMassKg, setShowroomMassKg] = useState<number>(1540);
   const [showroomBaseMassKg, setShowroomBaseMassKg] = useState<number>(1540);
@@ -443,17 +451,17 @@ export function App(): React.ReactElement {
     }
   }, [screen, returnScreen]);
 
-  // Automatic background crash showcase cycling BMW M4 CSL, Dodge Demon & McLaren P1 across the updated 2 km Proving Ground
+  // Automatic background crash showcase cycling BMW M4 CSL & McLaren P1 across the updated 2 km Proving Ground
   useEffect(() => {
     if (screen !== 'menu' && screen !== 'maps') return;
     let cancelled = false;
     let busy = false;
     let cycleIdx = 0;
-    const demoCars = [
+    const mclarenPublic = discoverPublicCars().find((c) => /mclaren/i.test(c.url));
+    const demoCars: CarOption[] = [
       GITHUB_CAR_OPTIONS[0], // BMW M4 CSL
-      GITHUB_CAR_OPTIONS[2] ?? GITHUB_CAR_OPTIONS[0], // Dodge Challenger SRT Demon
-      GITHUB_CAR_OPTIONS[1] ?? GITHUB_CAR_OPTIONS[0], // McLaren P1
-    ].filter(Boolean);
+      ...(mclarenPublic ? [{ id: mclarenPublic.id, name: mclarenPublic.name, url: mclarenPublic.url, bytes: mclarenPublic.bytes }] : []), // McLaren P1
+    ];
     const demoZoneIds = ['wall', 'double-press', 'offset', 'pendulums', 'pole', 'mega-canyon', 'small-overlap'];
 
     let phase: 'idle' | 'running' = 'idle';
@@ -675,7 +683,7 @@ export function App(): React.ReactElement {
       if (disposed || bootSeq !== loadSeqRef.current) return;
 
       const discovered = discoveredRaw.filter(
-        (c) => !/(bmw_m4_f82|dodge_challenger_srt_demon)\.glb$/i.test(c.url),
+        (c) => !/bmw_m4_f82\.glb$/i.test(c.url) && !REMOVED_CAR_RE.test(c.url),
       );
       const publicIds = new Set(discovered.map((c) => c.id));
       const publicNames = new Set(discovered.map((c) => c.name.toLowerCase()));
@@ -696,7 +704,7 @@ export function App(): React.ReactElement {
       setCarOptions(allOptions);
 
       const lastId = getLastSelectedCarId();
-      if (lastId && !lastId.startsWith('builtin-')) {
+      if (lastId && !lastId.startsWith('builtin-') && !REMOVED_CAR_RE.test(lastId)) {
         const restored = allOptions.find(
           (c) =>
             c.id === lastId ||

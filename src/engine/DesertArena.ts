@@ -4,6 +4,7 @@ import {
   CylinderGeometry,
   DoubleSide,
   Euler,
+  ExtrudeGeometry,
   Float32BufferAttribute,
   Group,
   IcosahedronGeometry,
@@ -16,7 +17,6 @@ import {
   PlaneGeometry,
   Quaternion,
   Shape,
-  ExtrudeGeometry,
   Texture,
   Vector2,
   Vector3,
@@ -35,20 +35,21 @@ import {
 } from './TextureFactory';
 
 /**
- * DesertArena ("Desert Proving Grounds")
- * --------------------------------------
- * BeamNG Johnson Valley / Flexbody Car Crash-inspired 1.6 km × 1.6 km off-road
- * desert proving ground implementing `LoadedModMap` for zero-GC physics integration:
- *  - High-subdivision displaced desert terrain synced 1:1 with analytical height & normal queries
- *  - 4-layer PBR multi-texture splatting (rippled sand, red-ochre dirt, weathered asphalt,
- *    sedimentary canyon rock) with macro world-space variation (zero tiling repetition)
- *  - Weathered asphalt desert airstrip/highway with NCAP crash barriers & W-beam guardrails
- *  - Winding compacted red-ochre dirt rally loop with banked desert corners
- *  - Undulating Mojave sand dunes & jump bowls (West)
- *  - Dedicated Suspension & Chassis Test Zone (East): corrugated washboard road,
- *    alternating rock-crawl articulation humps, beveled concrete ramps & jump crests
- *  - Sculpted sedimentary canyon mesas, beveled desert boulders, and instanced dry scrub
- *  - Per-zone surface friction (`mu`): 1.05 asphalt, 0.88 rock/concrete, 0.72 dirt, 0.56 sand
+ * DesertArena ("Desert Proving Grounds" v2)
+ * -----------------------------------------
+ * BeamNG Johnson Valley-inspired off-road desert proving ground implementing `LoadedModMap`
+ * with zero per-frame heap allocations:
+ *  - High-subdivision inner basin terrain (256x256 / 176x176 lowSpec) + high-density suspension
+ *    proving-ground mesh (120x200 / 80x120 lowSpec) + outer canyon rim, all synced 1:1 to the
+ *    exact analytical height/normal function.
+ *  - 4-layer world-space PBR splatting (albedo + normal + roughness) blending rippled sand,
+ *    compacted ochre dirt trails, striated canyon rock cliffs, and cracked desert highway asphalt
+ *    with dual-scale macro variation to eliminate tiling repetition.
+ *  - Instanced terraced sandstone canyon mesas, sculpted desert boulders, organic desert scrub,
+ *    beveled concrete articulation/jump ramps (with solid back-wall collision), Jersey barriers,
+ *    and W-beam highway guardrails.
+ *  - Distinct per-surface friction (`mu`): 1.04 asphalt, 0.88 rock/moguls, 0.74 compacted dirt,
+ *    0.58 loose desert sand.
  */
 
 export const DESERT_MAP_ID = 'desert-proving-grounds';
@@ -91,25 +92,25 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-/** Smooth continuous trigonometric terrain waves (zero allocations, exact analytical derivatives). */
+/** Wind-sculpted rolling Mojave sand dunes (smooth, C2 continuous, zero allocations). */
 function duneElevation(x: number, z: number): number {
-  const w1 = Math.sin(x * 0.017 + z * 0.011) * Math.cos(z * 0.014 - x * 0.008) * 3.4;
-  const w2 = Math.sin(x * 0.041 - z * 0.032 + 1.2) * 1.15;
-  const w3 = Math.cos(x * 0.085 + z * 0.068) * 0.32;
-  return w1 + w2 + w3;
+  const ridgePhase = x * 0.016 + z * 0.012 + Math.sin(z * 0.009) * 1.1;
+  const primary = Math.sin(ridgePhase) * 3.1 + Math.cos(x * 0.011 - z * 0.015) * 1.9;
+  // Slightly sharpened windward/leeward dune crests
+  const crest = Math.sin(x * 0.036 - z * 0.029 + 0.9) * 1.25;
+  const ripple = Math.cos(x * 0.078 + z * 0.064) * 0.28;
+  return primary + crest + ripple;
 }
 
 /**
- * Signed distance & banking angle to the winding compacted dirt rally loop.
- * Oval-like organic desert circuit wrapping around the airstrip & dunes.
+ * Signed distance & banking cant to the winding compacted ochre dirt rally loop.
  */
 function rallyLoopInfo(x: number, z: number): { dist: number; bankSign: number } {
-  // Organic warped ellipse centered at (-15, 10), rx ~ 235 m, rz ~ 285 m
   const cx = x + 15;
   const cz = z - 10;
   const ang = Math.atan2(cz, cx);
-  const rx = 235 + Math.sin(ang * 3 + 0.6) * 34 + Math.cos(ang * 2 - 0.4) * 22;
-  const rz = 285 + Math.cos(ang * 3 - 0.5) * 28;
+  const rx = 232 + Math.sin(ang * 3 + 0.65) * 36 + Math.cos(ang * 2 - 0.35) * 20;
+  const rz = 278 + Math.cos(ang * 3 - 0.45) * 30;
   const nx = cx / rx;
   const nz = cz / rz;
   const rad = Math.hypot(nx, nz) || 1e-4;
@@ -119,94 +120,93 @@ function rallyLoopInfo(x: number, z: number): { dist: number; bankSign: number }
 }
 
 /**
- * Evaluates exact desert terrain height, surface friction `mu`, and 4-layer splat weights
- * at any world `(x, z)` coordinate. Zero heap allocations.
+ * Exact analytical desert terrain height, surface friction `mu`, and 4-layer PBR splat weights
+ * at any world `(x, z)` coordinate. Shared 1:1 between visual meshes and physics queries.
  */
 function sampleDesertBase(x: number, z: number, out: DesertSurfaceInfo): void {
-  // 1. Weathered Asphalt Desert Airstrip / Highway Stretch (x in [-11, 11], z in [-265, 265])
+  // 1. Weathered Desert Highway / Airstrip (x in [-10.5, 10.5], z in [-260, 260])
   const stripHalfW = 10.5;
-  const stripX = Math.abs(x) - stripHalfW;
-  const stripZ = Math.abs(z) - 260;
-  const stripDist = Math.max(stripX, stripZ);
-  const wAsphalt = 1 - smoothstep(0.0, 2.8, stripDist);
+  const stripDist = Math.max(Math.abs(x) - stripHalfW, Math.abs(z) - 260);
+  const wAsphalt = 1 - smoothstep(0.0, 2.6, stripDist);
 
-  // 2. Suspension & Chassis Test Zone (East: x in [44, 185], z in [-155, 130])
-  const suspZoneX = Math.max(44 - x, x - 185);
+  // 2. Dedicated Off-Road Suspension & Jump Proving Ground (East: x in [44, 184], z in [-155, 130])
+  const suspZoneX = Math.max(44 - x, x - 184);
   const suspZoneZ = Math.max(-155 - z, z - 130);
   const suspMask = 1 - smoothstep(0.0, 14.0, Math.max(suspZoneX, suspZoneZ));
 
-  // Corrugated Washboard Road (x in [52, 74], z in [-135, 95])
+  // 2A. Corrugated Washboard Road (x in [54, 72], z in [-132, 92])
   const wbMask =
-    (1 - smoothstep(0, 3.0, Math.abs(x - 63) - 8.5)) *
-    (1 - smoothstep(0, 8.0, Math.abs(z + 20) - 108));
-  const washboardH = wbMask * (0.068 * Math.sin(z * 2.15) + 0.022 * Math.sin(z * 4.3));
+    (1 - smoothstep(0, 2.8, Math.abs(x - 63) - 8.2)) *
+    (1 - smoothstep(0, 8.0, Math.abs(z + 20) - 106));
+  const washboardH = wbMask * (0.075 * Math.sin(z * 1.95) + 0.024 * Math.sin(z * 3.9));
 
-  // Alternating Rock Crawl Humps / Articulation Moguls (x in [88, 116], z in [-130, 90])
+  // 2B. Alternating Rock Crawl Humps / Articulation Moguls (x in [90, 114], z in [-128, 88])
   const mogulMask =
-    (1 - smoothstep(0, 3.2, Math.abs(x - 102) - 10.0)) *
-    (1 - smoothstep(0, 9.0, Math.abs(z + 20) - 102));
-  const leftSide = smoothstep(-2.5, 2.5, x - 102);
-  const mogulWaveL = 0.5 + 0.5 * Math.sin(z * 0.52);
-  const mogulWaveR = 0.5 + 0.5 * Math.sin(z * 0.52 + Math.PI);
-  const mogulH = mogulMask * (0.42 * (mogulWaveL * leftSide + mogulWaveR * (1 - leftSide)));
+    (1 - smoothstep(0, 3.0, Math.abs(x - 102) - 9.8)) *
+    (1 - smoothstep(0, 9.0, Math.abs(z + 20) - 100));
+  const leftSide = smoothstep(-2.4, 2.4, x - 102);
+  const mogulWaveL = 0.5 + 0.5 * Math.sin(z * 0.50);
+  const mogulWaveR = 0.5 + 0.5 * Math.sin(z * 0.50 + Math.PI);
+  const mogulH = mogulMask * (0.44 * (mogulWaveL * leftSide + mogulWaveR * (1 - leftSide)));
 
-  // Double-Crest Jump Pad (x in [136, 166], z in [-115, 85])
+  // 2C. Desert Jump Crests & Whoops Lane (x in [138, 164], z in [-115, 85])
   const jumpLaneMask =
-    (1 - smoothstep(0, 3.5, Math.abs(x - 151) - 10.5)) *
+    (1 - smoothstep(0, 3.2, Math.abs(x - 151) - 10.2)) *
     (1 - smoothstep(0, 10.0, Math.abs(z + 15) - 92));
-  const crest1 = Math.exp(-((z + 55) * (z + 55)) / 180) * 2.15;
-  const crest2 = Math.exp(-((z - 22) * (z - 22)) / 240) * 2.85;
+  const crest1 = Math.exp(-((z + 58) * (z + 58)) / 190) * 2.25;
+  const crest2 = Math.exp(-((z - 22) * (z - 22)) / 250) * 2.95;
   const jumpCrestH = jumpLaneMask * (crest1 + crest2);
 
-  // 3. Winding Compacted Red-Ochre Dirt Rally Trail with Banked Corners
+  // 3. Winding Compacted Ochre Dirt Rally Loop with Banked Corners
   const loop = rallyLoopInfo(x, z);
-  const trailHalfW = 10.5;
-  const wLoop = 1 - smoothstep(trailHalfW - 2.0, trailHalfW + 5.5, loop.dist);
-  // Connector dirt spur from south airstrip into the east suspension zone & west dunes
+  const trailHalfW = 10.8;
+  const wLoop = 1 - smoothstep(trailHalfW - 2.0, trailHalfW + 5.2, loop.dist);
+  // Connector dirt spur from south highway into East Suspension Zone & West Dunes
   const spurDist = Math.abs(z + 175) - 6.5;
   const spurSpan = Math.max(-245 - x, x - 185);
   const wSpur = (1 - smoothstep(0, 4.5, Math.max(spurDist, spurSpan))) * (1 - wAsphalt);
-  // Suspension zone access dirt pad
-  const wSuspDirt = Math.max(wbMask, jumpLaneMask) * 0.85;
-  const wDirt = clamp01(Math.max(wLoop, wSpur, wSuspDirt) * (1 - wAsphalt));
+  // Mid-highway connector into West Dunes & East Suspension Zone
+  const midSpurDist = Math.abs(z - 8) - 6.0;
+  const midSpurSpan = Math.max(-135 - x, x - 62);
+  const wMidSpur = (1 - smoothstep(0, 4.5, Math.max(midSpurDist, midSpurSpan))) * (1 - wAsphalt);
+  const wSuspDirt = Math.max(wbMask, jumpLaneMask) * 0.88;
+  const wDirt = clamp01(Math.max(wLoop, wSpur, wMidSpur, wSuspDirt) * (1 - wAsphalt));
 
-  // Banked corner cant along the rally loop (outer edge tilts upward smoothly)
-  const bankAmt = clamp01(1 - loop.dist / (trailHalfW + 6.0));
-  const cornerBank = bankAmt * Math.max(-1.4, Math.min(2.6, loop.bankSign * 0.14));
+  // Smooth outer-edge banking cant along rally corners
+  const bankAmt = clamp01(1 - loop.dist / (trailHalfW + 5.8));
+  const cornerBank = bankAmt * Math.max(-1.45, Math.min(2.75, loop.bankSign * 0.15));
 
-  // 4. Undulating Mojave Sand Dunes (stronger to the West & North-West, calm near airstrip & suspension zone)
+  // 4. Rolling Sand Dunes (dramatic in West/NW basin, calm on highway & suspension pad)
   const flatClearance = Math.max(
-    1 - smoothstep(14, 48, Math.max(Math.abs(x) - 10, Math.abs(z) - 270)),
+    1 - smoothstep(14, 46, Math.max(Math.abs(x) - 10, Math.abs(z) - 270)),
     suspMask,
   );
-  const westDuneBoost = 1.0 + smoothstep(-35, -180, x) * 1.15;
-  const rawDunes = duneElevation(x, z) * westDuneBoost * (1 - flatClearance * 0.96);
-  // Keep rally trail smoothly graded on top of rolling terrain
-  const duneH = rawDunes * (1 - wLoop * 0.62) + cornerBank;
+  const westDuneBoost = 1.0 + smoothstep(-32, -175, x) * 1.25;
+  const rawDunes = duneElevation(x, z) * westDuneBoost * (1 - flatClearance * 0.97);
+  const duneH = rawDunes * (1 - wLoop * 0.64) + cornerBank;
 
-  // 5. Layered Canyon Perimeter Rim (r > 475 m rises smoothly into sedimentary cliffs)
+  // 5. Layered Striated Canyon Perimeter Rim (r > 435 m rises into terraced sandstone cliffs)
   const rad = Math.hypot(x, z);
-  const rimT = smoothstep(465, 690, rad);
-  const rimNoise = 0.72 + 0.28 * Math.sin(Math.atan2(z, x) * 9.0 + rad * 0.015);
-  // Terraced mesa steps for realistic sedimentary sandstone cliffs
-  const rawRim = rimT * rimT * 62.0 * rimNoise;
-  const terrace = Math.floor(rawRim / 9.0) * 9.0 + smoothstep(0.15, 0.85, (rawRim % 9.0) / 9.0) * 9.0;
-  const canyonRimH = rawRim * 0.62 + terrace * 0.38;
+  const rimT = smoothstep(435, 680, rad);
+  const ang = Math.atan2(z, x);
+  const rimNoise = 0.70 + 0.22 * Math.sin(ang * 8.0 + rad * 0.014) + 0.10 * Math.cos(ang * 15.0 - 0.7);
+  const rawRim = rimT * rimT * 68.0 * rimNoise;
+  const terrace = Math.floor(rawRim / 8.5) * 8.5 + smoothstep(0.14, 0.86, (rawRim % 8.5) / 8.5) * 8.5;
+  const canyonRimH = rawRim * 0.56 + terrace * 0.44;
 
-  // 6. Combined elevation & rock splat weight
+  // 6. Combined Elevation & Rock Splat Weight
   const h = (duneH + washboardH + mogulH + jumpCrestH) * (1 - wAsphalt) + canyonRimH;
   const wRock = clamp01(
     Math.max(
-      smoothstep(5.5, 18.0, canyonRimH),
-      mogulMask * 0.92,
+      smoothstep(4.5, 16.0, canyonRimH),
+      mogulMask * 0.94,
     ) * (1 - wAsphalt),
   );
 
-  // 7. Authentic per-surface friction `mu`
-  // Asphalt: 1.05 | Rock/Moguls: 0.88 | Compacted Dirt Trail: 0.72 | Loose Desert Sand: 0.56
+  // 7. Per-surface friction `mu` (Asphalt: 1.04 | Rock/Moguls: 0.88 | Compacted Dirt: 0.74 | Loose Sand: 0.58)
   const wSand = clamp01(1 - wAsphalt - wDirt - wRock);
   const totalW = wAsphalt + wDirt + wRock + wSand || 1;
-  const mu = (wAsphalt * 1.05 + wRock * 0.88 + wDirt * 0.72 + wSand * 0.56) / totalW;
+  const mu = (wAsphalt * 1.04 + wRock * 0.88 + wDirt * 0.74 + wSand * 0.58) / totalW;
 
   out.h = h;
   out.mu = mu;
@@ -215,7 +215,7 @@ function sampleDesertBase(x: number, z: number, out: DesertSurfaceInfo): void {
   out.wRock = wRock;
 }
 
-/** Builds a smooth sculpted sedimentary boulder geometry (zero blocky cubes). */
+/** Builds a smooth sculpted sedimentary boulder geometry (zero blocky primitives). */
 function createBoulderGeometry(): BufferGeometry {
   const geo = new IcosahedronGeometry(1.0, 2);
   const pos = geo.getAttribute('position');
@@ -225,8 +225,7 @@ function createBoulderGeometry(): BufferGeometry {
     const vz = pos.getZ(i);
     const n1 = Math.sin(vx * 3.1 + vz * 2.4) * Math.cos(vy * 2.9 - vx * 1.7);
     const n2 = Math.sin(vz * 5.2 - vy * 4.1) * 0.35;
-    // Slightly flatten bottom & stratify top like weathered sandstone
-    const strata = Math.sin(vy * 7.5) * 0.06;
+    const strata = Math.sin(vy * 8.0) * 0.065;
     const scale = 0.88 + n1 * 0.16 + n2 * 0.08 + strata;
     const ySquash = vy < 0 ? 0.62 : 0.78;
     pos.setXYZ(i, vx * scale, vy * scale * ySquash, vz * scale);
@@ -235,10 +234,31 @@ function createBoulderGeometry(): BufferGeometry {
   return geo;
 }
 
+/** Builds a striated flat-topped sandstone canyon mesa / butte formation (InstancedMesh-ready). */
+function createCanyonMesaGeometry(): BufferGeometry {
+  const geo = new CylinderGeometry(0.62, 1.08, 1.0, 20, 8, false);
+  const pos = geo.getAttribute('position');
+  for (let i = 0; i < pos.count; i++) {
+    const vx = pos.getX(i);
+    const vy = pos.getY(i); // [-0.5, 0.5]
+    const vz = pos.getZ(i);
+    const ang = Math.atan2(vz, vx);
+    const r = Math.hypot(vx, vz);
+    const t = vy + 0.5; // [0, 1]
+    // Horizontal sedimentary strata ledges + vertical canyon flutes
+    const flute = 1.0 + Math.sin(ang * 5.0 + 0.4) * 0.14 + Math.cos(ang * 9.0 - 0.8) * 0.07;
+    const ledge = 1.0 + Math.sin(t * Math.PI * 6.0) * 0.065 * (1 - t * 0.5);
+    const capRipple = t > 0.96 ? Math.sin(vx * 4.0) * Math.cos(vz * 4.0) * 0.035 : 0;
+    const scaleR = r > 1e-4 ? flute * ledge : 1.0;
+    pos.setXYZ(i, vx * scaleR, vy + 0.5 + capRipple, vz * scaleR);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
 /** Builds a smooth beveled Jersey concrete safety barrier geometry. */
 function createJerseyBarrierGeometry(length: number): BufferGeometry {
   const shape = new Shape();
-  // Classic NJ sloped safety barrier cross-section (0.62m wide base, 0.86m tall, 0.22m top)
   shape.moveTo(-0.31, 0);
   shape.lineTo(0.31, 0);
   shape.lineTo(0.31, 0.10);
@@ -264,10 +284,9 @@ function createJerseyBarrierGeometry(length: number): BufferGeometry {
   return geo;
 }
 
-/** Builds a smooth beveled W-beam highway guardrail panel geometry. */
+/** Builds a smooth corrugated W-beam highway guardrail panel geometry. */
 function createGuardrailBeamGeometry(length: number): BufferGeometry {
   const shape = new Shape();
-  // Corrugated W-beam steel profile (0.32m tall, 0.09m deep)
   shape.moveTo(-0.04, -0.16);
   shape.lineTo(0.04, -0.11);
   shape.lineTo(0.04, -0.05);
@@ -293,7 +312,7 @@ function createGuardrailBeamGeometry(length: number): BufferGeometry {
   return geo;
 }
 
-/** Builds an organic multi-frond desert sagebrush / dry scrub cluster (no primitive cones!). */
+/** Builds an organic multi-frond desert sagebrush / dry scrub cluster. */
 function createDesertScrubGeometry(): BufferGeometry {
   const positions: number[] = [];
   const normals: number[] = [];
@@ -301,7 +320,6 @@ function createDesertScrubGeometry(): BufferGeometry {
   const indices: number[] = [];
   let vBase = 0;
 
-  // 7 arched organic shrub blades fanning outward in a natural desert bush silhouette
   const frondCount = 7;
   for (let f = 0; f < frondCount; f++) {
     const ang = (f / frondCount) * Math.PI * 2 + (f % 2) * 0.28;
@@ -346,7 +364,6 @@ function createBeveledRampGeometry(w: number, h: number, len: number): BufferGeo
   shape.moveTo(-len * 0.5, 0);
   shape.lineTo(len * 0.5, 0);
   shape.lineTo(len * 0.5, h);
-  // Subtle rounded crest lip at the top of the ramp
   shape.quadraticCurveTo(len * 0.42, h, len * 0.35, h * 0.94);
   shape.lineTo(-len * 0.5, 0.02);
   shape.closePath();
@@ -359,9 +376,41 @@ function createBeveledRampGeometry(w: number, h: number, len: number): BufferGeo
     bevelSegments: 2,
     curveSegments: 6,
   });
-  // Align extrusion width along X and ramp length along +Z
   geo.translate(0, 0, -w * 0.5);
   geo.rotateY(-Math.PI * 0.5);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Displaces a horizontal PlaneGeometry at world offset `(ox, oz)` using `sampleDesertBase` + splat weights. */
+function buildDisplacedDesertPatch(
+  width: number,
+  depth: number,
+  segsX: number,
+  segsZ: number,
+  ox: number,
+  oz: number,
+  yBias = 0,
+): BufferGeometry {
+  const geo = new PlaneGeometry(width, depth, segsX, segsZ);
+  geo.rotateX(-Math.PI / 2);
+  if (ox !== 0 || oz !== 0) geo.translate(ox, 0, oz);
+
+  const posAttr = geo.getAttribute('position');
+  const vCount = posAttr.count;
+  const colors = new Float32Array(vCount * 3);
+  const tmp: DesertSurfaceInfo = { h: 0, mu: 0.74, wDirt: 0, wAsphalt: 0, wRock: 0 };
+
+  for (let i = 0; i < vCount; i++) {
+    const vx = posAttr.getX(i);
+    const vz = posAttr.getZ(i);
+    sampleDesertBase(vx, vz, tmp);
+    posAttr.setY(i, tmp.h + yBias);
+    colors[i * 3] = tmp.wDirt;
+    colors[i * 3 + 1] = tmp.wAsphalt;
+    colors[i * 3 + 2] = tmp.wRock;
+  }
+  geo.setAttribute('color', new Float32BufferAttribute(colors, 3));
   geo.computeVertexNormals();
   return geo;
 }
@@ -387,39 +436,15 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
   const concretePack = getConcreteBarrierTextures(lowSpec, false);
   const stripedPack = getConcreteBarrierTextures(lowSpec, true);
 
-  // ------------------------------------------------------------------ 2. Displaced Desert Terrain Mesh
-  const terrainSize = 1520;
-  const segs = lowSpec ? 128 : 192;
-  const terrainGeo = trackGeo(new PlaneGeometry(terrainSize, terrainSize, segs, segs));
-  terrainGeo.rotateX(-Math.PI / 2);
-
-  const posAttr = terrainGeo.getAttribute('position');
-  const vCount = posAttr.count;
-  const colors = new Float32Array(vCount * 3);
-  const sampleTmp: DesertSurfaceInfo = { h: 0, mu: 0.72, wDirt: 0, wAsphalt: 0, wRock: 0 };
-
-  for (let i = 0; i < vCount; i++) {
-    const vx = posAttr.getX(i);
-    const vz = posAttr.getZ(i);
-    sampleDesertBase(vx, vz, sampleTmp);
-    posAttr.setY(i, sampleTmp.h);
-    // Vertex color carries 4-layer splat weights:
-    // R = red-ochre compacted dirt trail, G = weathered asphalt, B = layered canyon rock, remainder = rippled desert sand
-    colors[i * 3] = sampleTmp.wDirt;
-    colors[i * 3 + 1] = sampleTmp.wAsphalt;
-    colors[i * 3 + 2] = sampleTmp.wRock;
-  }
-  terrainGeo.setAttribute('color', new Float32BufferAttribute(colors, 3));
-  terrainGeo.computeVertexNormals();
-
-  // Multi-texture splatting MeshStandardMaterial: blends sand, dirt, weathered asphalt & canyon rock
-  // at micro-grain detail scale + macro world-space color/roughness variation (zero tiling repetition).
+  // ------------------------------------------------------------------ 2. 4-Layer World-Space PBR Splatting Material
+  // Blends Albedo + Normal + Roughness for rippled sand, compacted ochre dirt, striated canyon rock
+  // (vertical cliff projection), and weathered desert highway asphalt with macro geological variation.
   const terrainMat = trackMat(
     new MeshStandardMaterial({
       color: 0xffffff,
       map: sandPack.map,
       normalMap: sandPack.normalMap,
-      normalScale: new Vector2(1.05, 1.05),
+      normalScale: new Vector2(1.15, 1.15),
       roughnessMap: sandPack.roughnessMap,
       roughness: 0.94,
       metalness: 0.02,
@@ -431,6 +456,9 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     shader.uniforms.uDirtMap = { value: dirtPack.map };
     shader.uniforms.uAsphaltMap = { value: asphaltPack.map };
     shader.uniforms.uRockMap = { value: rockPack.map };
+    shader.uniforms.uDirtNormal = { value: dirtPack.normalMap };
+    shader.uniforms.uAsphaltNormal = { value: asphaltPack.normalMap };
+    shader.uniforms.uRockNormal = { value: rockPack.normalMap };
     shader.uniforms.uDirtRough = { value: dirtPack.roughnessMap };
     shader.uniforms.uAsphaltRough = { value: asphaltPack.roughnessMap };
     shader.uniforms.uRockRough = { value: rockPack.roughnessMap };
@@ -456,6 +484,9 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
          uniform sampler2D uDirtMap;
          uniform sampler2D uAsphaltMap;
          uniform sampler2D uRockMap;
+         uniform sampler2D uDirtNormal;
+         uniform sampler2D uAsphaltNormal;
+         uniform sampler2D uRockNormal;
          uniform sampler2D uDirtRough;
          uniform sampler2D uAsphaltRough;
          uniform sampler2D uRockRough;
@@ -465,9 +496,10 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
       .replace(
         '#include <map_fragment>',
         `
-         // Sharp micro-grain UV (1 tile per 10.5 m) + macro world variation to kill tiling repetition
-         vec2 uvMicro = vDesertWorldPos.xz * 0.095;
-         vec2 uvMacro = vDesertWorldPos.xz * 0.017;
+         // Dual-scale world-space UV (sharp close-up micro-grain + macro geological variation)
+         vec2 uvMicro = vDesertWorldPos.xz * 0.11;
+         vec2 uvMacro = vDesertWorldPos.xz * 0.015;
+         vec2 uvRock = vec2((vDesertWorldPos.x + vDesertWorldPos.z) * 0.048, vDesertWorldPos.y * 0.16);
          float wDirt = clamp(vSplatW.r, 0.0, 1.0);
          float wAsph = clamp(vSplatW.g, 0.0, 1.0);
          float wRock = clamp(vSplatW.b, 0.0, 1.0);
@@ -475,38 +507,57 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
          float wSum = max(0.001, wSand + wDirt + wAsph + wRock);
          wSand /= wSum; wDirt /= wSum; wAsph /= wSum; wRock /= wSum;
 
-         vec3 cSand = texture2D(map, uvMicro).rgb;
-         vec3 cDirt = texture2D(uDirtMap, uvMicro * 1.12).rgb;
-         vec3 cAsph = texture2D(uAsphaltMap, uvMicro * 1.45).rgb;
-         vec3 cRock = texture2D(uRockMap, vec2(vDesertWorldPos.x * 0.045 + vDesertWorldPos.z * 0.045, vDesertWorldPos.y * 0.14)).rgb;
+         // Blend micro + rotated mid-scale sample on sand/dirt to completely break up repetition
+         vec3 cSand = mix(texture2D(map, uvMicro).rgb, texture2D(map, uvMicro * 0.37 + vec2(0.31, 0.17)).rgb, 0.26);
+         vec3 cDirt = mix(texture2D(uDirtMap, uvMicro * 1.15).rgb, texture2D(uDirtMap, uvMicro * 0.41 + vec2(0.19, 0.43)).rgb, 0.24);
+         vec3 cAsph = texture2D(uAsphaltMap, uvMicro * 1.38).rgb;
+         vec3 cRock = texture2D(uRockMap, uvRock).rgb;
 
-         // Macro desert geological tint variation (breaks up distant repetition cleanly)
-         float macroVar = 0.90 + 0.18 * sin(uvMacro.x * 2.3 + cos(uvMacro.y * 1.9)) * cos(uvMacro.y * 2.1 - uvMacro.x * 1.1);
+         float macroVar = 0.88 + 0.20 * sin(uvMacro.x * 2.4 + cos(uvMacro.y * 1.8)) * cos(uvMacro.y * 2.2 - uvMacro.x * 1.3);
          vec3 blended = (cSand * wSand + cDirt * wDirt + cRock * wRock) * macroVar + cAsph * wAsph;
 
-         // Crisp weathered yellow dashed centerline & white edge lines on the desert airstrip
-         if (wAsph > 0.65) {
+         // Crisp weathered yellow dashed centerline & white edge lines on the desert highway
+         if (wAsph > 0.60) {
            float ax = abs(vDesertWorldPos.x);
            float dash = step(0.45, fract(vDesertWorldPos.z * 0.075));
            if (ax < 0.14 && dash > 0.5) {
-             blended = mix(blended, vec3(0.84, 0.66, 0.22), 0.72 * wAsph);
+             blended = mix(blended, vec3(0.84, 0.65, 0.20), 0.76 * wAsph);
            } else if (ax > 9.35 && ax < 9.65) {
-             blended = mix(blended, vec3(0.82, 0.80, 0.75), 0.62 * wAsph);
+             blended = mix(blended, vec3(0.82, 0.80, 0.74), 0.65 * wAsph);
            }
          }
          diffuseColor.rgb = blended;`,
       )
       .replace(
         '#include <color_fragment>',
-        `// Vertex colors already consumed as 4-layer splat weights above`,
+        `// Vertex colors consumed as 4-layer splat weights above`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `
+         // Blended world-space tangent normal maps for all 4 terrain layers
+         vec2 nUv = vDesertWorldPos.xz * 0.11;
+         vec2 nRockUv = vec2((vDesertWorldPos.x + vDesertWorldPos.z) * 0.048, vDesertWorldPos.y * 0.16);
+         float nwD = clamp(vSplatW.r, 0.0, 1.0);
+         float nwA = clamp(vSplatW.g, 0.0, 1.0);
+         float nwR = clamp(vSplatW.b, 0.0, 1.0);
+         float nwS = clamp(1.0 - nwD - nwA - nwR, 0.0, 1.0);
+         float nwSum = max(0.001, nwS + nwD + nwA + nwR);
+         vec3 nSand = texture2D(normalMap, nUv).xyz * 2.0 - 1.0;
+         vec3 nDirt = texture2D(uDirtNormal, nUv * 1.15).xyz * 2.0 - 1.0;
+         vec3 nAsph = texture2D(uAsphaltNormal, nUv * 1.38).xyz * 2.0 - 1.0;
+         vec3 nRock = texture2D(uRockNormal, nRockUv).xyz * 2.0 - 1.0;
+         vec3 mapN = normalize((nSand * nwS + nDirt * nwD + nAsph * nwA + nRock * nwR) / nwSum);
+         mapN.xy *= normalScale;
+         normal = perturbNormal2Arb(-vViewPosition, normal, mapN, faceDirection);`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `float roughnessFactor = roughness;
-         vec2 rUv = vDesertWorldPos.xz * 0.095;
+         vec2 rUv = vDesertWorldPos.xz * 0.11;
          float rSand = texture2D(roughnessMap, rUv).g;
-         float rDirt = texture2D(uDirtRough, rUv * 1.12).g;
-         float rAsph = texture2D(uAsphaltRough, rUv * 1.45).g;
+         float rDirt = texture2D(uDirtRough, rUv * 1.15).g;
+         float rAsph = texture2D(uAsphaltRough, rUv * 1.38).g;
          float rRock = texture2D(uRockRough, rUv * 0.65).g;
          float rwD = clamp(vSplatW.r, 0.0, 1.0);
          float rwA = clamp(vSplatW.g, 0.0, 1.0);
@@ -516,15 +567,39 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
          roughnessFactor *= (rSand * rwS + rDirt * rwD + rAsph * rwA + rRock * rwR) / rwSum;`,
       );
   };
-  terrainMat.customProgramCacheKey = () => 'flexweb-desert-splat-v1';
+  terrainMat.customProgramCacheKey = () => 'flexweb-desert-splat-v2';
 
-  const terrainMesh = new Mesh(terrainGeo, terrainMat);
-  terrainMesh.receiveShadow = true;
-  terrainMesh.castShadow = false;
-  terrainMesh.name = 'DesertTerrain';
-  group.add(terrainMesh);
+  // ------------------------------------------------------------------ 3. Multi-Resolution Synced Terrain Meshes
+  // 3A. Outer Canyon Horizon Basin (1540m x 1540m) — forms the far canyon walls & perimeter
+  const outerSegs = lowSpec ? 112 : 160;
+  const outerGeo = trackGeo(buildDisplacedDesertPatch(1540, 1540, outerSegs, outerSegs, 0, 0, -0.06));
+  const outerMesh = new Mesh(outerGeo, terrainMat);
+  outerMesh.receiveShadow = true;
+  outerMesh.castShadow = false;
+  outerMesh.name = 'DesertCanyonOuter';
+  group.add(outerMesh);
 
-  // ------------------------------------------------------------------ 3. Collision Boxes & Articulation Ramps
+  // 3B. Inner Playable Desert Basin (860m x 860m @ 256x256 = 3.36m/vert, 176x176 on lowSpec)
+  const innerSegs = lowSpec ? 176 : 256;
+  const innerGeo = trackGeo(buildDisplacedDesertPatch(860, 860, innerSegs, innerSegs, 0, 0, 0));
+  const innerMesh = new Mesh(innerGeo, terrainMat);
+  innerMesh.receiveShadow = true;
+  innerMesh.castShadow = false;
+  innerMesh.name = 'DesertTerrain';
+  group.add(innerMesh);
+
+  // 3C. High-Density Suspension Proving Ground Overlay (144m x 268m @ ~1.2m/vert)
+  // Captures every washboard corrugation & rock-crawl articulation hump with 1:1 visual/physics fidelity
+  const suspSegsX = lowSpec ? 72 : 112;
+  const suspSegsZ = lowSpec ? 128 : 200;
+  const suspGeo = trackGeo(buildDisplacedDesertPatch(144, 268, suspSegsX, suspSegsZ, 114, -14, 0.025));
+  const suspMesh = new Mesh(suspGeo, terrainMat);
+  suspMesh.receiveShadow = true;
+  suspMesh.castShadow = false;
+  suspMesh.name = 'DesertSuspensionPad';
+  group.add(suspMesh);
+
+  // ------------------------------------------------------------------ 4. Collision Boxes & Articulation Ramps
   const boxRows: number[][] = [];
   const addBox = (cx: number, cy: number, cz: number, hx: number, hy: number, hz: number, yaw: number, mu: number) => {
     const c = Math.cos(yaw), s = Math.sin(yaw);
@@ -533,6 +608,7 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     boxRows.push([cx, cy, cz, hx, hy, hz, c, s, mu, cx - ex, cx + ex, cz - ez, cz + ez]);
   };
 
+  const sampleTmp: DesertSurfaceInfo = { h: 0, mu: 0.74, wDirt: 0, wAsphalt: 0, wRock: 0 };
   const ramps: DesertRamp[] = [];
   const concreteMat = trackMat(
     new MeshStandardMaterial({
@@ -559,7 +635,7 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
       color: 0xffffff,
       map: rockPack.map,
       normalMap: rockPack.normalMap,
-      normalScale: new Vector2(1.25, 1.25),
+      normalScale: new Vector2(1.3, 1.3),
       roughnessMap: rockPack.roughnessMap,
       roughness: 0.92,
       metalness: 0.03,
@@ -581,7 +657,7 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     }),
   );
 
-  // 3A. Concrete Articulation Ramps & Jump Crests (East Suspension Zone)
+  // 4A. Concrete Articulation Ramps & Jump Crests (with solid back-wall crash protection)
   const addDesertRamp = (x: number, z: number, yaw: number, w: number, h: number, len: number) => {
     sampleDesertBase(x, z, sampleTmp);
     const baseY = sampleTmp.h - 0.08;
@@ -593,8 +669,7 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     rm.castShadow = true;
     rm.receiveShadow = true;
     group.add(rm);
-    // Solid concrete back wall at the tall end (lz = +len/2) so driving into the rear face
-    // crashes solidly instead of teleporting/launching the car onto the ramp deck.
+    // Solid concrete back wall at the tall end so rear-face hits crash cleanly instead of sky-launching
     if (h >= 0.75) {
       const backDist = len * 0.5 - 0.24;
       const bx = x + Math.sin(yaw) * backDist;
@@ -604,18 +679,16 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     }
   };
 
-  // Articulation offset concrete ramps + desert canyon launch ramp
   addDesertRamp(126, -68, 0, 5.5, 1.35, 12.0);
   addDesertRamp(132.5, -44, 0, 5.5, 1.65, 13.0);
   addDesertRamp(151, 92, 0, 12.0, 3.2, 22.0);
   addDesertRamp(-68, 125, -0.35, 11.0, 2.8, 19.0);
 
-  // 3B. Striped Concrete Crash Barriers at North End of Desert Airstrip + Roadside Jersey Barriers
+  // 4B. Striped Concrete Crash Barriers
   const barrierLen = 4.2;
   const barrierGeo = trackGeo(createJerseyBarrierGeometry(barrierLen));
   const barrierPlacements: { x: number; y: number; z: number; yaw: number }[] = [];
 
-  // North Airstrip NCAP / Offset Crash Wall (z = +245)
   for (let i = -2; i <= 2; i++) {
     const bx = i * 4.35;
     const bz = 246;
@@ -623,7 +696,6 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     barrierPlacements.push({ x: bx, y: sampleTmp.h, z: bz, yaw: Math.PI * 0.5 });
     addBox(bx, sampleTmp.h + 0.43, bz, 0.34, 0.45, barrierLen * 0.5, Math.PI * 0.5, 0.85);
   }
-  // Angled 30° deflecting barrier on right airstrip shoulder
   for (let i = 0; i < 3; i++) {
     const yaw = 0.52;
     const bx = 13.5 + i * Math.sin(yaw) * 4.25;
@@ -632,7 +704,6 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     barrierPlacements.push({ x: bx, y: sampleTmp.h, z: bz, yaw });
     addBox(bx, sampleTmp.h + 0.43, bz, 0.34, 0.45, barrierLen * 0.5, yaw, 0.85);
   }
-  // Striped safety barriers framing the suspension jump pad
   for (let i = 0; i < 5; i++) {
     const bz = -95 + i * 26;
     for (const side of [-1, 1]) {
@@ -663,13 +734,12 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
   barrierInst.instanceMatrix.needsUpdate = true;
   group.add(barrierInst);
 
-  // 3C. Highway W-Beam Guardrails along the Desert Airstrip Shoulders (instanced beams + posts)
+  // 4C. Highway W-Beam Guardrails along the Desert Airstrip Shoulders (instanced)
   const railSegLen = 8.0;
   const railGeo = trackGeo(createGuardrailBeamGeometry(railSegLen));
   const postGeo = trackGeo(new CylinderGeometry(0.055, 0.06, 0.86, 8));
   const railPositions: { x: number; y: number; z: number }[] = [];
   for (let z = -220; z <= 212; z += railSegLen) {
-    // Leave clean drive-out gaps to East Suspension Zone & West Dunes
     if ((z > -190 && z < -150) || (z > -20 && z < 35)) continue;
     for (const side of [-1, 1]) {
       const rx = side * 12.6;
@@ -704,39 +774,44 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
   group.add(railInst);
   group.add(postInst);
 
-  // ------------------------------------------------------------------ 4. Sculpted Canyon Mesas, Desert Boulders & Dry Scrub (InstancedMesh)
+  // ------------------------------------------------------------------ 5. Instanced Canyon Mesas, Boulders & Scrub
   const rand = mulberry32(202607);
-  const boulderGeo = trackGeo(createBoulderGeometry());
 
-  // 4A. Monumental Layered Canyon Rock Formations & Scattered Boulders
-  const boulderMatrices: Matrix4[] = [];
-  // Dramatic perimeter canyon rock spires / mesas
-  for (let i = 0; i < 28; i++) {
-    const ang = (i / 28) * Math.PI * 2 + (rand() - 0.5) * 0.14;
-    const dist = 365 + rand() * 145;
+  // 5A. Striated Flat-Topped Sandstone Canyon Mesas / Buttes (Perimeter Rim)
+  const mesaGeo = trackGeo(createCanyonMesaGeometry());
+  const mesaCount = lowSpec ? 22 : 34;
+  const mesaInst = new InstancedMesh(mesaGeo, rockMat, mesaCount);
+  mesaInst.castShadow = false;
+  mesaInst.receiveShadow = true;
+  for (let i = 0; i < mesaCount; i++) {
+    const ang = (i / mesaCount) * Math.PI * 2 + (rand() - 0.5) * 0.16;
+    const dist = 370 + rand() * 165;
     const rx = Math.cos(ang) * dist;
     const rz = Math.sin(ang) * dist;
     sampleDesertBase(rx, rz, sampleTmp);
-    const sx = 16 + rand() * 24;
-    const sy = 14 + rand() * 22;
-    const sz = 14 + rand() * 22;
-    const m = new Matrix4();
-    dummyP.set(rx, sampleTmp.h + sy * 0.25, rz);
-    dummyE.set((rand() - 0.5) * 0.15, rand() * Math.PI * 2, (rand() - 0.5) * 0.15);
+    const sx = 22 + rand() * 34;
+    const sy = 20 + rand() * 36;
+    const sz = 20 + rand() * 32;
+    dummyP.set(rx, sampleTmp.h - 2.5, rz);
+    dummyE.set((rand() - 0.5) * 0.05, rand() * Math.PI * 2, (rand() - 0.5) * 0.05);
     dummyQ.setFromEuler(dummyE);
     dummyS.set(sx, sy, sz);
-    m.compose(dummyP, dummyQ, dummyS);
-    boulderMatrices.push(m);
+    dummyM.compose(dummyP, dummyQ, dummyS);
+    mesaInst.setMatrixAt(i, dummyM);
   }
+  mesaInst.instanceMatrix.needsUpdate = true;
+  group.add(mesaInst);
 
-  // Mid-field desert boulders (avoiding airstrip, rally trail, and suspension lanes)
-  const midBoulderTarget = lowSpec ? 65 : 110;
-  for (let tries = 0; tries < midBoulderTarget * 4 && boulderMatrices.length < 28 + midBoulderTarget; tries++) {
+  // 5B. Sculpted Desert Boulders (with solid collision boxes)
+  const boulderGeo = trackGeo(createBoulderGeometry());
+  const boulderMatrices: Matrix4[] = [];
+  const midBoulderTarget = lowSpec ? 65 : 115;
+  for (let tries = 0; tries < midBoulderTarget * 4 && boulderMatrices.length < midBoulderTarget; tries++) {
     const bx = (rand() - 0.5) * 760;
     const bz = (rand() - 0.5) * 760;
-    if (Math.abs(bx) < 28 && Math.abs(bz) < 285) continue; // clear airstrip
-    if (bx > 36 && bx < 195 && bz > -165 && bz < 140) continue; // clear suspension zone
-    if (rallyLoopInfo(bx, bz).dist < 22) continue; // clear rally trail
+    if (Math.abs(bx) < 28 && Math.abs(bz) < 285) continue;
+    if (bx > 36 && bx < 195 && bz > -165 && bz < 140) continue;
+    if (rallyLoopInfo(bx, bz).dist < 22) continue;
     sampleDesertBase(bx, bz, sampleTmp);
     const rScale = 1.2 + rand() * 3.8;
     const sx = rScale * (0.85 + rand() * 0.55);
@@ -750,7 +825,6 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     dummyS.set(sx, sy, sz);
     m.compose(dummyP, dummyQ, dummyS);
     boulderMatrices.push(m);
-    // Solid collision box fitted inside the boulder
     addBox(bx, sampleTmp.h + sy * 0.35, bz, sx * 0.72, sy * 0.65, sz * 0.72, yaw, 0.85);
   }
 
@@ -763,7 +837,7 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
   boulderInst.instanceMatrix.needsUpdate = true;
   group.add(boulderInst);
 
-  // 4B. Instanced Desert Dry Scrub / Sagebrush Clusters (organic multi-frond geometry)
+  // 5C. Instanced Desert Dry Scrub / Sagebrush Clusters
   const scrubGeo = trackGeo(createDesertScrubGeometry());
   const scrubCount = lowSpec ? 140 : 280;
   const scrubMatrices: Matrix4[] = [];
@@ -789,7 +863,6 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
   scrubInst.receiveShadow = true;
   for (let i = 0; i < scrubMatrices.length; i++) {
     scrubInst.setMatrixAt(i, scrubMatrices[i]);
-    // Subtle natural olive / sage / dry-straw tint per bush
     scrubColor.setHSL(0.16 + rand() * 0.08, 0.24 + rand() * 0.12, 0.32 + rand() * 0.14);
     scrubInst.setColorAt(i, scrubColor);
   }
@@ -797,7 +870,7 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
   if (scrubInst.instanceColor) scrubInst.instanceColor.needsUpdate = true;
   group.add(scrubInst);
 
-  // ------------------------------------------------------------------ 5. O(1) SpatialHashGrid for Boxes
+  // ------------------------------------------------------------------ 6. O(1) SpatialHashGrid for Boxes
   const boxCount = boxRows.length;
   const boxes = new Float32Array(boxCount * BOX_STRIDE);
   const gridItems: SpatialBoundsItem[] = [];
@@ -809,16 +882,16 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
   }
   const boxGrid = new SpatialHashGrid(gridItems, 18, 900);
 
-  // ------------------------------------------------------------------ 6. Zero-GC Ground Query (Terrain + Concrete Ramps)
-  const baseSample: DesertSurfaceInfo = { h: 0, mu: 0.72, wDirt: 0, wAsphalt: 0, wRock: 0 };
-  const samplePx: DesertSurfaceInfo = { h: 0, mu: 0.72, wDirt: 0, wAsphalt: 0, wRock: 0 };
-  const sampleMx: DesertSurfaceInfo = { h: 0, mu: 0.72, wDirt: 0, wAsphalt: 0, wRock: 0 };
-  const samplePz: DesertSurfaceInfo = { h: 0, mu: 0.72, wDirt: 0, wAsphalt: 0, wRock: 0 };
-  const sampleMz: DesertSurfaceInfo = { h: 0, mu: 0.72, wDirt: 0, wAsphalt: 0, wRock: 0 };
+  // ------------------------------------------------------------------ 7. Zero-GC Ground Query (Terrain + Concrete Ramps)
+  const baseSample: DesertSurfaceInfo = { h: 0, mu: 0.74, wDirt: 0, wAsphalt: 0, wRock: 0 };
+  const samplePx: DesertSurfaceInfo = { h: 0, mu: 0.74, wDirt: 0, wAsphalt: 0, wRock: 0 };
+  const sampleMx: DesertSurfaceInfo = { h: 0, mu: 0.74, wDirt: 0, wAsphalt: 0, wRock: 0 };
+  const samplePz: DesertSurfaceInfo = { h: 0, mu: 0.74, wDirt: 0, wAsphalt: 0, wRock: 0 };
+  const sampleMz: DesertSurfaceInfo = { h: 0, mu: 0.74, wDirt: 0, wAsphalt: 0, wRock: 0 };
 
   const groundAt = (x: number, z: number, out: GroundSample, refY?: number): void => {
     sampleDesertBase(x, z, baseSample);
-    const eps = 0.45;
+    const eps = 0.40;
     sampleDesertBase(x + eps, z, samplePx);
     sampleDesertBase(x - eps, z, sampleMx);
     sampleDesertBase(x, z + eps, samplePz);
@@ -834,7 +907,6 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     let bestNz = -dhdz * invN;
     let bestMu = baseSample.mu;
 
-    // Check smooth beveled concrete articulation & launch ramps
     for (let i = 0; i < ramps.length; i++) {
       const r = ramps[i];
       const dx = x - r.x;
@@ -866,9 +938,9 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     out.mu = bestMu;
   };
 
-  // ------------------------------------------------------------------ 7. Interactive Aerial Map Zones
+  // ------------------------------------------------------------------ 8. Interactive Aerial Map Zones
   const mapZones: ArenaMapZone[] = [
-    { num: 1, id: 'desert-airstrip', label: '1. Desert Airstrip & Crash Wall', markerX: 0, markerZ: 242, spawnX: 0, spawnZ: -40, teleportX: 0, teleportZ: -120, yaw: 0, defaultSpeedKmh: 150, category: 'crash' },
+    { num: 1, id: 'desert-airstrip', label: '1. Desert Highway & Crash Wall', markerX: 0, markerZ: 242, spawnX: 0, spawnZ: -40, teleportX: 0, teleportZ: -120, yaw: 0, defaultSpeedKmh: 150, category: 'crash' },
     { num: 2, id: 'desert-washboard', label: '2. Corrugated Washboard Road', markerX: 63, markerZ: -20, spawnX: 63, spawnZ: -145, teleportX: 63, teleportZ: -140, yaw: 0, defaultSpeedKmh: 85, category: 'suspension' },
     { num: 3, id: 'desert-moguls', label: '3. Rock Crawl Articulation Humps', markerX: 102, markerZ: -20, spawnX: 102, spawnZ: -138, teleportX: 102, teleportZ: -135, yaw: 0, defaultSpeedKmh: 55, category: 'suspension' },
     { num: 4, id: 'desert-jumps', label: '4. Concrete Ramps & Jump Crests', markerX: 151, markerZ: 22, spawnX: 151, spawnZ: -110, teleportX: 151, teleportZ: -105, yaw: 0, defaultSpeedKmh: 120, category: 'suspension' },
@@ -878,7 +950,7 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     { num: 8, id: 'desert-boulders', label: '8. Canyon Boulder Field', markerX: -210, markerZ: -165, spawnX: -165, spawnZ: -190, teleportX: -175, teleportZ: -185, yaw: -0.7, defaultSpeedKmh: 95, category: 'crash' },
   ];
 
-  // Safe flat spawn on the weathered desert airstrip
+  // Safe flat spawn on the weathered desert highway
   const spawnX = 0;
   const spawnZ = -120;
   sampleDesertBase(spawnX, spawnZ, baseSample);
@@ -901,7 +973,6 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     dispose(): void {
       for (let i = 0; i < disposablesGeo.length; i++) disposablesGeo[i].dispose();
       for (let i = 0; i < disposablesMat.length; i++) disposablesMat[i].dispose();
-      // Shared TextureFactory textures are kept in VRAM cache (checked via isSharedTextureFactoryTexture)
       group.traverse((obj: Object3D) => {
         const m = obj as Mesh;
         if (!m.isMesh) return;

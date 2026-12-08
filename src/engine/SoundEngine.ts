@@ -1,6 +1,6 @@
 import type { VehicleTelemetry } from './SoftBodyVehicle';
 
-export type EngineSoundProfileId = 'bmw_s58' | 'mclaren_p1' | 'dodge_demon' | 'gts_v8';
+export type EngineSoundProfileId = 'bmw_s58' | 'mclaren_p1' | 'gts_v8';
 
 interface EngineAcousticProfile {
   id: EngineSoundProfileId;
@@ -77,28 +77,6 @@ const PROFILES: Record<EngineSoundProfileId, EngineAcousticProfile> = {
     popsIntensity: 0.45,
     bovIntensity: 0.85,
     driveGain: 1.85,
-  },
-  // Dodge Challenger SRT Demon — 6.2L Supercharged HEMI V8:
-  // Thunderous deep American V8 rumble + realistic belt-driven supercharger whine.
-  dodge_demon: {
-    id: 'dodge_demon',
-    redlineRpm: 6500,
-    orders: [0.5, 1.0, 2.0, 3.0],
-    mix: [0.56, 0.68, 0.36, 0.12],
-    waves: ['triangle', 'sawtooth', 'sawtooth', 'triangle'],
-    lpMin: 135,
-    lpMax: 740,
-    peakFreq: 92,
-    peakQ: 1.9,
-    peakGainDb: 11.0,
-    forcedMinHz: 780,
-    forcedMaxHz: 3950,
-    forcedGain: 0.115,
-    isSupercharger: true,
-    hybridGain: 0.0,
-    popsIntensity: 0.65,
-    bovIntensity: 0.15,
-    driveGain: 2.05,
   },
   // Built-in GT-S — Cross-Plane V8
   gts_v8: {
@@ -226,8 +204,6 @@ export class SoundEngine {
     let next: EngineAcousticProfile = PROFILES.gts_v8;
     if (/solarix|x1|mclaren|p1|ferrari|lamborghini/i.test(name)) {
       next = PROFILES.mclaren_p1;
-    } else if (/vanguard|dominator|dodge|challenger|demon|hemi|hellcat/i.test(name)) {
-      next = PROFILES.dodge_demon;
     } else if (/bavaria|k4|bmw|m4|csl|s58/i.test(name)) {
       next = PROFILES.bmw_s58;
     }

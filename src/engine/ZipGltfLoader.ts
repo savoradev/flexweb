@@ -35,20 +35,6 @@ export const GITHUB_CARS: RemoteCarPreset[] = [
       '/models/bmw_m4_f82.glb',
     ],
   },
-  {
-    id: 'github-dodge-demon',
-    name: 'Vanguard Dominator V8',
-    remoteUrls: [
-      '/models/dodge_challenger_srt_demon.glb',
-    ],
-    attribution: {
-      title: 'Muscle Coupe 3D Model',
-      modelUrl: 'https://sketchfab.com/3d-models/dodge-challenger-srt-demon-sdc-54d229c2c0ff4eac8bc872f50b25e36c',
-      author: 'SDC PERFORMANCE™️',
-      licenseName: 'Creative Commons Attribution',
-      licenseUrl: 'http://creativecommons.org/licenses/by/4.0/',
-    },
-  },
 ];
 
 // ================================================================ Persistent IndexedDB + localStorage Cache

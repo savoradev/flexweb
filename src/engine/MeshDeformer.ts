@@ -70,6 +70,7 @@ export class MeshDeformer {
   private readonly restFrames: Float32Array;
   private readonly frameA: Int32Array;
   private readonly frameB: Int32Array;
+  private readonly restLocalRef: Float32Array;
   private readonly skinnedLocal: Float32Array; // node positions at last skin, per node
   private readonly groupDirty: Uint8Array;
   private readonly nodeDirty: Uint8Array;
@@ -87,6 +88,8 @@ export class MeshDeformer {
     this.restFrames = this.pool.f32(n * 9);
     this.frameA = this.pool.i32(n);
     this.frameB = this.pool.i32(n);
+    this.restLocalRef = this.pool.f32(n * 3);
+    this.restLocalRef.set(restLocal);
     this.skinnedLocal = this.pool.f32(n * 3);
     this.groupDirty = this.pool.u8(groupCount);
     this.nodeDirty = this.pool.u8(n);
@@ -103,20 +106,34 @@ export class MeshDeformer {
       arr.set(list);
       this.groupNodes.push(arr);
     }
-    // choose the two neighbours spanning the widest angle for each node frame
+    // Choose the two neighbours spanning the widest angle for each node frame,
+    // STRICTLY preferring same-group neighbours so intact fender/body nodes never build frames from detachable doors/bumpers.
+    const sameFrameGroup = (gi: number, gj: number): boolean => {
+      if (gi === gj) return true;
+      const isWelded = (g: number) => g === 0 || g === 7 || g === 8;
+      return isWelded(gi) && isWelded(gj);
+    };
     for (let i = 0; i < n; i++) {
       let bestA = -1, bestB = -1, best = 0;
       const nb = neighbours[i];
-      for (let p = 0; p < nb.length; p++) for (let q = p + 1; q < nb.length; q++) {
-        const a = nb[p], b = nb[q];
-        const ax = restLocal[a * 3] - restLocal[i * 3], ay = restLocal[a * 3 + 1] - restLocal[i * 3 + 1], az = restLocal[a * 3 + 2] - restLocal[i * 3 + 2];
-        const bx = restLocal[b * 3] - restLocal[i * 3], by = restLocal[b * 3 + 1] - restLocal[i * 3 + 1], bz = restLocal[b * 3 + 2] - restLocal[i * 3 + 2];
-        const la = Math.hypot(ax, ay, az), lb = Math.hypot(bx, by, bz);
-        if (la < 1e-4 || lb < 1e-4) continue;
-        const cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
-        const s = Math.hypot(cx, cy, cz) / (la * lb);
-        const score = s / Math.sqrt(la * lb + 0.05);
-        if (score > best) { best = score; bestA = a; bestB = b; }
+      const gi = nodeGroup[i];
+      for (let pass = 0; pass < 2 && bestA < 0; pass++) {
+        for (let p = 0; p < nb.length; p++) {
+          const a = nb[p];
+          if (pass === 0 && !sameFrameGroup(gi, nodeGroup[a])) continue;
+          for (let q = p + 1; q < nb.length; q++) {
+            const b = nb[q];
+            if (pass === 0 && !sameFrameGroup(gi, nodeGroup[b])) continue;
+            const ax = restLocal[a * 3] - restLocal[i * 3], ay = restLocal[a * 3 + 1] - restLocal[i * 3 + 1], az = restLocal[a * 3 + 2] - restLocal[i * 3 + 2];
+            const bx = restLocal[b * 3] - restLocal[i * 3], by = restLocal[b * 3 + 1] - restLocal[i * 3 + 1], bz = restLocal[b * 3 + 2] - restLocal[i * 3 + 2];
+            const la = Math.hypot(ax, ay, az), lb = Math.hypot(bx, by, bz);
+            if (la < 1e-4 || lb < 1e-4) continue;
+            const cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
+            const s = Math.hypot(cx, cy, cz) / (la * lb);
+            const score = s / Math.sqrt(la * lb + 0.05);
+            if (score > best) { best = score; bestA = a; bestB = b; }
+          }
+        }
       }
       this.frameA[i] = bestA; this.frameB[i] = bestB;
     }
@@ -125,14 +142,18 @@ export class MeshDeformer {
     this.frames.set(this.restFrames);
   }
 
-  /** Build an orthonormal frame per node from its two reference neighbours, with anti-inversion clamping against restFrames. */
-  computeFrames(local: Float32Array, out: Float32Array): void {
+  /** Build an orthonormal frame per node from its two reference neighbours, with anti-inversion & detached-neighbour guards. */
+  computeFrames(local: Float32Array, out: Float32Array, nodeDetached?: Uint8Array): void {
     const isRest = out === this.restFrames;
     const R0 = this.restFrames;
     for (let i = 0; i < this.nodeCount; i++) {
       const o = i * 9;
       const a = this.frameA[i], b = this.frameB[i];
       if (a < 0) { out[o] = 1; out[o + 1] = 0; out[o + 2] = 0; out[o + 3] = 0; out[o + 4] = 1; out[o + 5] = 0; out[o + 6] = 0; out[o + 7] = 0; out[o + 8] = 1; continue; }
+      if (!isRest && nodeDetached && (nodeDetached[a] !== nodeDetached[i] || nodeDetached[b] !== nodeDetached[i])) {
+        this.copyRest(i, out);
+        continue;
+      }
       const px = local[i * 3], py = local[i * 3 + 1], pz = local[i * 3 + 2];
       let e1x = local[a * 3] - px, e1y = local[a * 3 + 1] - py, e1z = local[a * 3 + 2] - pz;
       let l = Math.sqrt(e1x * e1x + e1y * e1y + e1z * e1z);
@@ -373,7 +394,7 @@ export class MeshDeformer {
     let fixedDeg: Uint8Array = EMPTY_U8;
     let smoothIterations = 0;
 
-    if (uniqueCount <= 15000 && this.totalVehicleVerts <= 15000) {
+    if (uniqueCount <= 12000) {
       fixedAdj = P.i32(uniqueCount * MAX_NEIGHBORS);
       fixedAdj.fill(-1);
       fixedDeg = P.u8(uniqueCount);
@@ -393,10 +414,10 @@ export class MeshDeformer {
       smoothIterations = 1;
     }
 
-    // If total vehicle vertices exceed 15,000 (imported .glb), disable Laplacian passes across all bindings
+    // If total vehicle vertices exceed 15,000 (imported .glb), use fast analytical+local crease normals
+    // while preserving per-submesh same-group inverse-distance Laplacian smoothing for panels <= 12,000 unique verts
     if (this.totalVehicleVerts > 15000) {
       for (const prev of this.bindings) {
-        prev.smoothIterations = 0;
         prev.fastAnalyticalNormals = true;
       }
     }
@@ -588,7 +609,7 @@ export class MeshDeformer {
    * Re-skin every group/sub-mesh whose bound nodes moved. `local` holds interpolated
    * node positions in body space (3 per node). Runs at most once per rendered frame.
    */
-  update(local: Float32Array): void {
+  update(local: Float32Array, nodeDetached?: Uint8Array): void {
     const eps = this.dirtyEpsilon;
     let any = 0;
     for (let g = 0; g < this.groupNodes.length; g++) {
@@ -619,7 +640,7 @@ export class MeshDeformer {
     this.hasDeformedThisFrame = false;
     if (!any) return;
 
-    this.computeFrames(local, this.frames);
+    this.computeFrames(local, this.frames, nodeDetached);
     const F = this.frames;
     const nDirty = this.nodeDirty;
 
@@ -635,9 +656,9 @@ export class MeshDeformer {
       if (!meshMoved) continue;
 
       if (B.fastAnalyticalNormals) {
-        this.lastSkinnedVerts += this.skinBindingFast(B, local, F, nDirty);
+        this.lastSkinnedVerts += this.skinBindingFast(B, local, F, nDirty, nodeDetached);
       } else {
-        this.lastSkinnedVerts += this.skinBindingSmooth(B, local, F);
+        this.lastSkinnedVerts += this.skinBindingSmooth(B, local, F, nodeDetached);
       }
     }
 
@@ -657,14 +678,18 @@ export class MeshDeformer {
    *   affected deformed triangles) and blends them into crumpled regions so every dent, buckle,
    *   and metallic fold catches directional & sky light realistically at 60 FPS.
    */
-  private skinBindingFast(B: DeformBinding, local: Float32Array, F: Float32Array, nDirty: Uint8Array): number {
+  private skinBindingFast(B: DeformBinding, local: Float32Array, F: Float32Array, nDirty: Uint8Array, nodeDetached?: Uint8Array): number {
     const nodes = B.nodes, weights = B.weights, offsets = B.offsets;
     const disp = B.disp, uniqueRest = B.uniqueRest, uniqueDirty = B.uniqueDirty;
+    const restLocal = this.restLocalRef;
     const crease = B.uniqueCrease;
     const uCount = B.uniqueCount;
     let dirtyUniqueCount = 0;
     let maxD2 = B.maxDeformSq;
     let maxFrameDeltaSq = 0;
+    const MAX_NODE_DIVERGENCE_SQ = 0.72 * 0.72;
+    const MAX_ATTACHED_DISP = 1.65;
+    const MAX_ATTACHED_DISP_SQ = MAX_ATTACHED_DISP * MAX_ATTACHED_DISP;
 
     for (let u = 0; u < uCount; u++) {
       const u4 = u * 4;
@@ -675,15 +700,50 @@ export class MeshDeformer {
       dirtyUniqueCount++;
 
       const u12 = u * 12;
-      const w0 = weights[u4], w1 = weights[u4 + 1], w2 = weights[u4 + 2], w3 = weights[u4 + 3];
-      let x = 0, y = 0, z = 0;
+      const det0 = nodeDetached ? nodeDetached[n0] : 0;
+      const n03 = n0 * 3;
+      const d0x = local[n03] - restLocal[n03];
+      const d0y = local[n03 + 1] - restLocal[n03 + 1];
+      const d0z = local[n03 + 2] - restLocal[n03 + 2];
 
+      let w0 = weights[u4];
+      let w1 = weights[u4 + 1];
+      let w2 = weights[u4 + 2];
+      let w3 = weights[u4 + 3];
+
+      // Sever deformation weights from any detached or torn-away neighbour node so vertices never stretch across panel seams
+      if (w1 > 0) {
+        const n13 = n1 * 3;
+        const rdx = (local[n13] - restLocal[n13]) - d0x;
+        const rdy = (local[n13 + 1] - restLocal[n13 + 1]) - d0y;
+        const rdz = (local[n13 + 2] - restLocal[n13 + 2]) - d0z;
+        if ((nodeDetached && nodeDetached[n1] !== det0) || (rdx * rdx + rdy * rdy + rdz * rdz > MAX_NODE_DIVERGENCE_SQ)) w1 = 0;
+      }
+      if (w2 > 0) {
+        const n23 = n2 * 3;
+        const rdx = (local[n23] - restLocal[n23]) - d0x;
+        const rdy = (local[n23 + 1] - restLocal[n23 + 1]) - d0y;
+        const rdz = (local[n23 + 2] - restLocal[n23 + 2]) - d0z;
+        if ((nodeDetached && nodeDetached[n2] !== det0) || (rdx * rdx + rdy * rdy + rdz * rdz > MAX_NODE_DIVERGENCE_SQ)) w2 = 0;
+      }
+      if (w3 > 0) {
+        const n33 = n3 * 3;
+        const rdx = (local[n33] - restLocal[n33]) - d0x;
+        const rdy = (local[n33 + 1] - restLocal[n33 + 1]) - d0y;
+        const rdz = (local[n33 + 2] - restLocal[n33 + 2]) - d0z;
+        if ((nodeDetached && nodeDetached[n3] !== det0) || (rdx * rdx + rdy * rdy + rdz * rdz > MAX_NODE_DIVERGENCE_SQ)) w3 = 0;
+      }
+      const wSum = w0 + w1 + w2 + w3;
+      const wInv = wSum > 1e-6 ? 1 / wSum : 1;
+      w0 *= wInv; w1 *= wInv; w2 *= wInv; w3 *= wInv;
+
+      let x = 0, y = 0, z = 0;
       if (w0 > 0) {
-        const f = n0 * 9, ni3 = n0 * 3;
+        const f = n0 * 9;
         const ox = offsets[u12], oy = offsets[u12 + 1], oz = offsets[u12 + 2];
-        x += w0 * (local[ni3] + F[f] * ox + F[f + 3] * oy + F[f + 6] * oz);
-        y += w0 * (local[ni3 + 1] + F[f + 1] * ox + F[f + 4] * oy + F[f + 7] * oz);
-        z += w0 * (local[ni3 + 2] + F[f + 2] * ox + F[f + 5] * oy + F[f + 8] * oz);
+        x += w0 * (local[n03] + F[f] * ox + F[f + 3] * oy + F[f + 6] * oz);
+        y += w0 * (local[n03 + 1] + F[f + 1] * ox + F[f + 4] * oy + F[f + 7] * oz);
+        z += w0 * (local[n03 + 2] + F[f + 2] * ox + F[f + 5] * oy + F[f + 8] * oz);
       }
       if (w1 > 0) {
         const f = n1 * 9, ni3 = n1 * 3;
@@ -708,9 +768,16 @@ export class MeshDeformer {
       }
 
       const u3 = u * 3;
-      const dx = x - uniqueRest[u3];
-      const dy = y - uniqueRest[u3 + 1];
-      const dz = z - uniqueRest[u3 + 2];
+      let dx = Number.isFinite(x) ? x - uniqueRest[u3] : disp[u3];
+      let dy = Number.isFinite(y) ? y - uniqueRest[u3 + 1] : disp[u3 + 1];
+      let dz = Number.isFinite(z) ? z - uniqueRest[u3 + 2] : disp[u3 + 2];
+      let d2 = dx * dx + dy * dy + dz * dz;
+      // Clamp maximum attached vertex displacement to prevent extreme-impact mesh spiking
+      if (det0 === 0 && d2 > MAX_ATTACHED_DISP_SQ) {
+        const sc = MAX_ATTACHED_DISP / Math.sqrt(d2);
+        dx *= sc; dy *= sc; dz *= sc;
+        d2 = MAX_ATTACHED_DISP_SQ;
+      }
       const ddx = dx - disp[u3];
       const ddy = dy - disp[u3 + 1];
       const ddz = dz - disp[u3 + 2];
@@ -719,7 +786,6 @@ export class MeshDeformer {
       disp[u3] = dx;
       disp[u3 + 1] = dy;
       disp[u3 + 2] = dz;
-      const d2 = dx * dx + dy * dy + dz * dz;
       if (d2 > maxD2) maxD2 = d2;
       // Activate geometric crease normal blending once vertex displacement exceeds ~1.8 cm
       crease[u] = d2 > 0.00032 ? Math.min(0.88, (Math.sqrt(d2) - 0.018) * 7.5) : 0;
@@ -728,6 +794,51 @@ export class MeshDeformer {
     B.maxDeformSq = maxD2;
     // Skip GPU vertex buffer upload & normal recomputation if actual frame strain <= 0.001 m (1e-6 sq)
     if (dirtyUniqueCount === 0 || maxFrameDeltaSq <= 1e-6) return 0;
+
+    // Inverse-distance Laplacian smoothing strictly within this same body sub-mesh group (only on deformed vertices)
+    if (B.smoothIterations > 0 && B.fixedAdj.length > 0 && maxD2 > 0.00032) {
+      const lam = this.laplacianLambda * 0.65;
+      const adj = B.fixedAdj;
+      const degArr = B.fixedDeg;
+      const disp2 = B.disp2;
+      for (let u = 0; u < uCount; u++) {
+        const u3 = u * 3;
+        if (!uniqueDirty[u] || crease[u] <= 0) {
+          disp2[u3] = disp[u3]; disp2[u3 + 1] = disp[u3 + 1]; disp2[u3 + 2] = disp[u3 + 2];
+          continue;
+        }
+        const deg = degArr[u];
+        if (deg === 0) {
+          disp2[u3] = disp[u3]; disp2[u3 + 1] = disp[u3 + 1]; disp2[u3 + 2] = disp[u3 + 2];
+          continue;
+        }
+        const rx = uniqueRest[u3], ry = uniqueRest[u3 + 1], rz = uniqueRest[u3 + 2];
+        let ax = 0, ay = 0, az = 0, wTot = 0;
+        const base = u * MAX_NEIGHBORS;
+        for (let q = 0; q < deg; q++) {
+          const nb = adj[base + q] * 3;
+          const edx = uniqueRest[nb] - rx, edy = uniqueRest[nb + 1] - ry, edz = uniqueRest[nb + 2] - rz;
+          const invD = 1 / (Math.sqrt(edx * edx + edy * edy + edz * edz) + 0.025);
+          ax += disp[nb] * invD;
+          ay += disp[nb + 1] * invD;
+          az += disp[nb + 2] * invD;
+          wTot += invD;
+        }
+        if (wTot > 0) {
+          const invW = 1 / wTot;
+          disp2[u3] = disp[u3] * (1 - lam) + ax * invW * lam;
+          disp2[u3 + 1] = disp[u3 + 1] * (1 - lam) + ay * invW * lam;
+          disp2[u3 + 2] = disp[u3 + 2] * (1 - lam) + az * invW * lam;
+        } else {
+          disp2[u3] = disp[u3]; disp2[u3 + 1] = disp[u3 + 1]; disp2[u3 + 2] = disp[u3 + 2];
+        }
+      }
+      for (let u = 0; u < uCount; u++) {
+        if (!uniqueDirty[u] || crease[u] <= 0) continue;
+        const u3 = u * 3;
+        disp[u3] = disp2[u3]; disp[u3 + 1] = disp2[u3 + 1]; disp[u3 + 2] = disp2[u3 + 2];
+      }
+    }
     this.hasDeformedThisFrame = true;
     this.dirtyBounds = true;
 
@@ -848,30 +959,57 @@ export class MeshDeformer {
   }
 
   /** Dedicated monomorphic TurboFan hot path for low-poly procedural panels (fixed-stride Laplacian smoothing + computeVertexNormals). */
-  private skinBindingSmooth(B: DeformBinding, local: Float32Array, F: Float32Array): number {
+  private skinBindingSmooth(B: DeformBinding, local: Float32Array, F: Float32Array, nodeDetached?: Uint8Array): number {
     const nodes = B.nodes, weights = B.weights, offsets = B.offsets;
     const disp = B.disp, uniqueRest = B.uniqueRest;
+    const restLocal = this.restLocalRef;
     const uCount = B.uniqueCount;
+    const MAX_NODE_DIVERGENCE_SQ = 0.72 * 0.72;
+    const MAX_ATTACHED_DISP = 1.65;
+    const MAX_ATTACHED_DISP_SQ = MAX_ATTACHED_DISP * MAX_ATTACHED_DISP;
 
     let maxD2 = 0;
     let maxFrameDeltaSq = 0;
     for (let u = 0; u < uCount; u++) {
       const u4 = u * 4, u12 = u * 12;
-      let x = 0, y = 0, z = 0;
+      const n0 = nodes[u4];
+      const det0 = nodeDetached ? nodeDetached[n0] : 0;
+      const n03 = n0 * 3;
+      const d0x = local[n03] - restLocal[n03];
+      const d0y = local[n03 + 1] - restLocal[n03 + 1];
+      const d0z = local[n03 + 2] - restLocal[n03 + 2];
+      let x = 0, y = 0, z = 0, wSum = 0;
       for (let k = 0; k < 4; k++) {
         const w = weights[u4 + k];
         if (w === 0) continue;
         const ni = nodes[u4 + k];
-        const f = ni * 9, ni3 = ni * 3, k3 = u12 + k * 3;
+        const ni3 = ni * 3;
+        if (k > 0) {
+          const rdx = (local[ni3] - restLocal[ni3]) - d0x;
+          const rdy = (local[ni3 + 1] - restLocal[ni3 + 1]) - d0y;
+          const rdz = (local[ni3 + 2] - restLocal[ni3 + 2]) - d0z;
+          if ((nodeDetached && nodeDetached[ni] !== det0) || (rdx * rdx + rdy * rdy + rdz * rdz > MAX_NODE_DIVERGENCE_SQ)) continue;
+        }
+        const f = ni * 9, k3 = u12 + k * 3;
         const ox = offsets[k3], oy = offsets[k3 + 1], oz = offsets[k3 + 2];
         x += w * (local[ni3] + F[f] * ox + F[f + 3] * oy + F[f + 6] * oz);
         y += w * (local[ni3 + 1] + F[f + 1] * ox + F[f + 4] * oy + F[f + 7] * oz);
         z += w * (local[ni3 + 2] + F[f + 2] * ox + F[f + 5] * oy + F[f + 8] * oz);
+        wSum += w;
+      }
+      if (wSum > 1e-6 && Math.abs(wSum - 1) > 1e-4) {
+        const invW = 1 / wSum;
+        x *= invW; y *= invW; z *= invW;
       }
       const u3 = u * 3;
-      const dx = x - uniqueRest[u3];
-      const dy = y - uniqueRest[u3 + 1];
-      const dz = z - uniqueRest[u3 + 2];
+      let dx = Number.isFinite(x) ? x - uniqueRest[u3] : disp[u3];
+      let dy = Number.isFinite(y) ? y - uniqueRest[u3 + 1] : disp[u3 + 1];
+      let dz = Number.isFinite(z) ? z - uniqueRest[u3 + 2] : disp[u3 + 2];
+      const cd2 = dx * dx + dy * dy + dz * dz;
+      if (det0 === 0 && cd2 > MAX_ATTACHED_DISP_SQ) {
+        const sc = MAX_ATTACHED_DISP / Math.sqrt(cd2);
+        dx *= sc; dy *= sc; dz *= sc;
+      }
       const ddx = dx - disp[u3], ddy = dy - disp[u3 + 1], ddz = dz - disp[u3 + 2];
       const fd2 = ddx * ddx + ddy * ddy + ddz * ddz;
       if (fd2 > maxFrameDeltaSq) maxFrameDeltaSq = fd2;
@@ -897,13 +1035,17 @@ export class MeshDeformer {
             dst[u3] = src[u3]; dst[u3 + 1] = src[u3 + 1]; dst[u3 + 2] = src[u3 + 2];
             continue;
           }
-          let ax = 0, ay = 0, az = 0;
+          const rx = uniqueRest[u3], ry = uniqueRest[u3 + 1], rz = uniqueRest[u3 + 2];
+          let ax = 0, ay = 0, az = 0, wTot = 0;
           const base = u * MAX_NEIGHBORS;
           for (let q = 0; q < deg; q++) {
             const nb = adj[base + q] * 3;
-            ax += src[nb]; ay += src[nb + 1]; az += src[nb + 2];
+            const edx = uniqueRest[nb] - rx, edy = uniqueRest[nb + 1] - ry, edz = uniqueRest[nb + 2] - rz;
+            const invD = 1 / (Math.sqrt(edx * edx + edy * edy + edz * edz) + 0.025);
+            ax += src[nb] * invD; ay += src[nb + 1] * invD; az += src[nb + 2] * invD;
+            wTot += invD;
           }
-          const inv = 1 / deg;
+          const inv = wTot > 0 ? 1 / wTot : 1 / deg;
           dst[u3] = src[u3] * (1 - lam) + ax * inv * lam;
           dst[u3 + 1] = src[u3 + 1] * (1 - lam) + ay * inv * lam;
           dst[u3 + 2] = src[u3 + 2] * (1 - lam) + az * inv * lam;

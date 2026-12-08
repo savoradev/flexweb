@@ -160,7 +160,9 @@ export class SoftBodySolver {
   maxRatio = 1.32;
   airDamping = 0.014;
   /** Per-substep velocity ceiling (~345 km/h) preventing numerical blowup on extreme crashes. */
-  maxSubstepSpeed = 96.0;
+  /** Hard velocity ceiling per substep (m/s) + max single-substep displacement cap to prevent extreme-impact spiking. */
+  maxSubstepSpeed = 72.0;
+  maxSubstepDisplacement = 0.22;
   zones: ZoneParams[];
 
   // ---- Contiguous Float32Array Node SoA ----
@@ -518,9 +520,9 @@ export class SoftBodySolver {
     this.solveCollisions(h, runColtris);
     if (runColtris && (++this.selfColToggle & 1) === 0) this.solveSelfCollisions();
 
-    // Stabilized Verlet velocity recovery + per-substep speed clamp + strict Number.isFinite guard
+    // Stabilized Verlet velocity recovery + per-substep speed & displacement clamp + strict Number.isFinite guard
     const inv = 1 / h;
-    const maxDisp = maxV * h;
+    const maxDisp = Math.min(maxV * h, this.maxSubstepDisplacement);
     const maxDisp2 = maxDisp * maxDisp;
     for (let i = 0; i < n; i++) {
       if (nodeDetached[i] !== 0) continue;

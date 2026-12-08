@@ -199,11 +199,11 @@ export const DEFAULT_HANDLING_CONFIG: VehicleHandlingConfig = {
   longitudinalPeakFactor: 1.00,
   counterSteerAssist: 0,
   maxCounterSteerRad: 0,
-  maxSteerLowSpeedRad: 0.58,
-  steerSpeedDecayMs: 24.0,
+  maxSteerLowSpeedRad: 0.628,
+  steerSpeedDecayMs: 28.0,
   driftExtraLockRad: 0,
-  steerTurnInRate: 2.4,
-  steerCenteringRate: 5.0,
+  steerTurnInRate: 3.4,
+  steerCenteringRate: 5.2,
   yawDamping: 0.28,
   overRotationDamping: 0.12,
   maxYawRate: 8.0,
@@ -2468,14 +2468,27 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
     const autoHold = !this.lateralSledActive && Math.abs(drive) < 0.02 && vAbs < 0.28 && Math.abs(this.yawRate) < 0.25 && this.autopilotSpeed === 0;
 
-    // ---- Pure Mechanical Steering Rack (zero hidden speed lock clamp, zero ESC slip-limiter, zero auto-counter-steer)
+    // ---- Realistic Speed-Sensitive Steering Rack (BeamNG-style)
+    // Low speeds (0-30 km/h): full 36° (0.628 rad) lock with crisp turn-in & natural caster self-centering.
+    // High speeds (80-250+ km/h): progressively scales max lock down to ~10° (0.175 rad) and damps input rate.
     const vSteer = Math.abs(vForward);
+    const vSteerKmh = vSteer * 3.6;
     const rackEfficiency = Math.max(0.28, 1 - this.steeringDmg * 0.72);
     const bodyBeta = this.bodyBetaFilt;
     const absBeta = Math.max(Math.abs(bodyBeta), trueAbsBeta);
     const wheelbase = Math.max(2.0, this.profile.frontAxleZ - this.profile.rearAxleZ);
     const lowSpdDriftGate = Math.max(0, Math.min(1, (36.0 - vSteer) / 8.0));
-    const maxSteer = Math.min(0.76, H.maxSteerLowSpeedRad + Math.max(0, H.driftExtraLockRad)) * rackEfficiency;
+    const maxSteerLow = Math.min(0.663, H.maxSteerLowSpeedRad + Math.max(0, H.driftExtraLockRad)); // ~36°-38° max lock
+    const maxSteerHigh = 0.175; // ~10.0° at 250+ km/h
+    const speedT = Math.max(0, Math.min(1, (vSteerKmh - 30) / 220));
+    const speedCurve = Math.pow(speedT, 0.85);
+    let speedMaxSteer = maxSteerLow + (maxSteerHigh - maxSteerLow) * speedCurve;
+    // Allow progressive counter-steer headroom when catching a slide without permitting twitchy turn-in
+    const isCounterSteering = absBeta > 0.10 && Math.abs(inp.steer) > 0.05 && Math.sign(-inp.steer) === Math.sign(bodyBeta);
+    if (isCounterSteering) {
+      speedMaxSteer = Math.min(maxSteerLow, speedMaxSteer + absBeta * 0.45);
+    }
+    const maxSteer = speedMaxSteer * rackEfficiency;
 
     const driverTarget = autopilotSteerTarget !== null
       ? autopilotSteerTarget
@@ -2486,24 +2499,26 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const jammedTarget = this.steeringLockAngle - inp.steer * 0.035;
       this.steerAngle += (jammedTarget - this.steerAngle) * Math.min(1, 14 * h);
     } else {
-      const isCentering = Math.abs(inp.steer) < 0.05 || Math.sign(rawTarget - this.steeringBias) !== Math.sign(this.steerAngle - this.steeringBias);
+      const isReleased = Math.abs(inp.steer) < 0.05;
+      const isCentering = isReleased || Math.sign(rawTarget - this.steeringBias) !== Math.sign(this.steerAngle - this.steeringBias);
       const sens = Math.max(0.55, Math.min(1.6, this.steeringSensitivity)) * rackEfficiency;
-      // Steering rack heaviness under front tire self-aligning torque at speed (rate only — never restricts lock angle)
-      const speedRackWeight = 1 / (1 + Math.pow(vSteer / H.steerSpeedDecayMs, 1.35));
-      const turnInRate = Math.max(0.55, H.steerTurnInRate * (0.22 + 0.78 * speedRackWeight)) * sens;
-      const centerRate = (H.steerCenteringRate * 0.55 + Math.min(2.2, vSteer * 0.065)) * rackEfficiency;
+      // Progressive steering input rate damping at high speed + natural caster self-centering return torque
+      const speedRackWeight = 1 / (1 + Math.pow(vSteer / H.steerSpeedDecayMs, 1.55));
+      const turnInRate = Math.max(0.42, H.steerTurnInRate * (0.18 + 0.82 * speedRackWeight)) * sens;
+      const casterTorque = vSteer > 0.8 ? Math.min(3.4, vSteer * 0.095) : 0;
+      const centerRate = (H.steerCenteringRate * 0.62 + casterTorque) * rackEfficiency;
       const steerRate = (isCentering ? centerRate : turnInRate) * h;
       this.steerAngle += Math.max(-steerRate, Math.min(steerRate, rawTarget - this.steerAngle));
     }
     if (!Number.isFinite(this.steerAngle)) this.steerAngle = 0;
 
-    // True Ackermann geometry: inner front wheel turns tighter than outer wheel, unlocked for deep drift angles
+    // True Ackermann steering geometry: inner front wheel turns tighter than outer wheel around common ICR
     const trackHalf = this.profile.trackHalf;
     const trackWidth = Math.max(1.2, trackHalf * 2);
     let steerFL = 0, steerFR = 0;
     if (Math.abs(this.steerAngle) > 1e-4) {
       const turnR = wheelbase / Math.tan(Math.abs(this.steerAngle));
-      const inner = Math.min(0.98, Math.atan(wheelbase / Math.max(0.68, turnR - trackHalf)));
+      const inner = Math.min(0.76, Math.atan(wheelbase / Math.max(0.68, turnR - trackHalf)));
       const outer = Math.atan(wheelbase / (turnR + trackHalf));
       if (this.steerAngle > 0) {
         steerFL = inner;
@@ -2988,14 +3003,18 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const Fmax = muEffBase * FzTire * loadSensitivity;
       const FmaxLatBase = Fmax * axleGripBias * rearGripScale;
 
-      // ---- Lateral Slip-Angle Pacejka Curve (realistic peak grip ~7-9° with progressive post-peak understeer drop-off)
+      // ---- Lateral Slip-Angle Pacejka Curve (realistic peak grip ~7-9° with progressive post-peak understeer blend at speed)
       const wetSoft = 1 - this.wetness * 0.18;
       const pacejkaB = (W.front ? H.frontCorneringStiffness : H.rearCorneringStiffness) * wetSoft;
       const pacejkaC = W.front ? H.lateralShapeC + 0.06 : H.lateralShapeC;
       const pacejkaE = W.front ? -0.18 : -0.14;
       const bx = pacejkaB * slipAngle;
       const pacejkaLat = Math.sin(pacejkaC * Math.atan(bx - pacejkaE * (bx - Math.atan(bx))));
-      let Fy = -FmaxLatBase * pacejkaLat;
+      // Smooth high-speed front tire slip/understeer blend when turning sharply past peak slip angle
+      const hsFrontUndersteer = W.front && vSteer > 18.0 && Math.abs(slipAngle) > 0.11
+        ? 1 - Math.min(0.22, ((vSteer - 18.0) / 48.0) * Math.min(1, (Math.abs(slipAngle) - 0.11) / 0.18) * 0.22)
+        : 1.0;
+      let Fy = -FmaxLatBase * pacejkaLat * hsFrontUndersteer;
 
       const latCancel = massShare * Math.abs(vLat) * invH * 0.5;
       if (autoHold && gny > 0.90) {
@@ -5114,7 +5133,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.root.matrix.copy(this.rootMatrix);
     this.root.matrixWorldNeedsUpdate = true;
 
-    this.deformer.update(L);
+    this.deformer.update(L, this.solver.nodeDetached);
     this.glass.update(safeDt, S.world);
 
     // Realistic engine block torque rock, idle/high-RPM vibration & crash deformation around enginePivot

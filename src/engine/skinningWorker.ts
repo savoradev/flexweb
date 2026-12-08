@@ -186,7 +186,7 @@ function computePartBinding(
   let fixedAdj = new Int32Array(0);
   let fixedDeg = new Uint8Array(0);
   let smoothIterations = 0;
-  if (uniqueCount <= 15000 && totalVehicleVerts <= 15000) {
+  if (uniqueCount <= 12000) {
     fixedAdj = new Int32Array(uniqueCount * MAX_NEIGHBORS);
     fixedAdj.fill(-1);
     fixedDeg = new Uint8Array(uniqueCount);

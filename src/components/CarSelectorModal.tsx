@@ -58,16 +58,6 @@ function getCarSpecs(opt: CarOption): CarSpecInfo {
       badge: 'HYBRID V8',
     };
   }
-  if (n.includes('vanguard') || n.includes('dominator') || n.includes('dodge') || n.includes('demon') || n.includes('challenger')) {
-    return {
-      engine: '6.2L Supercharged Muscle V8',
-      power: '840 hp · 1,044 Nm',
-      layout: 'Front-Engine · Supercharged RWD',
-      redline: '6,500 RPM',
-      accent: '#fbbf24',
-      badge: 'SUPERCHARGED V8',
-    };
-  }
   return {
     engine: '4.0L Twin-Turbo V8',
     power: '510 hp · 650 Nm',
@@ -95,7 +85,6 @@ interface CarSelectorModalProps {
 function getStaticCarThumb(opt: CarOption): string | undefined {
   const key = `${opt.id} ${opt.name}`.toLowerCase();
   if (key.includes('bavaria') || key.includes('k4') || key.includes('bmw') || key.includes('m4')) return '/thumbs/bmw-m4-f82.webp';
-  if (key.includes('vanguard') || key.includes('dominator') || key.includes('dodge') || key.includes('demon') || key.includes('challenger')) return '/thumbs/dodge-challenger-srt-demon.webp';
   if (key.includes('solarix') || key.includes('x1') || key.includes('mclaren') || key.includes('p1')) return '/thumbs/mclaren-p1.webp';
   return undefined;
 }
