@@ -221,37 +221,40 @@ function buildRimGeometry(
   rimGeo: BufferGeometry;
   lipGeo: BufferGeometry | null;
   capGeo: BufferGeometry;
+  capMatchesRim: boolean;
   lugGeo: BufferGeometry;
+  darkLugs: boolean;
 } {
   const hw = width * 0.5;
-  const radialSegs = lowSpec ? 36 : 56;
+  const radialSegs = lowSpec ? 40 : 64;
   const hasChromeLip = rimStyle === 'deepdish' || rimStyle === 'forgedmesh';
+  const capMatchesRim = rimStyle === 'deepdish' || rimStyle === 'monoblock';
+  const darkLugs = rimStyle === 'monoblock';
 
-  // 1. Inner & main structural alloy barrel (smooth 56-segment stepped LatheGeometry)
-  const barrelSplitX = rimStyle === 'deepdish' ? hw * 0.16 : rimStyle === 'forgedmesh' ? hw * 0.36 : hw * 0.90;
+  // 1. Inner & main structural alloy barrel (smooth LatheGeometry)
+  const barrelSplitX = rimStyle === 'deepdish' ? hw * 0.08 : rimStyle === 'forgedmesh' ? hw * 0.28 : hw * 0.90;
   const barrelProf = [
     new Vector2(rimR * 0.90, -hw * 0.92),
     new Vector2(rimR * 0.985, -hw * 0.92),
     new Vector2(rimR * 1.015, -hw * 0.85),
     new Vector2(rimR * 0.985, -hw * 0.72),
-    new Vector2(rimR * 0.935, -hw * 0.20),
+    new Vector2(rimR * 0.932, -hw * 0.20),
     new Vector2(rimR * 0.955, barrelSplitX),
-    new Vector2(rimR * 0.915, barrelSplitX),
-    new Vector2(rimR * 0.895, -hw * 0.25),
+    new Vector2(rimR * 0.912, barrelSplitX),
+    new Vector2(rimR * 0.892, -hw * 0.25),
     new Vector2(rimR * 0.90, -hw * 0.92),
   ];
   if (!hasChromeLip) {
-    // Finish outer bead flange directly on the painted rim barrel
     barrelProf.splice(
       5,
       3,
-      new Vector2(rimR * 0.96, hw * 0.70),
+      new Vector2(rimR * 0.96, hw * 0.68),
       new Vector2(rimR * 1.018, hw * 0.84),
-      new Vector2(rimR * 1.018, hw * 0.91),
-      new Vector2(rimR * 0.975, hw * 0.93),
-      new Vector2(rimR * 0.935, hw * 0.82),
-      new Vector2(rimR * 0.91, hw * 0.62),
-      new Vector2(rimR * 0.895, -hw * 0.25),
+      new Vector2(rimR * 1.018, hw * 0.92),
+      new Vector2(rimR * 0.975, hw * 0.94),
+      new Vector2(rimR * 0.935, hw * 0.84),
+      new Vector2(rimR * 0.908, hw * 0.62),
+      new Vector2(rimR * 0.892, -hw * 0.25),
     );
   }
   const barrel = new LatheGeometry(barrelProf, radialSegs);
@@ -259,152 +262,163 @@ function buildRimGeometry(
 
   // 2. Stepped polished mirror-chrome outer lip for Deep-Dish & Forged Mesh
   let lipGeo: BufferGeometry | null = null;
+  const lugParts: BufferGeometry[] = [];
   if (hasChromeLip) {
-    const lipStartX = barrelSplitX - 0.01;
+    const lipStartX = barrelSplitX - 0.012;
     const lipProf =
       rimStyle === 'deepdish'
         ? [
-            // Deep dramatic stepped chrome dish barrel
-            new Vector2(rimR * 0.915, lipStartX),
-            new Vector2(rimR * 0.96, lipStartX + 0.015),
-            new Vector2(rimR * 0.955, hw * 0.56),
-            new Vector2(rimR * 0.995, hw * 0.68),
-            new Vector2(rimR * 1.022, hw * 0.84),
-            new Vector2(rimR * 1.022, hw * 0.92),
-            new Vector2(rimR * 0.985, hw * 0.94),
+            // Deep stepped mirror-chrome dish matching rim_deepdish photo
+            new Vector2(rimR * 0.908, lipStartX),
+            new Vector2(rimR * 0.955, lipStartX + 0.014),
+            new Vector2(rimR * 0.952, hw * 0.42),
+            new Vector2(rimR * 0.982, hw * 0.54),
+            new Vector2(rimR * 0.982, hw * 0.74),
+            new Vector2(rimR * 1.022, hw * 0.86),
+            new Vector2(rimR * 1.022, hw * 0.93),
+            new Vector2(rimR * 0.985, hw * 0.948),
             new Vector2(rimR * 0.952, hw * 0.86),
-            new Vector2(rimR * 0.938, hw * 0.62),
-            new Vector2(rimR * 0.915, lipStartX),
+            new Vector2(rimR * 0.945, hw * 0.56),
+            new Vector2(rimR * 0.926, hw * 0.42),
+            new Vector2(rimR * 0.908, lipStartX),
           ]
         : [
-            // Classic Forged Mesh stepped aluminum outer lip
-            new Vector2(rimR * 0.915, lipStartX),
-            new Vector2(rimR * 0.955, lipStartX + 0.012),
-            new Vector2(rimR * 0.965, hw * 0.60),
-            new Vector2(rimR * 0.992, hw * 0.72),
+            // Classic stepped polished chrome lip matching rim_forgedmesh photo
+            new Vector2(rimR * 0.908, lipStartX),
+            new Vector2(rimR * 0.952, lipStartX + 0.012),
+            new Vector2(rimR * 0.958, hw * 0.52),
+            new Vector2(rimR * 0.986, hw * 0.66),
             new Vector2(rimR * 1.018, hw * 0.86),
-            new Vector2(rimR * 1.018, hw * 0.92),
-            new Vector2(rimR * 0.982, hw * 0.935),
-            new Vector2(rimR * 0.950, hw * 0.82),
-            new Vector2(rimR * 0.935, hw * 0.60),
-            new Vector2(rimR * 0.915, lipStartX),
+            new Vector2(rimR * 1.018, hw * 0.925),
+            new Vector2(rimR * 0.982, hw * 0.94),
+            new Vector2(rimR * 0.948, hw * 0.82),
+            new Vector2(rimR * 0.932, hw * 0.56),
+            new Vector2(rimR * 0.908, lipStartX),
           ];
     const lipLathe = new LatheGeometry(lipProf, radialSegs);
     lipLathe.rotateZ(Math.PI / 2);
 
-    // Add valve stem detail on outer lip
-    const valve = new CylinderGeometry(0.0045, 0.0055, 0.022, 10);
-    valve.translate(hw * 0.72, -rimR * 0.91, 0);
+    // Chrome valve stem on outer lip
+    const valve = new CylinderGeometry(0.0042, 0.0052, 0.024, 10);
+    valve.translate(hw * 0.74, -rimR * 0.905, 0);
     lipGeo = mergeWheelParts([lipLathe, valve]);
+  } else {
+    // Valve stem on monoblock / multispoke barrel
+    const valve = new CylinderGeometry(0.004, 0.005, 0.020, 8);
+    valve.translate(hw * 0.76, -rimR * 0.905, 0);
+    lugParts.push(valve);
   }
 
   const parts: BufferGeometry[] = [barrel];
-  const lugParts: BufferGeometry[] = [];
 
   // 3. Sculpted concave center hub bowl
   const faceX =
     rimStyle === 'deepdish'
-      ? hw * 0.14
+      ? hw * 0.05
       : rimStyle === 'forgedmesh'
-        ? hw * 0.36
+        ? hw * 0.28
         : rimStyle === 'monoblock'
-          ? hw * 0.44
-          : hw * 0.50;
+          ? hw * 0.40
+          : hw * 0.48;
 
   const hubProf = [
-    new Vector2(0.001, faceX - 0.035),
-    new Vector2(rimR * 0.31, faceX - 0.035),
-    new Vector2(rimR * 0.32, faceX + 0.010),
-    new Vector2(rimR * 0.27, faceX + 0.030),
-    new Vector2(rimR * 0.15, faceX + 0.022),
-    new Vector2(rimR * 0.13, faceX + 0.005),
-    new Vector2(0.001, faceX + 0.005),
+    new Vector2(0.001, faceX - 0.036),
+    new Vector2(rimR * 0.30, faceX - 0.036),
+    new Vector2(rimR * 0.315, faceX + 0.008),
+    new Vector2(rimR * 0.275, faceX + 0.028),
+    new Vector2(rimR * 0.165, faceX + 0.024),
+    new Vector2(rimR * 0.145, faceX + 0.008),
+    new Vector2(0.001, faceX + 0.008),
   ];
-  const hubLathe = new LatheGeometry(hubProf, 32);
+  const hubLathe = new LatheGeometry(hubProf, 36);
   hubLathe.rotateZ(Math.PI / 2);
   parts.push(hubLathe);
 
-  // Dark / contrast center cap
-  const capLathe = new CylinderGeometry(rimR * 0.132, rimR * 0.138, 0.024, 28);
-  capLathe.rotateZ(Math.PI / 2);
-  capLathe.translate(faceX + 0.016, 0, 0);
-  const capGeo = capLathe;
+  // Sculpted center cap with machined bevel ring
+  const capProf = [
+    new Vector2(0.001, faceX + 0.006),
+    new Vector2(rimR * 0.140, faceX + 0.006),
+    new Vector2(rimR * 0.140, faceX + 0.026),
+    new Vector2(rimR * 0.126, faceX + 0.031),
+    new Vector2(rimR * 0.112, faceX + 0.027),
+    new Vector2(rimR * 0.095, faceX + 0.030),
+    new Vector2(0.001, faceX + 0.030),
+  ];
+  const capGeo = new LatheGeometry(capProf, 32);
+  capGeo.rotateZ(Math.PI / 2);
 
-  // 5 machined chrome lug nuts in recessed sockets
-  const lugR = rimR * 0.215;
+  // 5 hex lug nuts in recessed sockets (matching all 4 photos)
+  const lugR = rimR * 0.222;
   for (let i = 0; i < 5; i++) {
     const a = (i / 5) * Math.PI * 2 + Math.PI / 10;
-    const lug = new CylinderGeometry(0.0105, 0.0125, 0.026, 6);
+    const lug = new CylinderGeometry(0.0095, 0.0118, 0.024, 6);
     lug.rotateZ(Math.PI / 2);
     lug.translate(faceX + 0.024, Math.cos(a) * lugR, Math.sin(a) * lugR);
     lugParts.push(lug);
   }
 
-  // 4. Rim-specific sculpted spoke geometry matching each studio image
+  // 4. Rim-specific sculpted CAD spoke geometry matching each studio photo exactly
   if (rimStyle === 'multispoke') {
-    // 5 twin sculpted Y-spokes (10 thin crisp split spokes curving outward from hub to barrel)
+    // 5 twin kinked split-Y spokes (10 crisp slim motorsport spokes matching rim_multispoke photo)
     const r0 = rimR * 0.24;
-    const rMid = rimR * 0.50;
-    const r1 = rimR * 0.955;
-    const yHalfBase = buildSculptedSpoke(
+    const rKink = rimR * 0.48;
+    const r1 = rimR * 0.948;
+    const yHalfL = buildSculptedSpoke(
       [
-        [r0, -0.010],
-        [rMid, -0.014],
-        [r1, -0.058],
-        [r1, -0.036],
-        [rMid, 0.004],
-        [r0, 0.012],
+        [r0, -0.013],
+        [rKink, -0.017],
+        [r1, -0.072],
+        [r1, -0.056],
+        [rKink, -0.003],
+        [r0, 0.006],
       ],
-      0.024,
-      0.004,
+      0.022,
+      0.0035,
     );
-    // Concave dish tilt toward outer lip
-    yHalfBase.rotateZ(0.16);
-    yHalfBase.translate(faceX + 0.025, 0, 0);
+    yHalfL.rotateZ(0.18);
+    yHalfL.translate(faceX + 0.028, 0, 0);
 
-    const yHalfMirror = buildSculptedSpoke(
+    const yHalfR = buildSculptedSpoke(
       [
-        [r0, -0.012],
-        [rMid, -0.004],
-        [r1, 0.036],
-        [r1, 0.058],
-        [rMid, 0.014],
-        [r0, 0.010],
+        [r0, -0.006],
+        [rKink, 0.003],
+        [r1, 0.056],
+        [r1, 0.072],
+        [rKink, 0.017],
+        [r0, 0.013],
       ],
-      0.024,
-      0.004,
+      0.022,
+      0.0035,
     );
-    yHalfMirror.rotateZ(0.16);
-    yHalfMirror.translate(faceX + 0.025, 0, 0);
+    yHalfR.rotateZ(0.18);
+    yHalfR.translate(faceX + 0.028, 0, 0);
 
     for (let s = 0; s < 5; s++) {
       const a = (s / 5) * Math.PI * 2;
-      const g1 = yHalfBase.clone();
-      g1.rotateX(a);
-      parts.push(g1);
-      const g2 = yHalfMirror.clone();
-      g2.rotateX(a);
-      parts.push(g2);
+      const g1 = yHalfL.clone(); g1.rotateX(a); parts.push(g1);
+      const g2 = yHalfR.clone(); g2.rotateX(a); parts.push(g2);
     }
-    yHalfBase.dispose();
-    yHalfMirror.dispose();
+    yHalfL.dispose();
+    yHalfR.dispose();
   } else if (rimStyle === 'deepdish') {
-    // 6 thick concave TE37-style sculpted tapered spokes recessed deeply inside the chrome lip
-    const r0 = rimR * 0.25;
-    const r1 = rimR * 0.945;
+    // 6 wide sculpted concave TE37-style spokes recessed inside deep chrome lip (matching rim_deepdish photo)
+    const r0 = rimR * 0.24;
+    const rMid = rimR * 0.56;
+    const r1 = rimR * 0.935;
     const spokeBase = buildSculptedSpoke(
       [
-        [r0, -0.032],
-        [r1, -0.024],
-        [r1, 0.024],
-        [r0, 0.032],
+        [r0, -0.036],
+        [rMid, -0.030],
+        [r1, -0.028],
+        [r1, 0.028],
+        [rMid, 0.030],
+        [r0, 0.036],
       ],
-      0.034,
-      0.006,
+      0.036,
+      0.0065,
     );
-    // Deep concave sweep forward into the inner barrel step
-    spokeBase.rotateZ(0.24);
-    spokeBase.translate(faceX + 0.01, 0, 0);
+    spokeBase.rotateZ(0.26);
+    spokeBase.translate(faceX + 0.016, 0, 0);
 
     for (let s = 0; s < 6; s++) {
       const a = (s / 6) * Math.PI * 2;
@@ -414,137 +428,193 @@ function buildRimGeometry(
     }
     spokeBase.dispose();
   } else if (rimStyle === 'forgedmesh') {
-    // Classic BBS-style 10-pair cross-spoke Y-mesh basketweave (20 sculpted intersecting spokes + inner ring)
-    const r0 = rimR * 0.25;
-    const rFork = rimR * 0.46;
-    const r1 = rimR * 0.945;
+    // Authentic BBS gold cross-spoke diamond mesh (10 inner Y-pairs + outer criss-cross lattice matching rim_forgedmesh photo)
+    const r0 = rimR * 0.245;
+    const rFork = rimR * 0.45;
+    const rMid = rimR * 0.68;
+    const r1 = rimR * 0.93;
 
     const branchA = buildSculptedSpoke(
       [
-        [r0, -0.008],
-        [rFork, -0.010],
-        [r1, -0.068],
-        [r1, -0.052],
-        [rFork, 0.006],
-        [r0, 0.008],
+        [r0, -0.007],
+        [rFork, -0.009],
+        [r1, -0.074],
+        [r1, -0.060],
+        [rFork, 0.005],
+        [r0, 0.007],
       ],
-      0.018,
-      0.003,
+      0.016,
+      0.0025,
     );
-    branchA.rotateZ(0.08);
-    branchA.translate(faceX + 0.005, 0, 0);
+    branchA.rotateZ(0.06);
+    branchA.translate(faceX + 0.006, 0, 0);
 
     const branchB = buildSculptedSpoke(
       [
-        [r0, -0.008],
-        [rFork, -0.006],
-        [r1, 0.052],
-        [r1, 0.068],
-        [rFork, 0.010],
-        [r0, 0.008],
+        [r0, -0.007],
+        [rFork, -0.005],
+        [r1, 0.060],
+        [r1, 0.074],
+        [rFork, 0.009],
+        [r0, 0.007],
       ],
-      0.018,
-      0.003,
-    );
-    branchB.rotateZ(0.08);
-    branchB.translate(faceX + 0.005, 0, 0);
-
-    // Outer criss-cross tie web between adjacent Y-branches
-    const crossA = buildSculptedSpoke(
-      [
-        [rFork * 1.18, -0.014],
-        [r1, 0.032],
-        [r1, 0.044],
-        [rFork * 1.18, -0.002],
-      ],
-      0.015,
+      0.016,
       0.0025,
     );
-    crossA.rotateZ(0.08);
-    crossA.translate(faceX + 0.002, 0, 0);
+    branchB.rotateZ(0.06);
+    branchB.translate(faceX + 0.006, 0, 0);
+
+    // Secondary diamond cross-ties creating true BBS woven-mesh triangles/diamonds
+    const crossL = buildSculptedSpoke(
+      [
+        [rFork, -0.004],
+        [rMid, -0.042],
+        [r1, 0.014],
+        [r1, 0.026],
+        [rMid, -0.028],
+        [rFork, 0.008],
+      ],
+      0.014,
+      0.002,
+    );
+    crossL.rotateZ(0.06);
+    crossL.translate(faceX + 0.004, 0, 0);
+
+    const crossR = buildSculptedSpoke(
+      [
+        [rFork, -0.008],
+        [rMid, 0.028],
+        [r1, -0.026],
+        [r1, -0.014],
+        [rMid, 0.042],
+        [rFork, 0.004],
+      ],
+      0.014,
+      0.002,
+    );
+    crossR.rotateZ(0.06);
+    crossR.translate(faceX + 0.004, 0, 0);
 
     const meshPairs = lowSpec ? 8 : 10;
     for (let s = 0; s < meshPairs; s++) {
       const a = (s / meshPairs) * Math.PI * 2;
       const g1 = branchA.clone(); g1.rotateX(a); parts.push(g1);
       const g2 = branchB.clone(); g2.rotateX(a); parts.push(g2);
-      const g3 = crossA.clone(); g3.rotateX(a); parts.push(g3);
+      const g3 = crossL.clone(); g3.rotateX(a); parts.push(g3);
+      const g4 = crossR.clone(); g4.rotateX(a); parts.push(g4);
     }
     branchA.dispose();
     branchB.dispose();
-    crossA.dispose();
+    crossL.dispose();
+    crossR.dispose();
 
-    // Inner step-lip assembly rivets (classic 3-piece forged wheel detail)
-    const rivetCount = lowSpec ? 20 : 30;
-    for (let i = 0; i < rivetCount; i++) {
-      const a = (i / rivetCount) * Math.PI * 2;
-      const rv = new CylinderGeometry(0.004, 0.004, 0.010, 6);
-      rv.rotateZ(Math.PI / 2);
-      rv.translate(faceX + 0.038, Math.cos(a) * rimR * 0.905, Math.sin(a) * rimR * 0.905);
-      lugParts.push(rv);
-    }
+    // Inner step-lip perimeter seat ring
+    const seatRing = new LatheGeometry(
+      [
+        new Vector2(rimR * 0.895, faceX - 0.004),
+        new Vector2(rimR * 0.935, faceX - 0.004),
+        new Vector2(rimR * 0.935, faceX + 0.024),
+        new Vector2(rimR * 0.895, faceX + 0.024),
+      ],
+      radialSegs,
+    );
+    seatRing.rotateZ(Math.PI / 2);
+    parts.push(seatRing);
   } else {
-    // Track Mono-Block: 5 sculpted concave H-profile forged blades with raised outer ribs
-    const r0 = rimR * 0.25;
-    const r1 = rimR * 0.955;
+    // Track Mono-Block: 5 bold concave forged spokes with milled center weight-reduction pockets (matching rim_monoblock photo)
+    const r0 = rimR * 0.245;
+    const r1 = rimR * 0.95;
 
-    // Central recessed web
+    // Recessed pocket floor web
     const webBase = buildSculptedSpoke(
       [
-        [r0, -0.025],
-        [r1, -0.029],
-        [r1, 0.029],
-        [r0, 0.025],
+        [r0, -0.024],
+        [r1, -0.028],
+        [r1, 0.028],
+        [r0, 0.024],
       ],
-      0.016,
-      0.003,
+      0.013,
+      0.0025,
     );
-    webBase.rotateZ(0.20);
-    webBase.translate(faceX + 0.015, 0, 0);
+    webBase.rotateZ(0.21);
+    webBase.translate(faceX + 0.014, 0, 0);
 
-    // Raised left & right machined perimeter ribs (creates authentic forged monoblock pocket look)
+    // Raised machined left & right frame rails around the milled pocket
     const ribL = buildSculptedSpoke(
       [
-        [r0, -0.030],
-        [r1, -0.035],
-        [r1, -0.020],
-        [r0, -0.017],
+        [r0, -0.032],
+        [r1, -0.037],
+        [r1, -0.021],
+        [r0, -0.018],
       ],
-      0.028,
-      0.004,
+      0.027,
+      0.0045,
     );
-    ribL.rotateZ(0.20);
-    ribL.translate(faceX + 0.022, 0, 0);
+    ribL.rotateZ(0.21);
+    ribL.translate(faceX + 0.023, 0, 0);
 
     const ribR = buildSculptedSpoke(
       [
-        [r0, 0.017],
-        [r1, 0.020],
-        [r1, 0.035],
-        [r0, 0.030],
+        [r0, 0.018],
+        [r1, 0.021],
+        [r1, 0.037],
+        [r0, 0.032],
       ],
-      0.028,
+      0.027,
+      0.0045,
+    );
+    ribR.rotateZ(0.21);
+    ribR.translate(faceX + 0.023, 0, 0);
+
+    // Outer & inner pocket end bridges (closes the milled rectangular slot cleanly like the photo)
+    const bridgeOut = buildSculptedSpoke(
+      [
+        [r1 - 0.026, -0.036],
+        [r1, -0.037],
+        [r1, 0.037],
+        [r1 - 0.026, 0.036],
+      ],
+      0.027,
       0.004,
     );
-    ribR.rotateZ(0.20);
-    ribR.translate(faceX + 0.022, 0, 0);
+    bridgeOut.rotateZ(0.21);
+    bridgeOut.translate(faceX + 0.023, 0, 0);
+
+    const bridgeIn = buildSculptedSpoke(
+      [
+        [r0, -0.032],
+        [r0 + 0.028, -0.033],
+        [r0 + 0.028, 0.033],
+        [r0, 0.032],
+      ],
+      0.027,
+      0.004,
+    );
+    bridgeIn.rotateZ(0.21);
+    bridgeIn.translate(faceX + 0.023, 0, 0);
 
     for (let s = 0; s < 5; s++) {
       const a = (s / 5) * Math.PI * 2;
       const gw = webBase.clone(); gw.rotateX(a); parts.push(gw);
       const gl = ribL.clone(); gl.rotateX(a); parts.push(gl);
       const gr = ribR.clone(); gr.rotateX(a); parts.push(gr);
+      const go = bridgeOut.clone(); go.rotateX(a); parts.push(go);
+      const gi = bridgeIn.clone(); gi.rotateX(a); parts.push(gi);
     }
     webBase.dispose();
     ribL.dispose();
     ribR.dispose();
+    bridgeOut.dispose();
+    bridgeIn.dispose();
   }
 
   return {
     rimGeo: mergeWheelParts(parts),
     lipGeo,
     capGeo,
+    capMatchesRim,
     lugGeo: mergeWheelParts(lugParts),
+    darkLugs,
   };
 }
 
@@ -562,28 +632,11 @@ export function buildSharedAftermarketWheelSet(
   lowSpec = false,
 ): SharedAftermarketWheelSet {
   const { geo: tireGeo, rimR } = buildTireGeometry(radius, width, tireCompound, lowSpec);
-  const { rimGeo, lipGeo, capGeo, lugGeo } = buildRimGeometry(rimStyle, rimR, width, lowSpec);
+  const { rimGeo, lipGeo, capGeo, capMatchesRim, lugGeo, darkLugs } = buildRimGeometry(rimStyle, rimR, width, lowSpec);
 
-  const discGeo = new CylinderGeometry(rimR * 0.80, rimR * 0.80, 0.026, 36);
+  const discGeo = new CylinderGeometry(rimR * 0.78, rimR * 0.78, 0.024, 36);
   discGeo.rotateZ(Math.PI / 2);
-  discGeo.translate(-width * 0.06, 0, 0);
-
-  // Sculpted 6-piston brake caliper behind the spokes
-  const calShape = new Shape();
-  calShape.absarc(0, 0, rimR * 0.83, -0.45, 0.45, false);
-  calShape.absarc(0, 0, rimR * 0.54, 0.45, -0.45, true);
-  calShape.closePath();
-  const caliperGeo = new ExtrudeGeometry(calShape, {
-    depth: 0.068,
-    bevelEnabled: true,
-    bevelThickness: 0.008,
-    bevelSize: 0.006,
-    bevelSegments: 2,
-    curveSegments: 14,
-  });
-  caliperGeo.translate(0, 0, -0.034);
-  caliperGeo.rotateY(Math.PI / 2);
-  caliperGeo.translate(-width * 0.05, 0, 0);
+  discGeo.translate(-width * 0.08, 0, 0);
 
   const discPack = getBrakeDiscTextures(lowSpec);
   const treadPack = getTireTreadTextures(lowSpec);
@@ -617,16 +670,16 @@ export function buildSharedAftermarketWheelSet(
     : null;
 
   const capMat = new MeshStandardMaterial({
-    color: 0x14161a,
-    metalness: 0.55,
-    roughness: 0.32,
+    color: rimStyle === 'forgedmesh' ? 0x0d0f13 : 0x181b20,
+    metalness: rimStyle === 'forgedmesh' ? 0.45 : 0.28,
+    roughness: rimStyle === 'forgedmesh' ? 0.16 : 0.48,
   });
 
   const lugMat = new MeshStandardMaterial({
-    color: 0xe2e8f0,
-    metalness: 0.98,
-    roughness: 0.14,
-    envMapIntensity: 1.9,
+    color: darkLugs ? 0x262a31 : 0xe2e8f0,
+    metalness: darkLugs ? 0.82 : 0.98,
+    roughness: darkLugs ? 0.28 : 0.14,
+    envMapIntensity: darkLugs ? 1.2 : 1.9,
   });
 
   const discMat = new MeshStandardMaterial({
@@ -638,16 +691,8 @@ export function buildSharedAftermarketWheelSet(
     roughness: 0.34,
   });
 
-  const caliperMat = new MeshPhysicalMaterial({
-    color: 0xdc2626,
-    metalness: 0.45,
-    roughness: 0.24,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.08,
-  });
-
-  const geos: BufferGeometry[] = [tireGeo, rimGeo, capGeo, lugGeo, discGeo, caliperGeo];
-  const mats: Material[] = [tireMat, rimMat, capMat, lugMat, discMat, caliperMat];
+  const geos: BufferGeometry[] = [tireGeo, rimGeo, capGeo, lugGeo, discGeo];
+  const mats: Material[] = [tireMat, rimMat, capMat, lugMat, discMat];
   if (lipGeo) geos.push(lipGeo);
   if (lipMat) mats.push(lipMat);
 
@@ -673,7 +718,8 @@ export function buildSharedAftermarketWheelSet(
         g.add(lipMesh);
       }
 
-      const capMesh = new Mesh(capGeo, capMat);
+      // Deep-Dish & Monoblock use a body-matched center cap (matching photos); Forged Mesh & Multi-Spoke use black caps
+      const capMesh = new Mesh(capGeo, capMatchesRim ? rimMat : capMat);
       g.add(capMesh);
 
       const lugMesh = new Mesh(lugGeo, lugMat);
@@ -681,9 +727,6 @@ export function buildSharedAftermarketWheelSet(
 
       const discMesh = new Mesh(discGeo, discMat);
       g.add(discMesh);
-
-      const calMesh = new Mesh(caliperGeo, caliperMat);
-      g.add(calMesh);
 
       // Geometry is authored with outer face toward +X (left wheel); mirror on right wheels
       if (!left) {

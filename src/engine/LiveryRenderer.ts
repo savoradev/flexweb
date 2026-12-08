@@ -207,6 +207,231 @@ function drawLiveryOntoContext(
       ctx.globalAlpha = 1;
       break;
     }
+    case 'text': {
+      const label = (livery.customText ?? 'FLEXWEB').trim().slice(0, 22) || 'FLEXWEB';
+      const fontSize = Math.round(W * 0.058 * Math.sqrt(pScale));
+      const strokeW = Math.max(3, Math.round(fontSize * 0.14));
+      ctx.font = `900 italic ${fontSize}px "Arial Black", "Impact", system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineJoin = 'round';
+      // Left & right flank door lettering (readable upright on both sides of the car)
+      const sideConfigs: { cx: number; rot: number }[] = [
+        { cx: W * 0.16, rot: Math.PI * 0.5 },
+        { cx: W * 0.84, rot: -Math.PI * 0.5 },
+      ];
+      for (const sc of sideConfigs) {
+        ctx.save();
+        ctx.translate(sc.cx, H * 0.52);
+        ctx.rotate(sc.rot);
+        // Subtle racing underline accent bar
+        const tw = Math.min(H * 0.56, ctx.measureText(label).width + fontSize * 0.55);
+        ctx.fillStyle = sec;
+        ctx.globalAlpha = 0.88;
+        ctx.fillRect(-tw * 0.5, fontSize * 0.54, tw, Math.max(3, fontSize * 0.11));
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = strokeW;
+        ctx.strokeStyle = sec;
+        ctx.strokeText(label, 0, 0, H * 0.62);
+        ctx.fillStyle = pri;
+        ctx.fillText(label, 0, 0, H * 0.62);
+        ctx.restore();
+      }
+      // Hood banner text (front center)
+      ctx.save();
+      ctx.translate(W * 0.5, H * 0.77);
+      const hoodSize = Math.round(W * 0.044 * Math.sqrt(pScale));
+      ctx.font = `900 italic ${hoodSize}px "Arial Black", "Impact", system-ui, sans-serif`;
+      ctx.lineWidth = Math.max(2, Math.round(hoodSize * 0.14));
+      ctx.strokeStyle = sec;
+      ctx.strokeText(label, 0, 0, W * 0.36);
+      ctx.fillStyle = pri;
+      ctx.fillText(label, 0, 0, W * 0.36);
+      ctx.restore();
+      break;
+    }
+    case 'flames': {
+      // Swept hot-rod flames shooting backward from the front nose & fenders
+      const flameLen = H * 0.58 * Math.min(1.35, Math.sqrt(pScale));
+      const tongues = 7;
+      for (let pass = 0; pass < 2; pass++) {
+        ctx.fillStyle = pass === 0 ? sec : pri;
+        const inset = pass === 0 ? 0 : W * 0.012;
+        const lenScale = pass === 0 ? 1.0 : 0.90;
+        ctx.beginPath();
+        ctx.moveTo(0, H);
+        for (let i = 0; i <= tongues; i++) {
+          const u0 = i / tongues;
+          const uMid = (i + 0.5) / tongues;
+          const tipY = H - flameLen * lenScale * (0.68 + 0.32 * Math.sin(i * 2.1 + 0.5));
+          const valY = H - flameLen * lenScale * 0.28;
+          ctx.quadraticCurveTo(u0 * W + inset, valY, Math.min(W, uMid * W), tipY);
+          if (i < tongues) {
+            ctx.quadraticCurveTo((uMid + 0.04) * W, valY * 0.96, ((i + 1) / tongues) * W - inset, valY);
+          }
+        }
+        ctx.lineTo(W, H);
+        ctx.closePath();
+        ctx.fill();
+      }
+      break;
+    }
+    case 'tribal_drift': {
+      // Aggressive JDM drift tribal blades sweeping along both flanks
+      const span = H * 0.68 * Math.min(1.25, Math.sqrt(pScale));
+      for (const side of [-1, 1]) {
+        const cx = side < 0 ? W * 0.16 : W * 0.84;
+        ctx.save();
+        ctx.translate(cx, H * 0.52);
+        ctx.scale(side, 1);
+        for (let b = 0; b < 3; b++) {
+          const offY = (b - 1) * span * 0.18;
+          const wBlade = W * (0.11 - b * 0.018) * Math.sqrt(pScale);
+          ctx.fillStyle = b === 1 ? sec : pri;
+          ctx.beginPath();
+          ctx.moveTo(-wBlade * 0.6, offY + span * 0.34);
+          ctx.quadraticCurveTo(wBlade * 0.85, offY + span * 0.05, -wBlade * 0.2, offY - span * 0.38);
+          ctx.quadraticCurveTo(wBlade * 0.18, offY - span * 0.02, -wBlade * 0.9, offY + span * 0.24);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+      break;
+    }
+    case 'cyber_hex': {
+      // Motorsport hexagonal honeycomb wrap with accent cells
+      const r = Math.max(12, W * 0.036 / Math.sqrt(pScale));
+      const dx = r * 1.75;
+      const dy = r * 1.52;
+      ctx.lineWidth = Math.max(1.5, r * 0.10);
+      for (let row = -1; row * dy < H + r; row++) {
+        for (let col = -1; col * dx < W + r; col++) {
+          const cx = col * dx + (row % 2 === 0 ? 0 : dx * 0.5);
+          const cy = row * dy;
+          const hVal = Math.abs(Math.sin(row * 17.3 + col * 31.7) * 43758.5) % 1;
+          ctx.beginPath();
+          for (let k = 0; k < 6; k++) {
+            const a = (k / 6) * Math.PI * 2 + Math.PI / 6;
+            const px = cx + Math.cos(a) * (r * 0.88);
+            const py = cy + Math.sin(a) * (r * 0.88);
+            if (k === 0) ctx.moveTo(px, py);
+            else ctx.lineTo(px, py);
+          }
+          ctx.closePath();
+          if (hVal > 0.72) {
+            ctx.fillStyle = hVal > 0.89 ? sec : pri;
+            ctx.globalAlpha = hVal > 0.89 ? 0.55 : 0.35;
+            ctx.fill();
+          }
+          ctx.globalAlpha = 0.55;
+          ctx.strokeStyle = pri;
+          ctx.stroke();
+        }
+      }
+      ctx.globalAlpha = 1;
+      break;
+    }
+    case 'rally_checker': {
+      // Swept diagonal checkered racing flag across flanks & rear deck
+      const cell = Math.max(14, Math.round(W * 0.036 / Math.sqrt(pScale)));
+      ctx.save();
+      for (const side of [-1, 1]) {
+        const startX = side < 0 ? 0 : W * 0.68;
+        const endX = side < 0 ? W * 0.32 : W;
+        for (let y = 0; y < H * 0.72; y += cell) {
+          const fade = 1 - y / (H * 0.72);
+          for (let x = startX; x < endX; x += cell) {
+            const ix = Math.floor(x / cell);
+            const iy = Math.floor(y / cell);
+            if ((ix + iy) % 2 === 0) {
+              ctx.fillStyle = (ix + iy) % 4 === 0 ? pri : sec;
+              ctx.globalAlpha = Math.max(0.12, fade * 0.92);
+              ctx.fillRect(x, y, cell, cell);
+            }
+          }
+        }
+      }
+      ctx.globalAlpha = 1;
+      ctx.restore();
+      break;
+    }
+    case 'gulf_heritage': {
+      // Classic Le Mans endurance wide center stripe + contrasting pinstripes + side roundels
+      const stripeW = W * 0.14 * pScale;
+      const pinW = Math.max(3, W * 0.01 * pScale);
+      ctx.fillStyle = pri;
+      ctx.fillRect(W * 0.5 - stripeW * 0.5, 0, stripeW, H);
+      ctx.fillStyle = sec;
+      ctx.fillRect(W * 0.5 - stripeW * 0.5 - pinW * 1.4, 0, pinW, H);
+      ctx.fillRect(W * 0.5 + stripeW * 0.5 + pinW * 0.4, 0, pinW, H);
+      const rr = W * 0.072 * Math.sqrt(pScale);
+      for (const cx of [W * 0.16, W * 0.84]) {
+        ctx.beginPath();
+        ctx.arc(cx, H * 0.52, rr, 0, Math.PI * 2);
+        ctx.fillStyle = sec;
+        ctx.fill();
+        ctx.lineWidth = Math.max(3, rr * 0.1);
+        ctx.strokeStyle = pri;
+        ctx.stroke();
+      }
+      break;
+    }
+    case 'lightning_bolt': {
+      // Sharp jagged lightning bolts across both flanks and hood
+      for (const side of [-1, 1]) {
+        const cx = side < 0 ? W * 0.16 : W * 0.84;
+        ctx.save();
+        ctx.translate(cx, H * 0.5);
+        ctx.scale(side * Math.sqrt(pScale), Math.sqrt(pScale));
+        for (let p = 0; p < 2; p++) {
+          ctx.fillStyle = p === 0 ? sec : pri;
+          const dx = p === 0 ? W * 0.012 : 0;
+          ctx.beginPath();
+          ctx.moveTo(-W * 0.05 + dx, H * 0.36);
+          ctx.lineTo(W * 0.06 + dx, H * 0.08);
+          ctx.lineTo(-W * 0.01 + dx, H * 0.06);
+          ctx.lineTo(W * 0.07 + dx, -H * 0.18);
+          ctx.lineTo(-W * 0.02 + dx, -H * 0.16);
+          ctx.lineTo(W * 0.03 + dx, -H * 0.38);
+          ctx.lineTo(-W * 0.07 + dx, -H * 0.08);
+          ctx.lineTo(0 + dx, -H * 0.07);
+          ctx.lineTo(-W * 0.08 + dx, H * 0.16);
+          ctx.lineTo(-W * 0.01 + dx, H * 0.15);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+      break;
+    }
+    case 'sunburst_jdm': {
+      // Classic JDM Rising Sun rays centered on hood & radiating across fenders
+      const cx = W * 0.5;
+      const cy = H * 0.72;
+      const rays = 14;
+      const maxR = Math.hypot(W, H);
+      ctx.save();
+      ctx.translate(cx, cy);
+      for (let i = 0; i < rays; i++) {
+        const a0 = (i / rays) * Math.PI * 2;
+        const a1 = a0 + (Math.PI / rays) * Math.min(1.25, pScale * 0.92);
+        ctx.fillStyle = i % 2 === 0 ? pri : sec;
+        ctx.globalAlpha = i % 2 === 0 ? 0.9 : 0.32;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, maxR, a0, a1);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.arc(0, 0, W * 0.085 * Math.sqrt(pScale), 0, Math.PI * 2);
+      ctx.fillStyle = pri;
+      ctx.fill();
+      ctx.restore();
+      break;
+    }
     case 'none':
     default:
       break;

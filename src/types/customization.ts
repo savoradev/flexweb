@@ -3,7 +3,21 @@ export type RimStyleId = 'stock' | 'multispoke' | 'deepdish' | 'forgedmesh' | 'm
 export type RimFinish = 'metallic' | 'gloss' | 'matte' | 'chrome';
 export type TireCompoundId = 'street' | 'sport' | 'drift' | 'offroad';
 export type RemovablePartId = 'hood' | 'bumperF' | 'bumperR' | 'doorL' | 'doorR' | 'trunk';
-export type LiveryPatternId = 'none' | 'racing_stripes' | 'side_stripe' | 'two_tone' | 'chevron' | 'camo_geo';
+export type LiveryPatternId =
+  | 'none'
+  | 'text'
+  | 'racing_stripes'
+  | 'side_stripe'
+  | 'two_tone'
+  | 'chevron'
+  | 'camo_geo'
+  | 'flames'
+  | 'tribal_drift'
+  | 'cyber_hex'
+  | 'rally_checker'
+  | 'gulf_heritage'
+  | 'lightning_bolt'
+  | 'sunburst_jdm';
 export type LiveryLayerKind =
   | 'square'
   | 'rect'
@@ -56,6 +70,7 @@ export interface LiveryConfig {
   primaryColor: string;
   secondaryColor: string;
   patternScale: number; // 0.5 .. 2.0
+  customText?: string;  // user text when pattern === 'text'
   layers: LiveryLayer[];
 }
 
@@ -266,11 +281,19 @@ export const REMOVABLE_PART_META: {
 
 export const LIVERY_PATTERN_OPTIONS: { id: LiveryPatternId; name: string }[] = [
   { id: 'none', name: 'Solid Paint' },
+  { id: 'text', name: 'Text' },
   { id: 'racing_stripes', name: 'Twin Stripes' },
   { id: 'side_stripe', name: 'Side Flank' },
   { id: 'two_tone', name: 'Two-Tone' },
   { id: 'chevron', name: 'Apex Chevron' },
   { id: 'camo_geo', name: 'Geo Camo' },
+  { id: 'flames', name: 'Hot Flames' },
+  { id: 'tribal_drift', name: 'Drift Tribal' },
+  { id: 'cyber_hex', name: 'Hex Carbon' },
+  { id: 'rally_checker', name: 'Rally Checker' },
+  { id: 'gulf_heritage', name: 'Le Mans' },
+  { id: 'lightning_bolt', name: 'Thunder Bolt' },
+  { id: 'sunburst_jdm', name: 'Rising Sun' },
 ];
 
 export const SUSPENSION_PRESETS: { name: string; suspension: SuspensionConfig }[] = [
@@ -390,6 +413,7 @@ export function createDefaultCustomization(defaultHex = '#8e969d'): VehicleCusto
       primaryColor: '#f59e0b',
       secondaryColor: '#ffffff',
       patternScale: 1.0,
+      customText: 'FLEXWEB',
       layers: [],
     },
     wheels: {

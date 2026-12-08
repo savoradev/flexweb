@@ -193,6 +193,12 @@ function PatternPreviewSvg({
           <polygon points="74,56 100,0 112,0 86,56" fill={primary} opacity="0.82" />
         </>
       )}
+      {pattern === 'text' && (
+        <>
+          <text x="60" y="33" textAnchor="middle" fill={primary} stroke={secondary} strokeWidth="1.5" fontSize="19" fontWeight="900" fontStyle="italic">TEXT</text>
+          <rect x="20" y="40" width="80" height="3" rx="1.5" fill={secondary} opacity="0.88" />
+        </>
+      )}
       {pattern === 'camo_geo' && (
         <>
           <polygon points="4,8 34,2 26,30" fill={primary} opacity="0.85" />
@@ -200,6 +206,62 @@ function PatternPreviewSvg({
           <polygon points="62,6 102,14 78,48" fill={primary} opacity="0.82" />
           <polygon points="88,2 120,10 112,52 84,36" fill={secondary} opacity="0.65" />
           <polygon points="8,36 46,32 34,56 2,54" fill={secondary} opacity="0.68" />
+        </>
+      )}
+      {pattern === 'flames' && (
+        <>
+          <path d="M0,56 Q22,12 46,32 Q66,6 88,28 Q106,12 120,24 L120,56 Z" fill={secondary} />
+          <path d="M0,56 Q24,22 46,38 Q68,16 88,34 Q108,20 120,30 L120,56 Z" fill={primary} />
+        </>
+      )}
+      {pattern === 'tribal_drift' && (
+        <>
+          <path d="M6,44 Q52,18 112,10 Q68,28 24,48 Z" fill={primary} />
+          <path d="M16,52 Q62,30 116,24 Q74,38 36,54 Z" fill={secondary} />
+        </>
+      )}
+      {pattern === 'cyber_hex' && (
+        <>
+          <polygon points="22,14 34,14 40,24 34,34 22,34 16,24" fill={primary} opacity="0.45" stroke={primary} strokeWidth="1.5" />
+          <polygon points="46,14 58,14 64,24 58,34 46,34 40,24" fill="none" stroke={primary} strokeWidth="1.5" />
+          <polygon points="70,14 82,14 88,24 82,34 70,34 64,24" fill={secondary} opacity="0.55" stroke={primary} strokeWidth="1.5" />
+          <polygon points="34,34 46,34 52,44 46,54 34,54 28,44" fill={primary} opacity="0.35" stroke={primary} strokeWidth="1.5" />
+          <polygon points="58,34 70,34 76,44 70,54 58,54 52,44" fill="none" stroke={primary} strokeWidth="1.5" />
+        </>
+      )}
+      {pattern === 'rally_checker' && (
+        <>
+          <rect x="8" y="8" width="12" height="12" fill={primary} />
+          <rect x="32" y="8" width="12" height="12" fill={secondary} />
+          <rect x="20" y="20" width="12" height="12" fill={secondary} />
+          <rect x="44" y="20" width="12" height="12" fill={primary} />
+          <rect x="8" y="32" width="12" height="12" fill={secondary} />
+          <rect x="32" y="32" width="12" height="12" fill={primary} />
+          <rect x="56" y="32" width="12" height="12" fill={secondary} opacity="0.65" />
+        </>
+      )}
+      {pattern === 'gulf_heritage' && (
+        <>
+          <rect x="0" y="18" width="120" height="20" fill={primary} />
+          <rect x="0" y="14" width="120" height="2.2" fill={secondary} />
+          <rect x="0" y="39.8" width="120" height="2.2" fill={secondary} />
+          <circle cx="92" cy="28" r="11" fill={secondary} stroke={primary} strokeWidth="2.5" />
+        </>
+      )}
+      {pattern === 'lightning_bolt' && (
+        <>
+          <polygon points="10,44 54,20 46,30 112,10 64,36 72,26" fill={secondary} />
+          <polygon points="8,42 52,18 44,28 110,8 62,34 70,24" fill={primary} />
+        </>
+      )}
+      {pattern === 'sunburst_jdm' && (
+        <>
+          <polygon points="60,34 0,0 24,0" fill={primary} opacity="0.85" />
+          <polygon points="60,34 48,0 72,0" fill={primary} opacity="0.85" />
+          <polygon points="60,34 96,0 120,0" fill={primary} opacity="0.85" />
+          <polygon points="60,34 120,20 120,42" fill={primary} opacity="0.85" />
+          <polygon points="60,34 0,20 0,42" fill={primary} opacity="0.85" />
+          <circle cx="60" cy="34" r="10" fill={primary} />
         </>
       )}
       <rect x="0" y="0" width="120" height="22" fill="url(#shwGloss)" opacity="0.22" />
@@ -1290,6 +1352,26 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
 
                   {customization.livery.pattern !== 'none' && (
                     <div className="shw-subbox">
+                      {customization.livery.pattern === 'text' && (
+                        <div className="shw-slider-row" style={{ marginBottom: 8 }}>
+                          <div className="shw-slider-head">
+                            <span>Custom Car Text</span>
+                          </div>
+                          <input
+                            type="text"
+                            maxLength={22}
+                            placeholder="Enter your text..."
+                            className="shw-text-input"
+                            style={{ width: '100%' }}
+                            value={customization.livery.customText ?? 'FLEXWEB'}
+                            onChange={(e) =>
+                              updateCustom((d) => {
+                                d.livery.customText = e.target.value;
+                              })
+                            }
+                          />
+                        </div>
+                      )}
                       <div className="shw-dual-colors">
                         <label className="shw-color-label">
                           <span>Wrap Color</span>

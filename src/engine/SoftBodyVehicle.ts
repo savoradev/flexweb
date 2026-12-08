@@ -1815,40 +1815,71 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const stockList = this.stockWheelChildren[w];
         for (let c = 0; c < stockList.length; c++) stockList[c].visible = true;
       }
-      // Tint stock procedural/GLB rim material when customized
+      // Tint stock procedural/GLB rim material when customized (works on all GLB & procedural wheels)
       const isDefaultStockColor = wCfg.rimColorHex.toLowerCase() === '#b8c0c8' && wCfg.rimFinish === 'metallic';
-      const rimMats: MeshStandardMaterial[] = [this.src.materials.rim];
+      const rimMatSet = new Set<MeshStandardMaterial>([this.src.materials.rim]);
+      const excludeRe = /tire|tyre|rubber|tread|sidewall|brake|disc|disk|rotor|caliper|logo|emblem|badge/i;
+      const clonedMap = new Map<MeshStandardMaterial, MeshStandardMaterial>();
       for (let w = 0; w < 4; w++) {
-        this.wheels[w].spinner.traverse((o) => {
-          const m = o as Mesh;
-          if (!m.isMesh) return;
-          const ml = Array.isArray(m.material) ? m.material : [m.material];
-          for (let mi = 0; mi < ml.length; mi++) {
-            const sm = ml[mi] as MeshStandardMaterial;
-            if (sm?.isMeshStandardMaterial && /rim|wheel|alloy|spoke|felge/i.test(`${sm.name} ${m.name}`)) {
-              rimMats.push(sm);
+        const stockList = this.stockWheelChildren[w];
+        for (let c = 0; c < stockList.length; c++) {
+          stockList[c].traverse((o) => {
+            const m = o as Mesh;
+            if (!m.isMesh) return;
+            const ml = Array.isArray(m.material) ? m.material : [m.material];
+            let changedArr = false;
+            for (let mi = 0; mi < ml.length; mi++) {
+              let sm = ml[mi] as MeshStandardMaterial;
+              if (!sm?.isMeshStandardMaterial) continue;
+              const tag = `${sm.name} ${m.name}`;
+              if (excludeRe.test(tag)) continue;
+              // Skip dark matte rubber-like unnamed materials (likely tire sidewalls)
+              const lum = sm.color.r * 0.299 + sm.color.g * 0.587 + sm.color.b * 0.114;
+              if (!/rim|wheel|alloy|spoke|felge|chrome|metal|silver/i.test(tag) && sm.roughness > 0.72 && sm.metalness < 0.2 && lum < 0.14) {
+                continue;
+              }
+              // Clone once so tinting stock rims never accidentally tints shared body/trim materials
+              if (!sm.userData.__stockRimOwned && sm !== this.src.materials.rim) {
+                let owned = clonedMap.get(sm);
+                if (!owned) {
+                  owned = sm.clone();
+                  owned.userData.__stockRimOwned = true;
+                  clonedMap.set(sm, owned);
+                }
+                sm = owned;
+                if (Array.isArray(m.material)) {
+                  ml[mi] = sm;
+                  changedArr = true;
+                } else {
+                  m.material = sm;
+                }
+              }
+              rimMatSet.add(sm);
             }
-          }
-        });
+            if (changedArr && Array.isArray(m.material)) m.material = ml;
+          });
+        }
       }
-      for (let i = 0; i < rimMats.length; i++) {
-        const sm = rimMats[i];
+      rimMatSet.forEach((sm) => {
         if (sm.userData.__origRimHex === undefined) {
           sm.userData.__origRimHex = sm.color.getHex();
           sm.userData.__origRimMetal = sm.metalness;
           sm.userData.__origRimRough = sm.roughness;
+          sm.userData.__origRimMap = sm.map ?? null;
         }
         if (isDefaultStockColor) {
           sm.color.setHex(sm.userData.__origRimHex as number);
           sm.metalness = sm.userData.__origRimMetal as number;
           sm.roughness = sm.userData.__origRimRough as number;
+          sm.map = (sm.userData.__origRimMap as CanvasTexture | null) ?? null;
         } else {
+          sm.map = null;
           sm.color.set(wCfg.rimColorHex);
-          sm.metalness = wCfg.rimFinish === 'matte' ? 0.30 : wCfg.rimFinish === 'gloss' ? 0.40 : wCfg.rimFinish === 'chrome' ? 1.0 : 0.90;
-          sm.roughness = wCfg.rimFinish === 'matte' ? 0.68 : wCfg.rimFinish === 'gloss' ? 0.14 : wCfg.rimFinish === 'chrome' ? 0.06 : 0.22;
+          sm.metalness = wCfg.rimFinish === 'matte' ? 0.30 : wCfg.rimFinish === 'gloss' ? 0.42 : wCfg.rimFinish === 'chrome' ? 1.0 : 0.90;
+          sm.roughness = wCfg.rimFinish === 'matte' ? 0.65 : wCfg.rimFinish === 'gloss' ? 0.14 : wCfg.rimFinish === 'chrome' ? 0.05 : 0.20;
         }
         sm.needsUpdate = true;
-      }
+      });
     } else {
       for (let w = 0; w < 4; w++) {
         const stockList = this.stockWheelChildren[w];
