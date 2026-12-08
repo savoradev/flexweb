@@ -248,38 +248,42 @@ export function getProvingGroundConcreteSlabTextures(lowSpec: boolean): PBRTextu
 
     for (let y = 0; y < size; y++) {
       for (let x = 0; x < size; x++) {
-        // Soft sun-bleached concrete clouding + fine mineral aggregate grit
+        // Deep-contrast weathered concrete/asphalt (~#4a4f55 base) + sharp mineral aggregate grain
         const blotch =
-          Math.sin(x * freq * 2 + y * freq) * 5.5 +
-          Math.cos(x * freq * 3 - y * freq * 2) * 4.0 +
-          Math.sin((x + y) * freq * 5) * 2.2;
-        const grit = (rand() - 0.5) * 16;
-        const speck = rand() < 0.025 ? -18 : rand() > 0.98 ? 14 : 0;
-        const val = 198 + blotch + grit + speck;
+          Math.sin(x * freq * 2 + y * freq) * 4.5 +
+          Math.cos(x * freq * 3 - y * freq * 2) * 3.5 +
+          Math.sin((x + y) * freq * 5) * 2.0;
+        const grit = (rand() - 0.5) * 18;
+        const speck = rand() < 0.03 ? -16 : rand() > 0.982 ? 15 : 0;
+        const val = blotch + grit + speck;
         const i = y * size + x;
-        height[i] = Math.max(0, Math.min(1, 0.54 + (grit + speck) * 0.012 + blotch * 0.008));
+        height[i] = Math.max(0, Math.min(1, 0.54 + (grit + speck) * 0.013 + blotch * 0.008));
 
         const p = i * 4;
-        cd[p] = Math.max(135, Math.min(234, Math.round(val + 1)));
-        cd[p + 1] = Math.max(134, Math.min(232, Math.round(val)));
-        cd[p + 2] = Math.max(130, Math.min(228, Math.round(val - 3)));
+        cd[p] = Math.max(44, Math.min(112, Math.round(74 + val)));
+        cd[p + 1] = Math.max(48, Math.min(118, Math.round(79 + val)));
+        cd[p + 2] = Math.max(52, Math.min(124, Math.round(85 + val)));
         cd[p + 3] = 255;
 
-        const rv = Math.max(204, Math.min(248, Math.round(230 - blotch * 1.1 + (rand() - 0.5) * 12)));
+        // Roughness 0.78-0.88 (199-224) with grain-driven micro contrast
+        const rv = Math.max(199, Math.min(224, Math.round(212 - blotch * 1.2 + grit * 0.45 + (rand() - 0.5) * 8)));
         rd[p] = rv; rd[p + 1] = rv; rd[p + 2] = rv; rd[p + 3] = 255;
       }
     }
     cCtx.putImageData(cImg, 0, 0);
     rCtx.putImageData(rImg, 0, 0);
 
-    // Crisp recessed concrete slab expansion joints (dark grey groove + subtle bright edge bevel)
+    // Crisp recessed slab expansion joints (dark groove + subtle cool edge bevel, no white glare)
     const seamW = Math.max(1.6, size / 210);
-    cCtx.strokeStyle = 'rgba(72, 74, 78, 0.62)';
+    cCtx.strokeStyle = 'rgba(175, 184, 196, 0.24)';
+    cCtx.lineWidth = seamW * 2.2;
+    cCtx.strokeRect(seamW * 1.1, seamW * 1.1, size - seamW * 2.2, size - seamW * 2.2);
+    cCtx.strokeStyle = 'rgba(28, 32, 38, 0.65)';
     cCtx.lineWidth = seamW;
     cCtx.strokeRect(seamW * 0.5, seamW * 0.5, size - seamW, size - seamW);
 
     // Subtle secondary quarter-slab control joint
-    cCtx.strokeStyle = 'rgba(84, 86, 90, 0.28)';
+    cCtx.strokeStyle = 'rgba(30, 34, 40, 0.34)';
     cCtx.lineWidth = Math.max(1, size / 340);
     cCtx.beginPath();
     cCtx.moveTo(size * 0.5, 0); cCtx.lineTo(size * 0.5, size);

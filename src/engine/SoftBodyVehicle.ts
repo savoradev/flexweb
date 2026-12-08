@@ -1725,11 +1725,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       switch (paint.finish) {
         case 'gloss':
           sm.metalness = 0.22;
-          sm.roughness = Math.min(0.32, userRough * 0.72);
-          sm.envMapIntensity = 1.95;
+          sm.roughness = 0.22;
+          sm.envMapIntensity = 1.25;
           if (phys.isMeshPhysicalMaterial) {
-            phys.clearcoat = Math.max(0.75, userCoat);
-            phys.clearcoatRoughness = 0.03;
+            phys.clearcoat = 1.0;
+            phys.clearcoatRoughness = 0.07;
           }
           break;
         case 'matte':
@@ -1767,11 +1767,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         case 'metallic':
         default:
           sm.metalness = 0.74;
-          sm.roughness = Math.max(0.06, Math.min(0.45, userRough));
-          sm.envMapIntensity = 1.85;
+          sm.roughness = 0.22;
+          sm.envMapIntensity = 1.25;
           if (phys.isMeshPhysicalMaterial) {
-            phys.clearcoat = userCoat;
-            phys.clearcoatRoughness = 0.045;
+            phys.clearcoat = 1.0;
+            phys.clearcoatRoughness = 0.07;
           }
           break;
       }
@@ -6822,11 +6822,11 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
           metalnessMap: sm.metalnessMap,
           aoMap: sm.aoMap,
           metalness: 0.72,
-          roughness: 0.11,
+          roughness: 0.22,
           clearcoat: 1.0,
-          clearcoatRoughness: 0.04,
+          clearcoatRoughness: 0.07,
           reflectivity: 1.0,
-          envMapIntensity: 1.85,
+          envMapIntensity: 1.25,
           side: sm.side,
           transparent: false,
           opacity: 1.0,

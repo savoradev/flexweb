@@ -184,12 +184,12 @@ export class EngineCore {
   private fogTarget = 0;
   private fogFactor = 0;
   private headlightsOn = false;
-  private readonly dryHemiSky = new Color(0xdce8f8);
+  private readonly dryHemiSky = new Color(0xbfd8f5);
   private readonly wetHemiSky = new Color(0x6e8094);
   private readonly nightHemiSky = new Color(0x304d8a);
-  private readonly dryHemiGround = new Color(0x9ea2a8);
+  private readonly dryHemiGround = new Color(0x22262c);
   private readonly nightHemiGround = new Color(0x1f2d4d);
-  private readonly drySunCol = new Color(0xfffaf0);
+  private readonly drySunCol = new Color(0xfff2dc);
   private readonly wetSunCol = new Color(0xa9bdd4);
   private readonly nightMoonCol = new Color(0x88b0f2);
   private readonly nightSkyCol = new Color(0x1b2e5a);
@@ -377,7 +377,7 @@ export class EngineCore {
     this.renderer.setSize(w, h, false);
     this.renderer.outputColorSpace = SRGBColorSpace;
     this.renderer.toneMapping = ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.toneMappingExposure = 0.80;
     this.renderer.shadowMap.enabled = !this.isMobilePhone;
     this.renderer.shadowMap.autoUpdate = false;
     this.renderer.shadowMap.needsUpdate = !this.isMobilePhone;
@@ -389,7 +389,7 @@ export class EngineCore {
 
     // Scene, animated procedural cloud skybox & throttled real-time CubeCamera reflections (60 FPS)
     this.scene.background = SKY_COLOR;
-    this.scene.fog = new FogExp2(SKY_COLOR.getHex(), 0.00006);
+    this.scene.fog = new FogExp2(SKY_COLOR.getHex(), 0.000038);
 
     const skyMat = new ShaderMaterial({
       side: BackSide,
@@ -442,17 +442,19 @@ export class EngineCore {
 
           // Crisp photorealistic daylight sky (soft cerulean zenith -> bright silver-white horizon) & rich cobalt night sky
           float dusk = sin(n * 3.14159265) * (1.0 - r * 0.78);
-          vec3 zenith = mix(vec3(0.30, 0.48, 0.74), vec3(0.09, 0.12, 0.17), r);
-          vec3 horizon = mix(vec3(0.84, 0.87, 0.91), vec3(0.27, 0.31, 0.37), r);
-          vec3 ground = mix(vec3(0.68, 0.69, 0.71), vec3(0.15, 0.18, 0.22), r);
+          vec3 zenith = mix(vec3(0.15, 0.33, 0.64), vec3(0.09, 0.12, 0.17), r);
+          vec3 horizon = mix(vec3(0.66, 0.76, 0.87), vec3(0.27, 0.31, 0.37), r);
+          vec3 ground = mix(vec3(0.38, 0.42, 0.47), vec3(0.15, 0.18, 0.22), r);
           zenith = mix(zenith, vec3(0.075, 0.125, 0.28), n);
           horizon = mix(horizon, vec3(0.16, 0.24, 0.44), n);
           horizon += vec3(0.45, 0.22, 0.12) * dusk * 0.55;
           ground = mix(ground, vec3(0.08, 0.12, 0.24), n);
           vec3 col = d.y >= 0.0 ? mix(horizon, zenith, pow(y, 0.52)) : mix(horizon, ground, clamp(-d.y * 4.0, 0.0, 1.0));
+          // Warm natural horizon band (daylight only)
+          col += vec3(0.14, 0.08, 0.01) * exp(-abs(d.y) * 12.0) * (1.0 - r) * (1.0 - n);
 
           // Clean natural sun glow (day) or soft moonlit glow (night)
-          vec3 sunDir = normalize(vec3(0.45, 0.62, 0.40));
+          vec3 sunDir = normalize(vec3(22.0, 23.0, 19.0));
           float sunDot = max(dot(d, sunDir), 0.0);
           float sunVis = (1.0 - r * 0.94) * (1.0 - n);
           col += vec3(1.0, 0.96, 0.88) * (pow(sunDot, 14.0) * 0.20 + pow(sunDot, 160.0) * 0.55) * sunVis;
@@ -519,11 +521,12 @@ export class EngineCore {
     // Far plane (3200) exceeds skyDome radius (3000) so clouds & sky are captured in real-time reflections
     this.cubeCamera = new CubeCamera(0.45, 3200, this.cubeRT);
 
-    this.hemiLight = new HemisphereLight(0xdce8f8, 0x9ea2a8, 0.96);
+    this.hemiLight = new HemisphereLight(0xbfd8f5, 0x22262c, 0.34);
     this.scene.add(this.hemiLight);
 
-    this.dirLight = new DirectionalLight(0xfffaf0, 2.95);
-    this.dirLight.position.set(18, 26, 16);
+    this.dirLight = new DirectionalLight(0xfff2dc, 2.1);
+    // ~38° sun elevation: atan2(23, hypot(22, 19)) ≈ 38.3°
+    this.dirLight.position.set(22, 23, 19);
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(1024, 1024);
     this.dirLight.shadow.camera.near = 2;
@@ -533,9 +536,9 @@ export class EngineCore {
     this.dirLight.shadow.camera.right = d;
     this.dirLight.shadow.camera.top = d;
     this.dirLight.shadow.camera.bottom = -d;
-    this.dirLight.shadow.bias = -0.00024;
-    this.dirLight.shadow.normalBias = 0.020;
-    this.dirLight.shadow.radius = 1.4;
+    this.dirLight.shadow.bias = -0.0004;
+    this.dirLight.shadow.normalBias = 0.02;
+    this.dirLight.shadow.radius = 1.6;
     this.scene.add(this.dirLight);
     this.scene.add(this.dirLight.target);
 
@@ -657,9 +660,9 @@ export class EngineCore {
         side: BackSide,
         depthWrite: false,
         uniforms: {
-          uTop: { value: new Color(isNight ? 0x162652 : isDesert ? 0x2f6ec4 : 0x5c82b8) },
-          uHorizon: { value: new Color(isNight ? 0x2c4478 : isDesert ? 0xe6d3b3 : 0xe6ecf4) },
-          uGround: { value: new Color(isNight ? 0x1e2840 : isDesert ? 0x7c5736 : 0xb4b6ba) },
+          uTop: { value: new Color(isNight ? 0x162652 : isDesert ? 0x2f6ec4 : 0x26549c) },
+          uHorizon: { value: new Color(isNight ? 0x2c4478 : isDesert ? 0xe6d3b3 : 0xf0d8be) },
+          uGround: { value: new Color(isNight ? 0x1e2840 : isDesert ? 0x7c5736 : 0x2d3238) },
         },
         vertexShader: `
           varying vec3 vPos;
@@ -695,7 +698,7 @@ export class EngineCore {
       }),
     );
     const keyMesh = new Mesh(keyGeo, keyMat);
-    keyMesh.position.set(11, 15, 10);
+    keyMesh.position.set(13.2, 13.8, 11.4);
     keyMesh.lookAt(0, 0, 0);
     keyMesh.rotateY(Math.PI);
     envScene.add(keyMesh);
@@ -724,7 +727,7 @@ export class EngineCore {
       const fillGeo = track(new PlaneGeometry(16, 8));
       const fillMat = track(
         new MeshBasicMaterial({
-          color: new Color(0xcfe4ff).multiplyScalar(1.45),
+          color: new Color(0xcfe4ff).multiplyScalar(1.15),
           side: BackSide,
           toneMapped: false,
         }),
@@ -802,16 +805,16 @@ export class EngineCore {
     this.vehicle.nightFactor = n;
     this.arena.setNightFactor(n);
 
-    // Calibrated crisp Day sun (2.95 / 2.75 Mojave Desert) vs cobalt-blue Night moonlight (0.42)
-    const dayDirI = Math.max(0.45, (isDesert ? 2.75 : 2.95) - r * 1.55 - f * 1.55);
+    // Calibrated crisp Day sun (2.1 / 2.0 Mojave Desert) vs cobalt-blue Night moonlight (0.42)
+    const dayDirI = Math.max(0.45, (isDesert ? 2.0 : 2.1) - r * 1.1 - f * 1.1);
     const nightDirI = Math.max(0.18, 0.42 - r * 0.10 - f * 0.10);
     this.dirLight.intensity = dayDirI + (nightDirI - dayDirI) * n + flash * (1.75 - n * 0.2);
 
     this.tmpLightCol.copy(isDesert ? this.desertSunCol : this.drySunCol).lerp(this.wetSunCol, Math.min(1, r + f * 0.80)).lerp(this.nightMoonCol, n);
     this.dirLight.color.copy(this.tmpLightCol);
 
-    // Hemisphere sky-to-ground fill: bright concrete/desert bounce vs visible cobalt-blue night ambiance
-    const dayHemiI = (isDesert ? 0.98 : 0.96) - r * 0.32 + f * 0.12;
+    // Hemisphere sky-to-ground fill: low (0.34 / 0.38 desert) so undersides & cast shadows stay genuinely dark
+    const dayHemiI = (isDesert ? 0.38 : 0.34) - r * 0.06 + f * 0.10;
     const nightHemiI = 0.56 - r * 0.08 + f * 0.05;
     this.hemiLight.intensity = dayHemiI + (nightHemiI - dayHemiI) * n + flash * (0.48 - n * 0.1);
 
@@ -819,8 +822,8 @@ export class EngineCore {
     this.hemiLight.color.copy(this.tmpLightCol);
     this.hemiLight.groundColor.copy(isDesert ? this.desertHemiGround : this.dryHemiGround).lerp(this.nightHemiGround, n);
 
-    // ACESFilmic exposure calibrated for crisp high-key concrete daylight vs rich cobalt-blue night
-    this.renderer.toneMappingExposure = ((isDesert ? 1.05 : 1.12) - r * 0.12 - f * 0.07) * (1 - n) + (0.94 - f * 0.04) * n;
+    // ACESFilmic exposure 0.80 daylight (0.85 desert) for deep contrast, no glare; rich cobalt-blue night
+    this.renderer.toneMappingExposure = ((isDesert ? 0.85 : 0.80) - r * 0.06 - f * 0.04) * (1 - n) + (0.94 - f * 0.04) * n;
 
     // Scale environment reflection strength & swap static Day/Desert/Night PMREM when live CubeCamera is off
     if (!this.showroomMode) {
@@ -846,7 +849,7 @@ export class EngineCore {
     if (this.scene.fog instanceof FogExp2) {
       this.scene.fog.color.copy(this.tmpSkyBg);
       // Subtle warm atmospheric distance haze on Desert Proving Grounds; dense fog when Weather=Fog
-      const dayFog = (isDesert ? 0.00048 : 0.000055) + r * 0.00055 + f * 0.026;
+      const dayFog = (isDesert ? 0.00048 : 0.000038) + r * 0.00055 + f * 0.026;
       const nightFog = 0.00058 + r * 0.00065 + f * 0.032;
       this.scene.fog.density = dayFog + (nightFog - dayFog) * n;
     }
@@ -2439,7 +2442,7 @@ export class EngineCore {
       this.vehicle.solver.lastImpact > 0.2;
 
     if (moved) {
-      this.dirLight.position.set(snapX + 18, snapY + 26, snapZ + 16);
+      this.dirLight.position.set(snapX + 22, snapY + 23, snapZ + 19);
       this.dirLight.target.position.set(snapX, snapY, snapZ);
       this.dirLight.updateMatrixWorld();
       this.dirLight.target.updateMatrixWorld();

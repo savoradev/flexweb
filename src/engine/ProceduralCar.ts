@@ -67,12 +67,12 @@ export function createCarMaterials(paintColor = 0x8a9299, lowSpec = false): CarM
     paint: new MeshPhysicalMaterial({
       color: paintColor,
       metalness: 0.72,
-      roughness: 0.12,
+      roughness: 0.22,
       clearcoat: 1.0,
-      clearcoatRoughness: 0.04,
+      clearcoatRoughness: 0.07,
       reflectivity: 1.0,
       side: DoubleSide,
-      envMapIntensity: 1.85,
+      envMapIntensity: 1.25,
     }),
     glass: new MeshStandardMaterial({ color: 0x0c1218, metalness: 0.92, roughness: 0.04, transparent: true, opacity: 0.86, side: DoubleSide, envMapIntensity: 1.9 }),
     trim: new MeshPhysicalMaterial({

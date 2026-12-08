@@ -2157,12 +2157,12 @@ export class CrashArena implements CollisionWorld {
     slabPack.normalMap.repeat.set(340, 340);
     slabPack.roughnessMap.repeat.set(340, 340);
     this.asphaltMat = new MeshStandardMaterial({
-      color: 0xf4f3ef,
+      color: 0xffffff,
       map: slabPack.map,
       normalMap: slabPack.normalMap,
-      normalScale: new Vector2(0.45, 0.45),
+      normalScale: new Vector2(0.65, 0.65),
       roughnessMap: slabPack.roughnessMap,
-      roughness: 0.94,
+      roughness: 1.0,
       metalness: 0.0,
       envMapIntensity: 0.14,
     });
@@ -3530,4 +3530,4 @@ function driftBowlChevronGeometry(): BufferGeometry {
   return g;
 }
 
-export const SKY_COLOR = new Color(0xb9c6d2);
+export const SKY_COLOR = new Color(0x8fb3d9);
