@@ -382,7 +382,53 @@ function createBeveledRampGeometry(w: number, h: number, len: number): BufferGeo
   return geo;
 }
 
-/** Displaces a horizontal PlaneGeometry at world offset `(ox, oz)` using `sampleDesertBase` + splat weights. */
+interface ExactTerrainGrid {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  segsX: number;
+  segsZ: number;
+  stepX: number;
+  stepZ: number;
+  heights: Float32Array;
+}
+
+/** Exact barycentric triangle height & normal on a PlaneGeometry grid (matches GPU triangles 1:1, O(1), zero-GC). */
+function sampleExactGridTri(g: ExactTerrainGrid, x: number, z: number, out: GroundSample): boolean {
+  if (x < g.minX || x > g.maxX || z < g.minZ || z > g.maxZ) return false;
+  const u = (x - g.minX) / g.stepX;
+  const v = (z - g.minZ) / g.stepZ;
+  const ix = Math.min(g.segsX - 1, Math.max(0, Math.floor(u)));
+  const iz = Math.min(g.segsZ - 1, Math.max(0, Math.floor(v)));
+  const fx = u - ix;
+  const fz = v - iz;
+  const stride = g.segsX + 1;
+  const i00 = iz * stride + ix;
+  const h00 = g.heights[i00];
+  const h10 = g.heights[i00 + 1];
+  const h01 = g.heights[i00 + stride];
+  const h11 = g.heights[i00 + stride + 1];
+
+  let h: number, dhdx: number, dhdz: number;
+  if (fx + fz <= 1) {
+    h = h00 + fx * (h10 - h00) + fz * (h01 - h00);
+    dhdx = (h10 - h00) / g.stepX;
+    dhdz = (h01 - h00) / g.stepZ;
+  } else {
+    h = h11 + (1 - fx) * (h01 - h11) + (1 - fz) * (h10 - h11);
+    dhdx = (h11 - h01) / g.stepX;
+    dhdz = (h11 - h10) / g.stepZ;
+  }
+  const invN = 1 / Math.sqrt(dhdx * dhdx + 1 + dhdz * dhdz);
+  out.h = h;
+  out.nx = -dhdx * invN;
+  out.ny = invN;
+  out.nz = -dhdz * invN;
+  return true;
+}
+
+/** Displaces a horizontal PlaneGeometry at world offset `(ox, oz)` and returns its exact height grid for 1:1 physics sync. */
 function buildDisplacedDesertPatch(
   width: number,
   depth: number,
@@ -391,7 +437,7 @@ function buildDisplacedDesertPatch(
   ox: number,
   oz: number,
   yBias = 0,
-): BufferGeometry {
+): { geo: BufferGeometry; grid: ExactTerrainGrid } {
   const geo = new PlaneGeometry(width, depth, segsX, segsZ);
   geo.rotateX(-Math.PI / 2);
   if (ox !== 0 || oz !== 0) geo.translate(ox, 0, oz);
@@ -399,20 +445,36 @@ function buildDisplacedDesertPatch(
   const posAttr = geo.getAttribute('position');
   const vCount = posAttr.count;
   const colors = new Float32Array(vCount * 3);
+  const heights = new Float32Array(vCount);
   const tmp: DesertSurfaceInfo = { h: 0, mu: 0.74, wDirt: 0, wAsphalt: 0, wRock: 0 };
 
   for (let i = 0; i < vCount; i++) {
     const vx = posAttr.getX(i);
     const vz = posAttr.getZ(i);
     sampleDesertBase(vx, vz, tmp);
-    posAttr.setY(i, tmp.h + yBias);
+    const y = tmp.h + yBias;
+    posAttr.setY(i, y);
+    heights[i] = y;
     colors[i * 3] = tmp.wDirt;
     colors[i * 3 + 1] = tmp.wAsphalt;
     colors[i * 3 + 2] = tmp.wRock;
   }
   geo.setAttribute('color', new Float32BufferAttribute(colors, 3));
   geo.computeVertexNormals();
-  return geo;
+  return {
+    geo,
+    grid: {
+      minX: ox - width * 0.5,
+      maxX: ox + width * 0.5,
+      minZ: oz - depth * 0.5,
+      maxZ: oz + depth * 0.5,
+      segsX,
+      segsZ,
+      stepX: width / segsX,
+      stepZ: depth / segsZ,
+      heights,
+    },
+  };
 }
 
 /**
@@ -604,27 +666,29 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
   // ------------------------------------------------------------------ 3. Multi-Resolution Synced Terrain Meshes
   // 3A. Outer Canyon Horizon Basin (1540m x 1540m) — forms the far canyon walls & perimeter
   const outerSegs = lowSpec ? 112 : 160;
-  const outerGeo = trackGeo(buildDisplacedDesertPatch(1540, 1540, outerSegs, outerSegs, 0, 0, -0.22));
+  const outerBuilt = buildDisplacedDesertPatch(1540, 1540, outerSegs, outerSegs, 0, 0, -0.22);
+  const outerGeo = trackGeo(outerBuilt.geo);
   const outerMesh = new Mesh(outerGeo, terrainMat);
   outerMesh.receiveShadow = true;
   outerMesh.castShadow = false;
   outerMesh.name = 'DesertCanyonOuter';
   group.add(outerMesh);
 
-  // 3B. Inner Playable Desert Basin (860m x 860m @ 256x256 = 3.36m/vert, 176x176 on lowSpec)
+  // 3B. Inner Playable Desert Basin (800m x 800m @ 256x256 = 3.12m/vert, 176x176 on lowSpec)
   const innerSegs = lowSpec ? 176 : 256;
-  const innerGeo = trackGeo(buildDisplacedDesertPatch(800, 800, innerSegs, innerSegs, 0, 0, -0.025));
+  const innerBuilt = buildDisplacedDesertPatch(800, 800, innerSegs, innerSegs, 0, 0, 0.0);
+  const innerGeo = trackGeo(innerBuilt.geo);
   const innerMesh = new Mesh(innerGeo, terrainMat);
   innerMesh.receiveShadow = true;
   innerMesh.castShadow = false;
   innerMesh.name = 'DesertTerrain';
   group.add(innerMesh);
 
-  // 3C. High-Density Suspension Proving Ground Overlay (144m x 268m @ ~1.2m/vert)
-  // Captures every washboard corrugation & rock-crawl articulation hump with 1:1 visual/physics fidelity
+  // 3C. High-Density Suspension Proving Ground Overlay (144m x 268m @ ~1.1m/vert)
   const suspSegsX = lowSpec ? 80 : 128;
   const suspSegsZ = lowSpec ? 140 : 220;
-  const suspGeo = trackGeo(buildDisplacedDesertPatch(144, 268, suspSegsX, suspSegsZ, 114, -14, 0.0));
+  const suspBuilt = buildDisplacedDesertPatch(144, 268, suspSegsX, suspSegsZ, 114, -14, 0.015);
+  const suspGeo = trackGeo(suspBuilt.geo);
   const suspMesh = new Mesh(suspGeo, terrainMat);
   suspMesh.receiveShadow = true;
   suspMesh.castShadow = false;
@@ -916,27 +980,20 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
 
   // ------------------------------------------------------------------ 7. Zero-GC Ground Query (Terrain + Concrete Ramps)
   const baseSample: DesertSurfaceInfo = { h: 0, mu: 0.74, wDirt: 0, wAsphalt: 0, wRock: 0 };
-  const samplePx: DesertSurfaceInfo = { h: 0, mu: 0.74, wDirt: 0, wAsphalt: 0, wRock: 0 };
-  const sampleMx: DesertSurfaceInfo = { h: 0, mu: 0.74, wDirt: 0, wAsphalt: 0, wRock: 0 };
-  const samplePz: DesertSurfaceInfo = { h: 0, mu: 0.74, wDirt: 0, wAsphalt: 0, wRock: 0 };
-  const sampleMz: DesertSurfaceInfo = { h: 0, mu: 0.74, wDirt: 0, wAsphalt: 0, wRock: 0 };
 
+  const triOut: GroundSample = { h: 0, nx: 0, ny: 1, nz: 0, mu: 0.74 };
   const groundAt = (x: number, z: number, out: GroundSample, refY?: number): void => {
     sampleDesertBase(x, z, baseSample);
-    const eps = 0.28;
-    sampleDesertBase(x + eps, z, samplePx);
-    sampleDesertBase(x - eps, z, sampleMx);
-    sampleDesertBase(x, z + eps, samplePz);
-    sampleDesertBase(x, z - eps, sampleMz);
+    // Query exact rendered GPU triangle height & normal (Priority: Suspension Pad -> Inner Basin -> Outer Canyon)
+    const hitTri =
+      sampleExactGridTri(suspBuilt.grid, x, z, triOut) ||
+      sampleExactGridTri(innerBuilt.grid, x, z, triOut) ||
+      sampleExactGridTri(outerBuilt.grid, x, z, triOut);
 
-    const dhdx = (samplePx.h - sampleMx.h) / (2 * eps);
-    const dhdz = (samplePz.h - sampleMz.h) / (2 * eps);
-    const invN = 1 / Math.sqrt(dhdx * dhdx + 1 + dhdz * dhdz);
-
-    let bestH = baseSample.h;
-    let bestNx = -dhdx * invN;
-    let bestNy = invN;
-    let bestNz = -dhdz * invN;
+    let bestH = hitTri ? triOut.h : baseSample.h;
+    let bestNx = hitTri ? triOut.nx : 0;
+    let bestNy = hitTri ? triOut.ny : 1;
+    let bestNz = hitTri ? triOut.nz : 0;
     let bestMu = baseSample.mu;
 
     for (let i = 0; i < ramps.length; i++) {

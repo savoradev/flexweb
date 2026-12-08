@@ -589,16 +589,21 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
   // ------------------------------------------------------------------ 3. Global Alpine Valley Mesh + Sliding High-Detail Snow Patch
   const tmpInfo: SnowSurfaceInfo = { h: 0, mu: 0.6, wRoad: 0, wRock: 0 };
 
-  // 3A. Giant 2,100 m x 2,100 m Valley & Mountain Perimeter
+  // 3A. Giant 2,100 m x 2,100 m Valley & Mountain Perimeter + exact height array for 1:1 physics triangle queries
+  const WORLD_SIZE = 2100;
   const worldSegs = lowSpec ? 144 : 216;
-  const worldGeo = trackGeo(new PlaneGeometry(2100, 2100, worldSegs, worldSegs));
+  const worldStep = WORLD_SIZE / worldSegs;
+  const worldGeo = trackGeo(new PlaneGeometry(WORLD_SIZE, WORLD_SIZE, worldSegs, worldSegs));
   worldGeo.rotateX(-Math.PI / 2);
   const wPos = worldGeo.getAttribute('position');
+  const wHeights = new Float32Array(wPos.count);
   const wCol = new Float32Array(wPos.count * 3);
   for (let i = 0; i < wPos.count; i++) {
     const vx = wPos.getX(i), vz = wPos.getZ(i);
     sampleSnowTerrain(vx, vz, tmpInfo);
-    wPos.setY(i, tmpInfo.h - 0.16);
+    const wy = tmpInfo.h - 0.16;
+    wPos.setY(i, wy);
+    wHeights[i] = wy;
     wCol[i * 3] = tmpInfo.wRoad;
     wCol[i * 3 + 1] = tmpInfo.wRock;
     wCol[i * 3 + 2] = 0;
@@ -610,11 +615,13 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
   worldMesh.name = 'SnowValleyWorld';
   group.add(worldMesh);
 
-  // 3B. Sliding 56m x 56m Ultra-Dense Interactive Snow Mesh (0.35m/vertex — physically carves crisp 3D tire ruts!)
+  // 3B. Sliding 56m x 56m Ultra-Dense Interactive Snow Mesh + exact height array synced 1:1 with groundAt()
   const detailSegs = lowSpec ? 96 : 128;
+  const detailStep = MASK_WORLD_SPAN / detailSegs;
   const detailGeo = trackGeo(new PlaneGeometry(MASK_WORLD_SPAN, MASK_WORLD_SPAN, detailSegs, detailSegs));
   detailGeo.rotateX(-Math.PI / 2);
   const dPos = detailGeo.getAttribute('position') as BufferAttribute;
+  const dHeights = new Float32Array(dPos.count);
   const dColArr = new Float32Array(dPos.count * 3);
   const dColAttr = new Float32BufferAttribute(dColArr, 3);
   detailGeo.setAttribute('color', dColAttr);
@@ -624,8 +631,9 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
       const lx = dPos.getX(i);
       const lz = dPos.getZ(i);
       sampleSnowTerrain(cx + lx, cz + lz, tmpInfo);
-      // Exact ground base height (vertex shader adds +0.20m off-road snow blanket & carves -0.24m 3D ruts)
-      dPos.setY(i, tmpInfo.h + 0.01);
+      const dy = tmpInfo.h + 0.01;
+      dPos.setY(i, dy);
+      dHeights[i] = dy;
       dColArr[i * 3] = tmpInfo.wRoad;
       dColArr[i * 3 + 1] = tmpInfo.wRock;
       dColArr[i * 3 + 2] = 0;
@@ -949,22 +957,57 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
   const boxGrid = new SpatialHashGrid(gridItems, 20, 1100);
 
   const s0: SnowSurfaceInfo = { h: 0, mu: 0.6, wRoad: 0, wRock: 0 };
-  const spx: SnowSurfaceInfo = { h: 0, mu: 0.6, wRoad: 0, wRock: 0 };
-  const smx: SnowSurfaceInfo = { h: 0, mu: 0.6, wRoad: 0, wRock: 0 };
-  const spz: SnowSurfaceInfo = { h: 0, mu: 0.6, wRoad: 0, wRock: 0 };
-  const smz: SnowSurfaceInfo = { h: 0, mu: 0.6, wRoad: 0, wRock: 0 };
+
+  const sampleTriHeight = (
+    heights: Float32Array,
+    segs: number,
+    step: number,
+    minX: number,
+    minZ: number,
+    x: number,
+    z: number,
+    out: GroundSample,
+  ): void => {
+    const u = (x - minX) / step;
+    const v = (z - minZ) / step;
+    const ix = Math.min(segs - 1, Math.max(0, Math.floor(u)));
+    const iz = Math.min(segs - 1, Math.max(0, Math.floor(v)));
+    const fx = u - ix;
+    const fz = v - iz;
+    const stride = segs + 1;
+    const i00 = iz * stride + ix;
+    const h00 = heights[i00];
+    const h10 = heights[i00 + 1];
+    const h01 = heights[i00 + stride];
+    const h11 = heights[i00 + stride + 1];
+    let h: number, dhdx: number, dhdz: number;
+    if (fx + fz <= 1) {
+      h = h00 + fx * (h10 - h00) + fz * (h01 - h00);
+      dhdx = (h10 - h00) / step;
+      dhdz = (h01 - h00) / step;
+    } else {
+      h = h11 + (1 - fx) * (h01 - h11) + (1 - fz) * (h10 - h11);
+      dhdx = (h11 - h01) / step;
+      dhdz = (h11 - h10) / step;
+    }
+    const invN = 1 / Math.sqrt(dhdx * dhdx + 1 + dhdz * dhdz);
+    out.h = h;
+    out.nx = -dhdx * invN;
+    out.ny = invN;
+    out.nz = -dhdz * invN;
+  };
 
   const groundAt = (x: number, z: number, out: GroundSample): void => {
     sampleSnowTerrain(x, z, s0);
-    const eps = 0.45;
-    sampleSnowTerrain(x + eps, z, spx);
-    sampleSnowTerrain(x - eps, z, smx);
-    sampleSnowTerrain(x, z + eps, spz);
-    sampleSnowTerrain(x, z - eps, smz);
-    const dhdx = (spx.h - smx.h) / (2 * eps);
-    const dhdz = (spz.h - smz.h) / (2 * eps);
-    const invN = 1 / Math.sqrt(dhdx * dhdx + 1 + dhdz * dhdz);
-    // Off-road snow blanket sits +0.20m above frozen earth; tires physically sink down to ground level as they carve ruts
+    const halfSpan = MASK_WORLD_SPAN * 0.5;
+    const dMinX = maskOriginX - halfSpan;
+    const dMinZ = maskOriginZ - halfSpan;
+    if (x >= dMinX && x <= maskOriginX + halfSpan && z >= dMinZ && z <= maskOriginZ + halfSpan) {
+      sampleTriHeight(dHeights, detailSegs, detailStep, dMinX, dMinZ, x, z, out);
+    } else {
+      sampleTriHeight(wHeights, worldSegs, worldStep, -WORLD_SIZE * 0.5, -WORLD_SIZE * 0.5, x, z, out);
+    }
+    // Off-road snow blanket sits +0.20m above base mesh; tires physically sink down into carved ruts
     const snowCover = (1 - s0.wRoad) * (1 - s0.wRock * 0.85);
     let rutSink = 0;
     if (snowCover > 0.05) {
@@ -974,10 +1017,7 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
         rutSink = snowPhysDepth[gz * PHYS_GRID + gx];
       }
     }
-    out.h = s0.h + snowCover * (0.16 - rutSink * 0.16);
-    out.nx = -dhdx * invN;
-    out.ny = invN;
-    out.nz = -dhdz * invN;
+    out.h += snowCover * (0.20 - rutSink * 0.22);
     out.mu = s0.mu;
   };
 

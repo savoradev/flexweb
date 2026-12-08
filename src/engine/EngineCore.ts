@@ -3735,72 +3735,184 @@ export class EngineCore {
     return this.extraVehicles.length;
   }
 
-  /** Zero-GC per-frame collision & auto-sleep manager for extra spawned vehicles (keeps 60 FPS). */
-  private stepExtraVehicles(dt: number): void {
-    const pF = this.vehicle.getFrame();
-    const px = pF[0], pz = pF[2];
-    const pS = this.vehicle.solver;
-    const pvx = pS.vx[0] ?? 0, pvz = pS.vz[0] ?? 0;
+  /**
+   * True OBB-vs-Soft-Body-Node car-to-car collision & auto-sleep manager (zero allocations, 60 FPS).
+   * Tests every attached soft-body node of each vehicle against the exact oriented body box (halfW x halfH x halfL)
+   * of the other vehicle so front, rear, and T-bone side impacts crumple the exact panels touched!
+   */
+  private resolveCarPairCollision(a: SoftBodyVehicle, b: SoftBodyVehicle, wakeB?: { sleeping: boolean; awakeTimer: number }): void {
+    const Fa = a.getFrame();
+    const Fb = b.getFrame();
+    const dxC = Fb[0] - Fa[0];
+    const dyC = Fb[1] - Fa[1];
+    const dzC = Fb[2] - Fa[2];
+    const maxReach = a.profile.halfL + b.profile.halfL + 1.1;
+    if (dxC * dxC + dyC * dyC + dzC * dzC > maxReach * maxReach) return;
 
-    for (let i = 0; i < this.extraVehicles.length; i++) {
-      const slot = this.extraVehicles[i];
-      const eF = slot.vehicle.getFrame();
-      const ex = eF[0], ez = eF[2];
-      const dx = ex - px;
-      const dz = ez - pz;
-      const distSq = dx * dx + dz * dz;
+    const Sa = a.solver;
+    const Sb = b.solver;
 
-      // Fast broadphase car-to-car impact check (2.85 m combined collision envelope)
-      if (distSq < 8.12 && distSq > 1e-4) {
-        const dist = Math.sqrt(distSq);
-        const nx = dx / dist;
-        const nz = dz / dist;
-        const overlap = 2.85 - dist;
-        const eS = slot.vehicle.solver;
-        const evx = eS.vx[0] ?? 0, evz = eS.vz[0] ?? 0;
-        const relVn = (pvx - evx) * nx + (pvz - evz) * nz;
+    // Helper: collide every attached node of `srcV` against the exact OBB of `dstV`
+    const collideNodesVsOBB = (
+      srcV: SoftBodyVehicle,
+      dstV: SoftBodyVehicle,
+      dstF: Float64Array,
+      srcS: typeof Sa,
+      dstS: typeof Sb,
+    ): number => {
+      const ox = dstF[0], oy = dstF[1], oz = dstF[2];
+      const Xx = dstF[3], Xy = dstF[4], Xz = dstF[5];
+      const Yx = dstF[6], Yy = dstF[7], Yz = dstF[8];
+      const Zx = dstF[9], Zy = dstF[10], Zz = dstF[11];
 
-        // Wake up parked car immediately on contact
-        slot.sleeping = false;
-        slot.awakeTimer = 4.2;
+      const hx = dstV.profile.width * 0.5 + 0.04;
+      const hz = dstV.profile.halfL + 0.04;
+      const yMin = -0.18;
+      const yMax = Math.max(1.15, dstV.profile.topY(0)) + 0.06;
 
-        // Apply mutual impact impulse & separation to both soft-body solvers so both vehicles crumple & bounce!
-        const push = overlap * 0.42;
-        const imp = Math.max(0, relVn) * 0.52;
-        const pCount = pS.nodeCount;
-        for (let n = 0; n < pCount; n++) {
-          if (pS.nodeDetached[n] !== 0) continue;
-          const ndx = pS.px[n] - ex, ndz = pS.pz[n] - ez;
-          const prox = ndx * ndx + ndz * ndz < 6.2 ? 1.0 : 0.45;
-          pS.px[n] -= nx * push * prox;
-          pS.pz[n] -= nz * push * prox;
-          if (imp > 0.4) {
-            pS.vx[n] -= nx * imp * prox;
-            pS.vz[n] -= nz * imp * prox;
-          }
+      // Average velocity of destination chassis
+      const dvx = dstS.vx[0] ?? 0, dvy = dstS.vy[0] ?? 0, dvz = dstS.vz[0] ?? 0;
+      let maxHitSpeed = 0;
+      let hitCount = 0;
+      let sumPushX = 0, sumPushY = 0, sumPushZ = 0;
+      let sumImpX = 0, sumImpY = 0, sumImpZ = 0;
+      let avgHitX = 0, avgHitY = 0, avgHitZ = 0;
+
+      const nCount = srcS.nodeCount;
+      for (let i = 0; i < nCount; i++) {
+        if (srcS.nodeDetached[i] !== 0) continue;
+        const rx = srcS.px[i] - ox;
+        const ry = srcS.py[i] - oy;
+        const rz = srcS.pz[i] - oz;
+        // Project node into dstV's exact local body coordinates
+        const lx = rx * Xx + ry * Xy + rz * Xz;
+        const ly = rx * Yx + ry * Yy + rz * Yz;
+        const lz = rx * Zx + ry * Zy + rz * Zz;
+        if (Math.abs(lx) >= hx || Math.abs(lz) >= hz || ly <= yMin || ly >= yMax) continue;
+
+        // Find minimum penetration face on dstV's OBB
+        const penX = hx - Math.abs(lx);
+        const penZ = hz - Math.abs(lz);
+        const penTop = yMax - ly;
+        const penBot = ly - yMin;
+        let nx = 0, ny = 0, nz = 0, pen = penX;
+
+        if (penX <= penZ && penX <= penTop && penX <= penBot) {
+          const sg = lx >= 0 ? 1 : -1;
+          nx = Xx * sg; ny = Xy * sg; nz = Xz * sg;
+          pen = penX;
+        } else if (penZ <= penTop && penZ <= penBot) {
+          const sg = lz >= 0 ? 1 : -1;
+          nx = Zx * sg; ny = Zy * sg; nz = Zz * sg;
+          pen = penZ;
+        } else if (penTop <= penBot) {
+          nx = Yx; ny = Yy; nz = Yz;
+          pen = penTop;
+        } else {
+          nx = -Yx; ny = -Yy; nz = -Yz;
+          pen = penBot;
         }
-        const eCount = eS.nodeCount;
-        for (let n = 0; n < eCount; n++) {
-          if (eS.nodeDetached[n] !== 0) continue;
-          const ndx = eS.px[n] - px, ndz = eS.pz[n] - pz;
-          const prox = ndx * ndx + ndz * ndz < 6.2 ? 1.0 : 0.45;
-          eS.px[n] += nx * push * prox;
-          eS.pz[n] += nz * push * prox;
-          if (imp > 0.4) {
-            eS.vx[n] += nx * imp * prox;
-            eS.vz[n] += nz * imp * prox;
-          }
+
+        // Push penetrating node out onto the exact outer surface of dstV (65% src, 35% dst reaction)
+        const pushSrc = pen * 0.65;
+        srcS.px[i] += nx * pushSrc;
+        srcS.py[i] += ny * pushSrc;
+        srcS.pz[i] += nz * pushSrc;
+        srcS.cObstacle[i] = 1;
+
+        // Relative normal velocity along contact normal (negative = approaching)
+        const rvx = srcS.vx[i] - dvx;
+        const rvy = srcS.vy[i] - dvy;
+        const rvz = srcS.vz[i] - dvz;
+        const vn = rvx * nx + rvy * ny + rvz * nz;
+        if (vn < 0) {
+          const hitSpd = -vn;
+          if (hitSpd > maxHitSpeed) maxHitSpeed = hitSpd;
+          // Inelastic metal-on-metal crush transfer (restitution ~0.18)
+          const j = hitSpd * 0.58;
+          srcS.vx[i] += nx * j;
+          srcS.vy[i] += ny * j;
+          srcS.vz[i] += nz * j;
+          // Tangential sheet-metal friction
+          const tx = rvx - vn * nx;
+          const ty = rvy - vn * ny;
+          const tz = rvz - vn * nz;
+          srcS.vx[i] -= tx * 0.25;
+          srcS.vy[i] -= ty * 0.25;
+          srcS.vz[i] -= tz * 0.25;
+
+          sumImpX -= nx * j;
+          sumImpY -= ny * j;
+          sumImpZ -= nz * j;
         }
-        if (imp > 3.0) {
-          pS.lastImpact = Math.max(pS.lastImpact, imp * 2.2);
-          eS.lastImpact = Math.max(eS.lastImpact, imp * 2.2);
-        }
+        sumPushX -= nx * (pen * 0.35);
+        sumPushY -= ny * (pen * 0.35);
+        sumPushZ -= nz * (pen * 0.35);
+        avgHitX += srcS.px[i];
+        avgHitY += srcS.py[i];
+        avgHitZ += srcS.pz[i];
+        hitCount++;
       }
 
+      // Apply localized reaction crush & momentum transfer onto dstV's nodes nearest the impact point
+      if (hitCount > 0) {
+        const invC = 1 / hitCount;
+        avgHitX *= invC; avgHitY *= invC; avgHitZ *= invC;
+        const pX = sumPushX * invC, pY = sumPushY * invC, pZ = sumPushZ * invC;
+        const iX = sumImpX * invC, iY = sumImpY * invC, iZ = sumImpZ * invC;
+        const dCount = dstS.nodeCount;
+        for (let k = 0; k < dCount; k++) {
+          if (dstS.nodeDetached[k] !== 0) continue;
+          const ddx = dstS.px[k] - avgHitX;
+          const ddy = dstS.py[k] - avgHitY;
+          const ddz = dstS.pz[k] - avgHitZ;
+          const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+          // Stronger localized deformation near impact zone, lighter rigid momentum across whole chassis
+          const wLocal = d2 < 2.25 ? 1.0 : 0.28;
+          dstS.px[k] += pX * wLocal;
+          dstS.py[k] += pY * wLocal;
+          dstS.pz[k] += pZ * wLocal;
+          dstS.vx[k] += iX * wLocal;
+          dstS.vy[k] += iY * wLocal;
+          dstS.vz[k] += iZ * wLocal;
+          if (d2 < 2.25) dstS.cObstacle[k] = 1;
+        }
+      }
+      return maxHitSpeed;
+    };
+
+    const hitAB = collideNodesVsOBB(a, b, Fb, Sa, Sb);
+    const hitBA = collideNodesVsOBB(b, a, Fa, Sb, Sa);
+    const peakHit = Math.max(hitAB, hitBA);
+    if (peakHit > 0.15) {
+      if (wakeB) {
+        wakeB.sleeping = false;
+        wakeB.awakeTimer = 4.5;
+      }
+      if (peakHit > 1.8) {
+        Sa.lastImpact = Math.max(Sa.lastImpact, peakHit * 2.4);
+        Sb.lastImpact = Math.max(Sb.lastImpact, peakHit * 2.4);
+      }
+    }
+  }
+
+  private stepExtraVehicles(dt: number): void {
+    const n = this.extraVehicles.length;
+    for (let i = 0; i < n; i++) {
+      const slot = this.extraVehicles[i];
+      // Player car vs extra spawned car (exact OBB-vs-node soft-body collision)
+      this.resolveCarPairCollision(this.vehicle, slot.vehicle, slot);
+      // Extra car vs extra car collisions when awake
+      for (let j = i + 1; j < n; j++) {
+        const other = this.extraVehicles[j];
+        if (!slot.sleeping || !other.sleeping) {
+          this.resolveCarPairCollision(slot.vehicle, other.vehicle, other);
+        }
+      }
       if (!slot.sleeping) {
         slot.vehicle.input.throttle = 0;
-        slot.vehicle.input.brake = 0.25;
-        slot.vehicle.input.handbrake = 0.35;
+        slot.vehicle.input.brake = 0.22;
+        slot.vehicle.input.handbrake = 0.30;
         slot.vehicle.step(dt);
         slot.awakeTimer -= dt;
         if (slot.awakeTimer <= 0 && Math.abs(slot.vehicle.telemetry.speedKmh) < 1.2) {
