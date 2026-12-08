@@ -14,6 +14,7 @@ interface MainMenuProps {
   onBackHome: () => void;
   onLaunchArena: () => void;
   onLaunchDesert: () => void;
+  onLaunchSnow: () => void;
   onLaunchModMap: (map: SavedMapMetadata) => void;
 }
 
@@ -30,6 +31,7 @@ export function MainMenu({
   onBackHome,
   onLaunchArena,
   onLaunchDesert,
+  onLaunchSnow,
   onLaunchModMap,
 }: MainMenuProps): React.ReactElement {
   const mapThumb = slides.length > 0 ? slides[slides.length - 1] : null;
@@ -225,6 +227,43 @@ export function MainMenu({
                     onClick={onLaunchDesert}
                   >
                     Start on Desert Proving Grounds →
+                  </button>
+                </div>
+              </article>
+
+              {/* Map 3: Alpine Snow Valley (Giant Open-World Snowy Roads with Dynamic Tire Clearing) */}
+              <article className="bng-map-card playable">
+                <div className="bng-map-thumb">
+                  <div
+                    className="bng-map-placeholder"
+                    style={{
+                      background: 'linear-gradient(180deg, #1d4e89 0%, #7ba7d7 38%, #dce8f5 62%, #eef4fb 82%, #9eb3c8 100%)',
+                      color: '#0f2540',
+                      textShadow: '0 1px 8px rgba(255,255,255,0.85)',
+                      fontWeight: 800,
+                      letterSpacing: '0.09em',
+                    }}
+                  >
+                    ALPINE SNOW VALLEY · OPEN WORLD
+                  </div>
+                  <span className="bng-map-tag ready">NEW · DYNAMIC SNOW</span>
+                </div>
+                <div className="bng-map-body">
+                  <h3>Alpine Snow Valley</h3>
+                  <p>
+                    Giant 2.1 km snowy mountain valley with full alpine road network, pine forests,
+                    and real-time snow clearing — your tires physically carve 3D ruts and strip snow off the road.
+                  </p>
+                  <div className="bng-map-meta">
+                    <span>Vehicle: <strong>{activeCarName}</strong></span>
+                  </div>
+                  <button
+                    id="launch-snow-btn"
+                    type="button"
+                    className="bng-cta-btn"
+                    onClick={onLaunchSnow}
+                  >
+                    Start on Alpine Snow Valley →
                   </button>
                 </div>
               </article>

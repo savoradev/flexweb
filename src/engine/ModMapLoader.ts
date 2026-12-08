@@ -41,6 +41,8 @@ export interface LoadedModMap {
   getBoxVelocity?(boxIdx: number, outVel: Float32Array): boolean;
   setWetness?(wetness: number): void;
   setNightFactor?(nightFactor: number): void;
+  /** Optional zero-GC per-frame hook (e.g. dynamic snow clearing under tires, puddle ripples, falling snow). */
+  update?(dt: number, chassisX: number, chassisZ: number, wheelPos: Float32Array, wheelGrounded: Uint8Array): void;
   dispose(): void;
 }
 

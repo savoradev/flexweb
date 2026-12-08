@@ -8,6 +8,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { getSharedGltfLoader } from './SharedGltfLoader';
 import { CrashArena, CrashTestPreset, SKY_COLOR, STUDIO_SHOWROOM_Y } from './CrashArena';
 import { buildDesertProvingGrounds, DESERT_MAP_ID } from './DesertArena';
+import { buildSnowMountainArena } from './SnowMountainArena';
 import { clearOldAssetCaches, getCachedAssetBytes, putCachedAssetBytes, withModelCacheVersion } from './AssetCache';
 import { RainWeatherSystem, WeatherMode } from './RainWeatherSystem';
 import { LoadedModMap, loadModMapFromBuffer, loadModMapFromUrl } from './ModMapLoader';
@@ -628,6 +629,14 @@ export class EngineCore {
     this.applyLightingMood(this.rain.intensity);
   }
 
+  /** Loads the built-in giant "Alpine Snow Valley" map with roads & real-time dynamic snow clearing under tires. */
+  loadSnowValley(): void {
+    const lowSpec = this.isMobilePhone || this.constrained;
+    const snowMap = buildSnowMountainArena(lowSpec);
+    this.activateModMap(snowMap);
+    this.applyLightingMood(this.rain.intensity);
+  }
+
   /** Unloads and disposes any active custom map mod and restores the built-in Proving Ground map. */
   restoreStockMap(): void {
     if (this.activeModMap) {
@@ -981,6 +990,7 @@ export class EngineCore {
     );
 
     this.arena.setWetness(wet);
+    this.arena.tickPuddles(frameDt);
     this.vehicle.wetness = wet;
 
     // Reactive storm skybox, occasional sheet lightning in heavy rain & moody overcast lighting (zero GC)
@@ -1208,6 +1218,12 @@ export class EngineCore {
       this.scene.environment = nextEnv.texture;
       if (this.envRT) this.envRT.dispose();
       this.envRT = nextEnv;
+    }
+
+    // Update active map dynamic features (e.g. Alpine Snow Valley real-time snow clearing under tires & snowfall)
+    if (this.activeModMap?.update && !this.showroomMode) {
+      this.vehicle.getWheelContactPositions(this.wheelSprayPos, this.wheelSprayGrounded);
+      this.activeModMap.update(Math.min(0.05, frameDt), FRefl[0], FRefl[2], this.wheelSprayPos, this.wheelSprayGrounded);
     }
 
     // Update shadow light & blob shadow AFTER cubeCamera so the main render always gets a crisp, complete car shadow!

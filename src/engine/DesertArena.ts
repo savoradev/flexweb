@@ -452,8 +452,12 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     }),
   );
 
+  const desertPuddleUniforms = {
+    uPuddleWet: { value: 0 },
+  };
   terrainMat.onBeforeCompile = (shader) => {
     shader.uniforms.uDirtMap = { value: dirtPack.map };
+    shader.uniforms.uPuddleWet = desertPuddleUniforms.uPuddleWet;
     shader.uniforms.uAsphaltMap = { value: asphaltPack.map };
     shader.uniforms.uRockMap = { value: rockPack.map };
     shader.uniforms.uDirtNormal = { value: dirtPack.normalMap };
@@ -490,6 +494,22 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
          uniform sampler2D uDirtRough;
          uniform sampler2D uAsphaltRough;
          uniform sampler2D uRockRough;
+         uniform float uPuddleWet;
+         float dPHash(vec2 p) {
+           vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+           p3 += dot(p3, p3.yzx + 33.33);
+           return fract((p3.x + p3.y) * p3.z);
+         }
+         float dPNoise(vec2 p) {
+           vec2 i = floor(p);
+           vec2 f = fract(p);
+           vec2 u = f * f * (3.0 - 2.0 * f);
+           return mix(
+             mix(dPHash(i), dPHash(i + vec2(1.0, 0.0)), u.x),
+             mix(dPHash(i + vec2(0.0, 1.0)), dPHash(i + vec2(1.0, 1.0)), u.x),
+             u.y
+           );
+         }
          varying vec3 vDesertWorldPos;
          varying vec3 vSplatW;`,
       )
@@ -525,6 +545,11 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
            } else if (ax > 9.35 && ax < 9.65) {
              blended = mix(blended, vec3(0.82, 0.80, 0.74), 0.65 * wAsph);
            }
+         }
+         if (uPuddleWet > 0.04) {
+           float pn = dPNoise(vDesertWorldPos.xz * 0.08) * 0.68 + dPNoise(vDesertWorldPos.xz * 0.22 + vec2(5.1, 2.7)) * 0.32;
+           float dp = smoothstep(mix(0.84, 0.48, uPuddleWet), mix(0.91, 0.56, uPuddleWet), pn) * (1.0 - wRock * 0.85);
+           blended = mix(blended, blended * 0.45 + vec3(0.02, 0.03, 0.045), dp * 0.78);
          }
          diffuseColor.rgb = blended;`,
       )
@@ -564,10 +589,15 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
          float rwR = clamp(vSplatW.b, 0.0, 1.0);
          float rwS = clamp(1.0 - rwD - rwA - rwR, 0.0, 1.0);
          float rwSum = max(0.001, rwS + rwD + rwA + rwR);
-         roughnessFactor *= (rSand * rwS + rDirt * rwD + rAsph * rwA + rRock * rwR) / rwSum;`,
+         roughnessFactor *= (rSand * rwS + rDirt * rwD + rAsph * rwA + rRock * rwR) / rwSum;
+         if (uPuddleWet > 0.04) {
+           float pnR = dPNoise(vDesertWorldPos.xz * 0.08) * 0.68 + dPNoise(vDesertWorldPos.xz * 0.22 + vec2(5.1, 2.7)) * 0.32;
+           float dpR = smoothstep(mix(0.84, 0.48, uPuddleWet), mix(0.91, 0.56, uPuddleWet), pnR) * (1.0 - rwR * 0.85);
+           roughnessFactor = mix(roughnessFactor, 0.035, dpR);
+         }`,
       );
   };
-  terrainMat.customProgramCacheKey = () => 'flexweb-desert-splat-v2';
+  terrainMat.customProgramCacheKey = () => 'flexweb-desert-splat-v3';
 
   // ------------------------------------------------------------------ 3. Multi-Resolution Synced Terrain Meshes
   // 3A. Outer Canyon Horizon Basin (1540m x 1540m) — forms the far canyon walls & perimeter
@@ -967,6 +997,10 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     spawnZ,
     mapZones,
     groundAt,
+    setWetness(wetness: number): void {
+      desertPuddleUniforms.uPuddleWet.value = Math.max(0, Math.min(1, wetness));
+      terrainMat.envMapIntensity = 0.25 + desertPuddleUniforms.uPuddleWet.value * 1.35;
+    },
     queryBoxes(minX: number, minZ: number, maxX: number, maxZ: number, out: Int32Array, maxOut: number): number {
       return boxGrid.queryAABB(minX, minZ, maxX, maxZ, out, maxOut);
     },

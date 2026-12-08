@@ -427,19 +427,31 @@ export class CrashArena implements CollisionWorld {
   private lampHeadMat: MeshLambertMaterial | null = null;
   private lastWetness = -1;
   private lastNightFactor = -1;
+  private readonly puddleUniforms = {
+    uPuddleWet: { value: 0 },
+    uPuddleTime: { value: 0 },
+  };
 
-  /** Dynamically lower asphalt roughness and boost wet reflections without recreating materials. */
+  /** Advance rain puddle ripple animation (zero allocations). */
+  tickPuddles(dt: number): void {
+    if (this.puddleUniforms.uPuddleWet.value > 0.02) {
+      this.puddleUniforms.uPuddleTime.value = (this.puddleUniforms.uPuddleTime.value + dt) % 1000;
+    }
+  }
+
+  /** Dynamically form reflective rain puddles, lower asphalt roughness & boost wet reflections. */
   setWetness(wetness: number): void {
     const w = Math.max(0, Math.min(1, wetness));
     this.customMap?.setWetness?.(w);
+    this.puddleUniforms.uPuddleWet.value = w;
     if (!this.asphaltMat || Math.abs(w - this.lastWetness) < 0.002) return;
     this.lastWetness = w;
-    this.asphaltMat.roughness = 0.98 - w * 0.80; // 0.98 dry -> 0.18 glossy wet tarmac
-    this.asphaltMat.metalness = w * 0.10;
-    this.asphaltMat.envMapIntensity = 0.03 + w * 1.12;
-    const tint = 1.0 - w * 0.34; // darkened rain-soaked asphalt
+    this.asphaltMat.roughness = 1.0 - w * 0.56; // 1.0 dry -> 0.44 damp surround (puddles drop to 0.03 in shader)
+    this.asphaltMat.metalness = w * 0.08;
+    this.asphaltMat.envMapIntensity = 0.14 + w * 1.45;
+    const tint = 1.0 - w * 0.24;
     this.asphaltMat.color.setRGB(tint, tint, tint);
-    const ns = 0.32 - w * 0.16;
+    const ns = 0.65 - w * 0.22;
     this.asphaltMat.normalScale.set(ns, ns);
   }
 
@@ -2166,6 +2178,82 @@ export class CrashArena implements CollisionWorld {
       metalness: 0.0,
       envMapIntensity: 0.14,
     });
+    // Procedural reflective rain puddles + animated raindrop ripples (100% mobile mediump safe)
+    this.asphaltMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uPuddleWet = this.puddleUniforms.uPuddleWet;
+      shader.uniforms.uPuddleTime = this.puddleUniforms.uPuddleTime;
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', `#include <common>\nvarying vec3 vPuddleWorld;`)
+        .replace('#include <begin_vertex>', `#include <begin_vertex>\nvPuddleWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+           uniform float uPuddleWet;
+           uniform float uPuddleTime;
+           varying vec3 vPuddleWorld;
+           float pHash(vec2 p) {
+             vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+             p3 += dot(p3, p3.yzx + 33.33);
+             return fract((p3.x + p3.y) * p3.z);
+           }
+           float pNoise(vec2 p) {
+             vec2 i = floor(p);
+             vec2 f = fract(p);
+             vec2 u = f * f * (3.0 - 2.0 * f);
+             return mix(
+               mix(pHash(i), pHash(i + vec2(1.0, 0.0)), u.x),
+               mix(pHash(i + vec2(0.0, 1.0)), pHash(i + vec2(1.0, 1.0)), u.x),
+               u.y
+             );
+           }
+           float puddleMaskAt(vec2 wp, float wet) {
+             if (wet < 0.04) return 0.0;
+             float n1 = pNoise(wp * 0.085);
+             float n2 = pNoise(wp * 0.23 + vec2(7.3, 4.1));
+             float f = n1 * 0.68 + n2 * 0.32;
+             float thresh = mix(0.84, 0.44, wet);
+             return smoothstep(thresh, thresh + 0.075, f);
+           }`,
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+           float pMask = puddleMaskAt(vPuddleWorld.xz, uPuddleWet);
+           if (pMask > 0.001) {
+             // Darkened wet rim + deep mirror-like water tint inside puddles
+             float wetRim = smoothstep(0.0, 0.25, pMask);
+             diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.42 + vec3(0.02, 0.035, 0.05), pMask * 0.82);
+             diffuseColor.rgb *= (1.0 - wetRim * 0.14);
+           }`,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `#include <roughnessmap_fragment>
+           float pMaskR = puddleMaskAt(vPuddleWorld.xz, uPuddleWet);
+           roughnessFactor = mix(roughnessFactor, 0.028, pMaskR);`,
+        )
+        .replace(
+          '#include <metalnessmap_fragment>',
+          `#include <metalnessmap_fragment>
+           float pMaskM = puddleMaskAt(vPuddleWorld.xz, uPuddleWet);
+           metalnessFactor = mix(metalnessFactor, 0.32, pMaskM);`,
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#include <normal_fragment_maps>
+           float pMaskN = puddleMaskAt(vPuddleWorld.xz, uPuddleWet);
+           if (pMaskN > 0.01) {
+             // Flatten concrete micro-bumps inside water puddles and add subtle animated raindrop ripples
+             vec2 rp = vPuddleWorld.xz * 2.4;
+             float t = uPuddleTime * 3.8;
+             float rip = sin(length(fract(rp) - 0.5) * 28.0 - t) * 0.014 * uPuddleWet;
+             vec3 waterN = normalize(vec3(rip, rip * 0.8, 1.0));
+             normal = normalize(mix(normal, normalize(vec3(normal.xy * 0.08 + waterN.xy, normal.z)), pMaskN));
+           }`,
+        );
+    };
+    this.asphaltMat.customProgramCacheKey = () => 'flexweb-arena-puddles-v1';
     const asphalt = new Mesh(
       new PlaneGeometry(this.asphaltHalf * 2, this.asphaltHalf * 2),
       this.asphaltMat,
