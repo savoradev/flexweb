@@ -689,10 +689,11 @@ export class EngineCore {
     envScene.add(new Mesh(domeGeo, domeMat));
 
     // Primary overhead sun (Day) or silver moon (Night) lightformer panel
-    const keyGeo = track(new PlaneGeometry(isNight ? 7 : 10, isNight ? 7 : 10));
+    // Smaller, brighter sun disc => crisp specular hotspot on hood/roof clearcoat
+    const keyGeo = track(new PlaneGeometry(isNight ? 7 : 6, isNight ? 7 : 6));
     const keyMat = track(
       new MeshBasicMaterial({
-        color: isNight ? new Color(0x88b0f0).multiplyScalar(1.6) : new Color(0xfff4d6).multiplyScalar(3.6),
+        color: isNight ? new Color(0x88b0f0).multiplyScalar(1.6) : new Color(0xfff4d6).multiplyScalar(5.0),
         side: BackSide,
         toneMapped: false,
       }),
@@ -737,9 +738,48 @@ export class EngineCore {
       fillMesh.lookAt(0, 0, 0);
       fillMesh.rotateY(Math.PI);
       envScene.add(fillMesh);
+
+      // High-contrast cumulus cloud lightformers (sharp bright shapes on deep-blue sky for roof/hood reflections)
+      const cloudGeo = track(new PlaneGeometry(6.5, 2.4));
+      const cloudMat = track(
+        new MeshBasicMaterial({
+          color: new Color(0xffffff).multiplyScalar(1.7),
+          side: BackSide,
+          toneMapped: false,
+        }),
+      );
+      const cloudAz = [0.35, 1.4, 2.5, 3.6, 4.7, 5.6];
+      const cloudEl = [0.48, 0.80, 0.42, 0.62, 0.52, 0.95];
+      for (let i = 0; i < cloudAz.length; i++) {
+        const el = cloudEl[i];
+        const cm = new Mesh(cloudGeo, cloudMat);
+        cm.position.set(Math.cos(cloudAz[i]) * Math.cos(el) * 19, Math.sin(el) * 19, Math.sin(cloudAz[i]) * Math.cos(el) * 19);
+        cm.lookAt(0, 0, 0);
+        cm.rotateY(Math.PI);
+        envScene.add(cm);
+      }
+
+      // Crisp bright horizon line ring (clean horizon reflection across doors & side panels, above dark ground)
+      const horizGeo = track(new PlaneGeometry(9.5, 0.9));
+      const horizMat = track(
+        new MeshBasicMaterial({
+          color: new Color(isDesert ? 0xffe6c4 : 0xfff3e2).multiplyScalar(1.9),
+          side: BackSide,
+          toneMapped: false,
+        }),
+      );
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * Math.PI * 2;
+        const hm = new Mesh(horizGeo, horizMat);
+        hm.position.set(Math.cos(a) * 20, 1.1, Math.sin(a) * 20);
+        hm.lookAt(0, 1.1, 0);
+        hm.rotateY(Math.PI);
+        envScene.add(hm);
+      }
     }
 
-    const rt = this.pmrem.fromScene(envScene, 0.04);
+    // 512 cube (256 on constrained devices) with minimal pre-blur for sharp mirror-level reflections
+    const rt = this.pmrem.fromScene(envScene, 0.01, 0.1, 100, { size: this.constrained ? 256 : 512 });
     for (let i = 0; i < disposables.length; i++) disposables[i].dispose();
     return rt;
   }
@@ -827,7 +867,7 @@ export class EngineCore {
 
     // Scale environment reflection strength & swap static Day/Desert/Night PMREM when live CubeCamera is off
     if (!this.showroomMode) {
-      this.scene.environmentIntensity = (1.05 - r * 0.20) * (1 - n) + (0.55 - r * 0.10) * n + flash * 0.35;
+      this.scene.environmentIntensity = (1.05 - r * 0.08) * (1 - n) + (0.55 - r * 0.10) * n + flash * 0.35;
       if (this.isMobilePhone || this.reflectionQuality === 'off' || !this.envRT) {
         const targetEnv = this.getActiveFallbackEnv().texture;
         if (this.scene.environment !== targetEnv) {

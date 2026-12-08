@@ -1453,11 +1453,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.root.add(this.headlightR);
     this.root.add(this.headlightR.target);
 
-    // Single lightweight red PointLight low & aft behind the rear bumper (castShadow=false, pools on wet/dark asphalt without hitting trunk)
+    // Tight, weak red PointLight just aft of the taillight glass (2.0 m range, physical decay 2) so it never bleeds through bumper/trunk paint
     const tlX = P.width * 0.36;
     const tlY = Math.max(0.68, P.beltY(-P.halfL + 0.14) - 0.03);
-    this.rearBounceLight = new PointLight(0xff0400, 0, 5.2, 1.5);
-    this.rearBounceLight.position.set(0, 0.30, -P.halfL - 0.50);
+    this.rearBounceLight = new PointLight(0xff0400, 0, 2.0, 2);
+    this.rearBounceLight.position.set(0, tlY, -P.halfL - 0.28);
     this.rearBounceLight.castShadow = false;
     this.root.add(this.rearBounceLight);
 
@@ -1466,19 +1466,19 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       map: getSharedTaillightGlowTexture(),
       color: 0xff0006,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.45,
       blending: AdditiveBlending,
       depthWrite: false,
       toneMapped: false,
     });
     this.tailHaloL = new Sprite(this.tailHaloMat);
-    this.tailHaloL.position.set(tlX, tlY, -P.halfL - 0.05);
-    this.tailHaloL.scale.set(0.78, 0.36, 1);
+    this.tailHaloL.position.set(tlX, tlY, -P.halfL - 0.08);
+    this.tailHaloL.scale.set(0.42, 0.2, 1);
     this.root.add(this.tailHaloL);
 
     this.tailHaloR = new Sprite(this.tailHaloMat);
-    this.tailHaloR.position.set(-tlX, tlY, -P.halfL - 0.05);
-    this.tailHaloR.scale.set(0.78, 0.36, 1);
+    this.tailHaloR.position.set(-tlX, tlY, -P.halfL - 0.08);
+    this.tailHaloR.scale.set(0.42, 0.2, 1);
     this.root.add(this.tailHaloR);
 
     this.baseline.track(this.solver.rest);
@@ -1725,11 +1725,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       switch (paint.finish) {
         case 'gloss':
           sm.metalness = 0.22;
-          sm.roughness = 0.22;
-          sm.envMapIntensity = 1.25;
+          sm.roughness = 0.16;
+          sm.envMapIntensity = 1.45;
           if (phys.isMeshPhysicalMaterial) {
             phys.clearcoat = 1.0;
-            phys.clearcoatRoughness = 0.07;
+            phys.clearcoatRoughness = 0.03;
           }
           break;
         case 'matte':
@@ -1767,11 +1767,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         case 'metallic':
         default:
           sm.metalness = 0.74;
-          sm.roughness = 0.22;
-          sm.envMapIntensity = 1.25;
+          sm.roughness = 0.16;
+          sm.envMapIntensity = 1.45;
           if (phys.isMeshPhysicalMaterial) {
             phys.clearcoat = 1.0;
-            phys.clearcoatRoughness = 0.07;
+            phys.clearcoatRoughness = 0.03;
           }
           break;
       }
@@ -5512,7 +5512,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     // Crisp L-shaped LED taillight tubes: dark ruby when lights OFF, blazing pure crimson when lights ON, intense flare on brake
     const runningOn = hlOn || this.wetness > 0.15;
     const nightTailBoost = 1 + nf * 0.25;
-    const tailEmissive = (absFlash ? 14.0 : brakeLit ? 11.5 : runningOn ? 7.5 : 0.15) * (runningOn || brakeLit || absFlash ? nightTailBoost : 1);
+    const tailEmissive = (absFlash ? 5.0 : brakeLit ? 4.2 : runningOn ? 2.4 : 0.15) * (runningOn || brakeLit || absFlash ? nightTailBoost : 1);
     const tailHex = absFlash ? 0xff1808 : brakeLit ? 0xff0604 : runningOn ? 0xff0006 : 0x4a0406;
     const tailBaseCol = runningOn || brakeLit || absFlash ? 0xff0008 : 0x3b0406;
     this.src.materials.taillight.color.setHex(tailBaseCol);
@@ -5533,15 +5533,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
     }
     // Vivid crimson road-reflection pool & optical LED bloom when lights are ON or braking
-    const wetBoost = (1 + this.wetness * 0.65) * (1 + nf * 0.45);
-    this.rearBounceLight.intensity = (absFlash ? 5.6 : brakeLit ? 4.6 : runningOn ? 2.8 : 0) * wetBoost;
+    // Clamped to 0.4–0.8 so the red pool stays local to the lens (no bodywork/ground bleed)
+    const tailLightBase = absFlash ? 0.8 : brakeLit ? 0.65 : runningOn ? 0.4 : 0;
+    this.rearBounceLight.intensity = tailLightBase > 0 ? Math.min(0.8, tailLightBase * (1 + this.wetness * 0.15 + nf * 0.1)) : 0;
     const showTailHalo = runningOn || brakeLit || absFlash;
     this.tailHaloL.visible = showTailHalo;
     this.tailHaloR.visible = showTailHalo;
     if (showTailHalo) {
-      this.tailHaloMat.opacity = absFlash ? 1.0 : brakeLit ? 0.92 : 0.68;
-      const haloScaleX = absFlash ? 0.98 : brakeLit ? 0.90 : 0.78;
-      const haloScaleY = absFlash ? 0.45 : brakeLit ? 0.41 : 0.36;
+      this.tailHaloMat.opacity = absFlash ? 0.78 : brakeLit ? 0.7 : 0.45;
+      const haloScaleX = absFlash ? 0.54 : brakeLit ? 0.5 : 0.42;
+      const haloScaleY = absFlash ? 0.26 : brakeLit ? 0.24 : 0.2;
       this.tailHaloL.scale.set(haloScaleX, haloScaleY, 1);
       this.tailHaloR.scale.set(haloScaleX, haloScaleY, 1);
     }
@@ -6732,7 +6733,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
           tlMat.metalness = 0.0;
           tlMat.color?.setHex(0xff0008);
           tlMat.emissive?.setHex(0xff0006);
-          tlMat.emissiveIntensity = 7.5;
+          tlMat.emissiveIntensity = 2.4;
           tlMat.toneMapped = false;
           tlMat.roughness = 0.06;
           tlMat.needsUpdate = true;
@@ -6822,11 +6823,11 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
           metalnessMap: sm.metalnessMap,
           aoMap: sm.aoMap,
           metalness: 0.72,
-          roughness: 0.22,
+          roughness: 0.16,
           clearcoat: 1.0,
-          clearcoatRoughness: 0.07,
+          clearcoatRoughness: 0.03,
           reflectivity: 1.0,
-          envMapIntensity: 1.25,
+          envMapIntensity: 1.45,
           side: sm.side,
           transparent: false,
           opacity: 1.0,

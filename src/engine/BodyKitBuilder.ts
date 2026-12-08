@@ -918,10 +918,10 @@ function applyPaintToMaterial(mat: MeshPhysicalMaterial, paint: PaintConfig): vo
   switch (paint.finish) {
     case 'gloss':
       mat.metalness = 0.22;
-      mat.roughness = 0.22;
+      mat.roughness = 0.16;
       mat.clearcoat = 1.0;
-      mat.clearcoatRoughness = 0.07;
-      mat.envMapIntensity = 1.25;
+      mat.clearcoatRoughness = 0.03;
+      mat.envMapIntensity = 1.45;
       break;
     case 'matte':
       mat.metalness = 0.14;
@@ -947,10 +947,10 @@ function applyPaintToMaterial(mat: MeshPhysicalMaterial, paint: PaintConfig): vo
     case 'metallic':
     default:
       mat.metalness = 0.74;
-      mat.roughness = 0.22;
+      mat.roughness = 0.16;
       mat.clearcoat = 1.0;
-      mat.clearcoatRoughness = 0.07;
-      mat.envMapIntensity = 1.25;
+      mat.clearcoatRoughness = 0.03;
+      mat.envMapIntensity = 1.45;
       break;
   }
   mat.needsUpdate = true;
