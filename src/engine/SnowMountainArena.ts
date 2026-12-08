@@ -136,8 +136,8 @@ function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
   const h = valleyH + mtnH;
   const wRock = clamp01(smoothstep(26, 72, mtnH) * (1 - wRoad));
 
-  // Friction: snowy road (~0.70, rises where cleared) | fresh deep snow (~0.52) | alpine rock (~0.78)
-  const mu = wRoad * 0.72 + (1 - wRoad) * (wRock * 0.78 + (1 - wRock) * 0.52);
+  // Friction: dry/cold alpine asphalt (~0.96) | fresh deep snow (~0.50) | alpine rock (~0.78)
+  const mu = wRoad * 0.96 + (1 - wRoad) * (wRock * 0.78 + (1 - wRock) * 0.50);
 
   out.h = h;
   out.mu = mu;
@@ -252,10 +252,15 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
   const asphaltPack = getWeatheredAsphaltTextures(lowSpec);
   const rockPack = getCanyonRockTextures(lowSpec);
 
-  // 512x512 dynamic snow clearing mask covering a 140m x 140m sliding window around the vehicle (~27 cm/pixel)
+  // 512x512 dynamic snow-sinking mask covering a 56m x 56m sliding window (~11 cm/pixel) for crisp individual 3D tire ruts
   const MASK_SIZE = 512;
-  const MASK_WORLD_SPAN = 140;
+  const MASK_WORLD_SPAN = 56;
   const PIXELS_PER_METER = MASK_SIZE / MASK_WORLD_SPAN;
+  // Lightweight 128x128 CPU depth mirror so physics `groundAt()` physically sinks the wheels into deep snow!
+  const PHYS_GRID = 128;
+  const PHYS_PPM = PHYS_GRID / MASK_WORLD_SPAN;
+  const snowPhysDepth = new Float32Array(PHYS_GRID * PHYS_GRID);
+  const snowPhysTmp = new Float32Array(PHYS_GRID * PHYS_GRID);
 
   const maskCanvas = document.createElement('canvas');
   maskCanvas.width = maskCanvas.height = MASK_SIZE;
@@ -336,8 +341,9 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
                ? `vec2 mUvV = (wp0.xz - uMaskOrigin) / uMaskSpan + 0.5;
                   if (mUvV.x > 0.01 && mUvV.x < 0.99 && mUvV.y > 0.01 && mUvV.y < 0.99) {
                     vec2 mSample = texture2D(uSnowMask, vec2(mUvV.x, 1.0 - mUvV.y)).rg;
-                    float rutDepth = mix(0.16, 0.08, color.r);
-                    transformed.y += -mSample.r * rutDepth + mSample.g * 0.045 * (1.0 - mSample.r);
+                    // Off-road snow blanket sits +0.20m above frozen ground; tires carve deep 3D ruts (-0.24m) & raised side berms (+0.075m)
+                    float snowLayer = (1.0 - color.r) * (1.0 - color.g * 0.85);
+                    transformed.y += snowLayer * (0.20 - mSample.r * 0.24 + mSample.g * 0.075 * (1.0 - mSample.r));
                   }`
                : ''
            }
@@ -376,45 +382,78 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
            vec3 cSnow = texture2D(map, uvS).rgb;
            cSnow = mix(cSnow, vec3(0.95, 0.97, 1.0), berm * 0.35);
 
-           // Underlying road asphalt (with yellow dashed centerline & white edge markings revealed when snow is cleared!)
-           vec3 cAsph = texture2D(uAsphaltMap, uvS * 1.15).rgb * 0.72;
-           if (wRoad > 0.55) {
+           // Clean weathered dark alpine asphalt roads with crisp yellow dashed centerline & white edge stripes
+           vec3 cAsph = texture2D(uAsphaltMap, uvS * 1.25).rgb * 0.68;
+           if (wRoad > 0.45) {
              float ax = abs(vSnowWorldPos.x);
              float dash = step(0.45, fract(vSnowWorldPos.z * 0.075));
-             if (ax < 0.13 && abs(vSnowWorldPos.z) < 452.0 && dash > 0.5) {
-               cAsph = mix(cAsph, vec3(0.86, 0.68, 0.22), 0.78);
-             } else if (ax > 5.45 && ax < 5.72 && abs(vSnowWorldPos.z) < 452.0) {
-               cAsph = mix(cAsph, vec3(0.84, 0.85, 0.86), 0.68);
+             if (ax < 0.14 && abs(vSnowWorldPos.z) < 452.0 && dash > 0.5) {
+               cAsph = mix(cAsph, vec3(0.88, 0.68, 0.18), 0.86);
+             } else if (ax > 5.35 && ax < 5.65 && abs(vSnowWorldPos.z) < 452.0) {
+               cAsph = mix(cAsph, vec3(0.88, 0.89, 0.90), 0.78);
              }
            }
 
-           // Off-road packed snow / frozen earth revealed inside deep tire ruts
-           vec3 cRutOffroad = vec3(0.32, 0.36, 0.42) * (0.85 + 0.25 * cSnow.r);
+           // Shaded blue-ice packed snow inside carved 3D tire ruts (authentic BeamNG snow look, never flat grey!)
+           vec3 cRutPacked = vec3(0.62, 0.72, 0.84) * (0.88 + 0.18 * cSnow.r);
            vec3 cRock = texture2D(uRockMap, vec2((vSnowWorldPos.x + vSnowWorldPos.z) * 0.04, vSnowWorldPos.y * 0.12)).rgb * 0.82;
 
-           // Roads start lightly snow-dusted (0.76 snow cover) so driving clears crisp dark asphalt tire tracks immediately!
-           vec3 baseSurface = mix(cSnow, mix(cAsph, cSnow, 0.76), wRoad);
-           baseSurface = mix(baseSurface, cRock, wRock * 0.72);
+           // Asphalt roads are clearly visible dark tarmac; snow banks frame the road edges cleanly
+           float roadCore = smoothstep(0.28, 0.72, wRoad);
+           vec3 baseSurface = mix(cSnow, cAsph, roadCore);
+           baseSurface = mix(baseSurface, cRock, wRock * 0.72 * (1.0 - roadCore));
 
-           vec3 clearedSurface = mix(cRutOffroad, cAsph * 0.82, wRoad);
-           // Darken bottom of the tire rut slightly for crisp ambient occlusion depth
-           float rutAO = 1.0 - cleared * 0.22 * (1.0 - wRoad * 0.5);
-           diffuseColor.rgb = mix(baseSurface, clearedSurface, smoothstep(0.08, 0.72, cleared)) * rutAO;`,
+           // Off-road: tires carve shaded icy-blue 3D ruts into snow; on asphalt: faint wet tire polish
+           vec3 rutTint = mix(cRutPacked, cAsph * 0.86, roadCore);
+           float snowRutMask = smoothstep(0.10, 0.75, cleared) * (1.0 - roadCore * 0.82);
+           float rutAO = 1.0 - snowRutMask * 0.28;
+           diffuseColor.rgb = mix(baseSurface, rutTint, snowRutMask) * rutAO;`,
         )
         .replace('#include <color_fragment>', '// Vertex colors consumed as road/rock splat weights above')
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#ifdef USE_NORMALMAP_TANGENTSPACE
+           vec2 nUvS = vSnowWorldPos.xz * 0.14;
+           float nRoad = smoothstep(0.28, 0.72, vRoadRockW.r);
+           vec3 nSnow = texture2D(normalMap, nUvS).xyz * 2.0 - 1.0;
+           vec3 nAsph = texture2D(uAsphaltNormal, nUvS * 1.25).xyz * 2.0 - 1.0;
+           vec3 mapN = mix(nSnow, nAsph, nRoad);
+           mapN.xy *= normalScale;
+           // Compute crisp 3D rut wall normals from uSnowMask finite differences so carved ruts look genuinely deep!
+           vec2 mUvN = (vSnowWorldPos.xz - uMaskOrigin) / uMaskSpan + 0.5;
+           if (nRoad < 0.85 && mUvN.x > 0.02 && mUvN.x < 0.98 && mUvN.y > 0.02 && mUvN.y < 0.98) {
+             float texel = 2.0 / 512.0;
+             vec2 uvC = vec2(mUvN.x, 1.0 - mUvN.y);
+             vec2 sL = texture2D(uSnowMask, uvC + vec2(-texel, 0.0)).rg;
+             vec2 sR = texture2D(uSnowMask, uvC + vec2(texel, 0.0)).rg;
+             vec2 sD = texture2D(uSnowMask, uvC + vec2(0.0, -texel)).rg;
+             vec2 sU = texture2D(uSnowMask, uvC + vec2(0.0, texel)).rg;
+             float hL = -sL.r * 1.0 + sL.g * 0.32;
+             float hR = -sR.r * 1.0 + sR.g * 0.32;
+             float hD = -sD.r * 1.0 + sD.g * 0.32;
+             float hU = -sU.r * 1.0 + sU.g * 0.32;
+             float rutStrength = 2.6 * (1.0 - nRoad);
+             mapN.x += (hL - hR) * rutStrength;
+             mapN.y += (hD - hU) * rutStrength;
+           }
+           normal = normalize(tbn * normalize(mapN));
+           #endif`,
+        )
         .replace(
           '#include <roughnessmap_fragment>',
           `float roughnessFactor = roughness;
            vec2 mUvR = (vSnowWorldPos.xz - uMaskOrigin) / uMaskSpan + 0.5;
            float inR = step(0.01, mUvR.x) * step(mUvR.x, 0.99) * step(0.01, mUvR.y) * step(mUvR.y, 0.99);
            float clrR = inR > 0.5 ? texture2D(uSnowMask, vec2(mUvR.x, 1.0 - mUvR.y)).r : 0.0;
-           // Cleared wet/icy asphalt tracks catch crisp sky reflections; fresh snow stays soft matte
-           float targetR = mix(0.82, mix(0.42, 0.14, vRoadRockW.r), smoothstep(0.1, 0.75, clrR));
-           roughnessFactor = mix(targetR, 0.04, uPuddleWet * clamp(clrR + vRoadRockW.r * 0.4, 0.0, 1.0));`,
+           float rRoad = smoothstep(0.28, 0.72, vRoadRockW.r);
+           float snowRough = mix(0.84, 0.34, smoothstep(0.1, 0.75, clrR));
+           float roadRough = mix(0.76, 0.45, clrR * 0.5);
+           float baseR = mix(snowRough, roadRough, rRoad);
+           roughnessFactor = mix(baseR, 0.035, uPuddleWet * clamp(rRoad * 0.85 + clrR * 0.4, 0.0, 1.0));`,
         );
     };
     mat.customProgramCacheKey = () =>
-      enableVertexDisplacement ? 'flexweb-snow-dynamic-detail-v1' : 'flexweb-snow-world-base-v1';
+      enableVertexDisplacement ? 'flexweb-snow-dynamic-detail-v2' : 'flexweb-snow-world-base-v2';
     return mat;
   };
 
@@ -445,8 +484,8 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
   worldMesh.name = 'SnowValleyWorld';
   group.add(worldMesh);
 
-  // 3B. Sliding 140m x 140m High-Density Interactive Snow Mesh (physically carves 3D ruts under tires!)
-  const detailSegs = lowSpec ? 96 : 128;
+  // 3B. Sliding 56m x 56m Ultra-Dense Interactive Snow Mesh (0.35m/vertex — physically carves crisp 3D tire ruts!)
+  const detailSegs = lowSpec ? 112 : 160;
   const detailGeo = trackGeo(new PlaneGeometry(MASK_WORLD_SPAN, MASK_WORLD_SPAN, detailSegs, detailSegs));
   detailGeo.rotateX(-Math.PI / 2);
   const dPos = detailGeo.getAttribute('position') as BufferAttribute;
@@ -459,8 +498,8 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
       const lx = dPos.getX(i);
       const lz = dPos.getZ(i);
       sampleSnowTerrain(cx + lx, cz + lz, tmpInfo);
-      // Slight snow-blanket lift (+0.08m) above base mesh so 3D carved tire ruts never z-fight
-      dPos.setY(i, tmpInfo.h + 0.04);
+      // Exact ground base height (vertex shader adds +0.20m off-road snow blanket & carves -0.24m 3D ruts)
+      dPos.setY(i, tmpInfo.h + 0.01);
       dColArr[i * 3] = tmpInfo.wRoad;
       dColArr[i * 3 + 1] = tmpInfo.wRock;
       dColArr[i * 3 + 2] = 0;
@@ -641,24 +680,36 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
       py1 < -12 || py1 > MASK_SIZE + 12
     ) return;
 
-    // 1. Outer pushed snow berm (Green channel, wider soft stroke)
+    // 1. Outer pushed snow berm (Green channel, crisp raised snow edges alongside each tire)
     maskCtx.globalCompositeOperation = 'lighter';
     maskCtx.lineCap = 'round';
-    maskCtx.strokeStyle = 'rgba(0, 75, 0, 0.55)';
-    maskCtx.lineWidth = 4.6;
+    maskCtx.strokeStyle = 'rgba(0, 140, 0, 0.65)';
+    maskCtx.lineWidth = 6.8;
     maskCtx.beginPath();
     maskCtx.moveTo(px0, py0);
     maskCtx.lineTo(px1, py1);
     maskCtx.stroke();
 
-    // 2. Inner cleared tire track (Red channel, crisp full-width tire print)
-    maskCtx.strokeStyle = 'rgba(210, 0, 0, 0.92)';
-    maskCtx.lineWidth = 2.4;
+    // 2. Inner deep carved tire rut (Red channel, true ~0.38m tire width)
+    maskCtx.strokeStyle = 'rgba(235, 0, 0, 0.95)';
+    maskCtx.lineWidth = 3.6;
     maskCtx.beginPath();
     maskCtx.moveTo(px0, py0);
     maskCtx.lineTo(px1, py1);
     maskCtx.stroke();
     maskCtx.globalCompositeOperation = 'source-over';
+
+    // Mirror into 128x128 CPU depth grid so tires physically sink into deep snow in `groundAt()`
+    const gx = Math.round((x1 - maskOriginX) * PHYS_PPM + PHYS_GRID * 0.5);
+    const gz = Math.round((z1 - maskOriginZ) * PHYS_PPM + PHYS_GRID * 0.5);
+    if (gx >= 1 && gx < PHYS_GRID - 1 && gz >= 1 && gz < PHYS_GRID - 1) {
+      const idx = gz * PHYS_GRID + gx;
+      snowPhysDepth[idx] = 1.0;
+      snowPhysDepth[idx - 1] = Math.max(snowPhysDepth[idx - 1], 0.65);
+      snowPhysDepth[idx + 1] = Math.max(snowPhysDepth[idx + 1], 0.65);
+      snowPhysDepth[idx - PHYS_GRID] = Math.max(snowPhysDepth[idx - PHYS_GRID], 0.65);
+      snowPhysDepth[idx + PHYS_GRID] = Math.max(snowPhysDepth[idx + PHYS_GRID], 0.65);
+    }
   };
 
   let snowTime = 0;
@@ -669,20 +720,36 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
     wheelPos: Float32Array,
     wheelGrounded: Uint8Array,
   ): void => {
-    // 1. Slide the 140m x 140m snow-clearing window smoothly when car travels > 24m from center
+    // 1. Slide the 56m x 56m snow-clearing window smoothly when car travels > 10m from center (snapped to CPU grid cells)
     const dxCenter = chassisX - maskOriginX;
     const dzCenter = chassisZ - maskOriginZ;
-    if (Math.abs(dxCenter) > 24 || Math.abs(dzCenter) > 24) {
-      const shiftPxX = Math.round(dxCenter * PIXELS_PER_METER);
-      const shiftPxZ = Math.round(dzCenter * PIXELS_PER_METER);
-      if (shiftPxX !== 0 || shiftPxZ !== 0) {
+    if (Math.abs(dxCenter) > 10 || Math.abs(dzCenter) > 10) {
+      const shiftPhysX = Math.round(dxCenter * PHYS_PPM);
+      const shiftPhysZ = Math.round(dzCenter * PHYS_PPM);
+      const shiftPxX = shiftPhysX * (MASK_SIZE / PHYS_GRID);
+      const shiftPxZ = shiftPhysZ * (MASK_SIZE / PHYS_GRID);
+      if (shiftPhysX !== 0 || shiftPhysZ !== 0) {
         shiftCtx.clearRect(0, 0, MASK_SIZE, MASK_SIZE);
         shiftCtx.drawImage(maskCanvas, 0, 0);
         maskCtx.fillStyle = '#000000';
         maskCtx.fillRect(0, 0, MASK_SIZE, MASK_SIZE);
         maskCtx.drawImage(shiftCanvas, -shiftPxX, -shiftPxZ);
-        maskOriginX += shiftPxX / PIXELS_PER_METER;
-        maskOriginZ += shiftPxZ / PIXELS_PER_METER;
+        // Shift CPU physics depth grid by the exact same cell offset (zero allocations)
+        snowPhysTmp.set(snowPhysDepth);
+        snowPhysDepth.fill(0);
+        for (let z = 0; z < PHYS_GRID; z++) {
+          const srcZ = z + shiftPhysZ;
+          if (srcZ < 0 || srcZ >= PHYS_GRID) continue;
+          const dstRow = z * PHYS_GRID;
+          const srcRow = srcZ * PHYS_GRID;
+          for (let x = 0; x < PHYS_GRID; x++) {
+            const srcX = x + shiftPhysX;
+            if (srcX < 0 || srcX >= PHYS_GRID) continue;
+            snowPhysDepth[dstRow + x] = snowPhysTmp[srcRow + srcX];
+          }
+        }
+        maskOriginX += shiftPhysX / PHYS_PPM;
+        maskOriginZ += shiftPhysZ / PHYS_PPM;
         snowUniforms.uMaskOrigin.value.set(maskOriginX, maskOriginZ);
         detailMesh.position.set(maskOriginX, 0, maskOriginZ);
         rebuildDetailPatchHeights(maskOriginX, maskOriginZ);
@@ -771,7 +838,17 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
     const dhdx = (spx.h - smx.h) / (2 * eps);
     const dhdz = (spz.h - smz.h) / (2 * eps);
     const invN = 1 / Math.sqrt(dhdx * dhdx + 1 + dhdz * dhdz);
-    out.h = s0.h;
+    // Off-road snow blanket sits +0.20m above frozen earth; tires physically sink down to ground level as they carve ruts
+    const snowCover = (1 - s0.wRoad) * (1 - s0.wRock * 0.85);
+    let rutSink = 0;
+    if (snowCover > 0.05) {
+      const gx = Math.round((x - maskOriginX) * PHYS_PPM + PHYS_GRID * 0.5);
+      const gz = Math.round((z - maskOriginZ) * PHYS_PPM + PHYS_GRID * 0.5);
+      if (gx >= 0 && gx < PHYS_GRID && gz >= 0 && gz < PHYS_GRID) {
+        rutSink = snowPhysDepth[gz * PHYS_GRID + gx];
+      }
+    }
+    out.h = s0.h + snowCover * (0.16 - rutSink * 0.16);
     out.nx = -dhdx * invN;
     out.ny = invN;
     out.nz = -dhdz * invN;

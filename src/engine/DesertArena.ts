@@ -574,7 +574,9 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
          vec3 nRock = texture2D(uRockNormal, nRockUv).xyz * 2.0 - 1.0;
          vec3 mapN = normalize((nSand * nwS + nDirt * nwD + nAsph * nwA + nRock * nwR) / nwSum);
          mapN.xy *= normalScale;
-         normal = perturbNormal2Arb(-vViewPosition, normal, mapN, faceDirection);`,
+         #ifdef USE_NORMALMAP_TANGENTSPACE
+           normal = normalize(tbn * mapN);
+         #endif`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
@@ -597,7 +599,7 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
          }`,
       );
   };
-  terrainMat.customProgramCacheKey = () => 'flexweb-desert-splat-v3';
+  terrainMat.customProgramCacheKey = () => 'flexweb-desert-splat-v4';
 
   // ------------------------------------------------------------------ 3. Multi-Resolution Synced Terrain Meshes
   // 3A. Outer Canyon Horizon Basin (1540m x 1540m) — forms the far canyon walls & perimeter
