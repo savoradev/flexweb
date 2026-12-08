@@ -184,21 +184,21 @@ export class EngineCore {
   private fogTarget = 0;
   private fogFactor = 0;
   private headlightsOn = false;
-  private readonly dryHemiSky = new Color(0xcfe5ff);
+  private readonly dryHemiSky = new Color(0xdce8f8);
   private readonly wetHemiSky = new Color(0x6e8094);
-  private readonly nightHemiSky = new Color(0x162442);
-  private readonly dryHemiGround = new Color(0x434952);
-  private readonly nightHemiGround = new Color(0x1c1814);
-  private readonly drySunCol = new Color(0xfff4e0);
+  private readonly nightHemiSky = new Color(0x304d8a);
+  private readonly dryHemiGround = new Color(0x9ea2a8);
+  private readonly nightHemiGround = new Color(0x1f2d4d);
+  private readonly drySunCol = new Color(0xfffaf0);
   private readonly wetSunCol = new Color(0xa9bdd4);
-  private readonly nightMoonCol = new Color(0x7ea4e8);
-  private readonly nightSkyCol = new Color(0x060a14);
-  private readonly fogSkyCol = new Color(0xc8d2dc);
-  private readonly nightFogSkyCol = new Color(0x0e1624);
+  private readonly nightMoonCol = new Color(0x88b0f2);
+  private readonly nightSkyCol = new Color(0x1b2e5a);
+  private readonly fogSkyCol = new Color(0xd8dfe8);
+  private readonly nightFogSkyCol = new Color(0x1e3058);
   private readonly tmpSkyBg = new Color();
   private readonly tmpLightCol = new Color();
   private readonly tmpFogCol = new Color();
-  private readonly shadowFrustumHalf = 9.5;
+  private readonly shadowFrustumHalf = 7.5;
   private readonly pmrem: PMREMGenerator;
   private readonly desertSunCol = new Color(0xffeacc);
   private readonly desertHemiSky = new Color(0xd6e9ff);
@@ -440,24 +440,24 @@ export class EngineCore {
           float r = clamp(uRain, 0.0, 1.0);
           float n = clamp(uNight, 0.0, 1.0);
 
-          // Crisp daylight sky -> dark storm slate when raining -> warm dusk -> deep starry midnight
+          // Crisp photorealistic daylight sky (soft cerulean zenith -> bright silver-white horizon) & rich cobalt night sky
           float dusk = sin(n * 3.14159265) * (1.0 - r * 0.78);
-          vec3 zenith = mix(vec3(0.18, 0.44, 0.82), vec3(0.09, 0.12, 0.17), r);
-          vec3 horizon = mix(vec3(0.76, 0.86, 0.96), vec3(0.27, 0.31, 0.37), r);
-          vec3 ground = mix(vec3(0.42, 0.46, 0.52), vec3(0.15, 0.18, 0.22), r);
-          zenith = mix(zenith, vec3(0.008, 0.014, 0.036), n);
-          horizon = mix(horizon, vec3(0.025, 0.042, 0.088), n);
-          horizon += vec3(0.55, 0.24, 0.12) * dusk * 0.75;
-          ground = mix(ground, vec3(0.008, 0.011, 0.019), n);
-          vec3 col = d.y >= 0.0 ? mix(horizon, zenith, pow(y, 0.56)) : mix(horizon, ground, clamp(-d.y * 4.0, 0.0, 1.0));
+          vec3 zenith = mix(vec3(0.30, 0.48, 0.74), vec3(0.09, 0.12, 0.17), r);
+          vec3 horizon = mix(vec3(0.84, 0.87, 0.91), vec3(0.27, 0.31, 0.37), r);
+          vec3 ground = mix(vec3(0.68, 0.69, 0.71), vec3(0.15, 0.18, 0.22), r);
+          zenith = mix(zenith, vec3(0.075, 0.125, 0.28), n);
+          horizon = mix(horizon, vec3(0.16, 0.24, 0.44), n);
+          horizon += vec3(0.45, 0.22, 0.12) * dusk * 0.55;
+          ground = mix(ground, vec3(0.08, 0.12, 0.24), n);
+          vec3 col = d.y >= 0.0 ? mix(horizon, zenith, pow(y, 0.52)) : mix(horizon, ground, clamp(-d.y * 4.0, 0.0, 1.0));
 
-          // Warm sun glow (day) or cool silver moon glow (night)
+          // Clean natural sun glow (day) or soft moonlit glow (night)
           vec3 sunDir = normalize(vec3(0.45, 0.62, 0.40));
           float sunDot = max(dot(d, sunDir), 0.0);
           float sunVis = (1.0 - r * 0.94) * (1.0 - n);
-          col += vec3(1.0, 0.94, 0.82) * (pow(sunDot, 16.0) * 0.22 + pow(sunDot, 180.0) * 0.65) * sunVis;
+          col += vec3(1.0, 0.96, 0.88) * (pow(sunDot, 14.0) * 0.20 + pow(sunDot, 160.0) * 0.55) * sunVis;
           float moonVis = (1.0 - r * 0.85) * n;
-          col += vec3(0.75, 0.86, 1.0) * (pow(sunDot, 36.0) * 0.16 + pow(sunDot, 340.0) * 0.85) * moonVis;
+          col += vec3(0.75, 0.86, 1.0) * (pow(sunDot, 36.0) * 0.18 + pow(sunDot, 340.0) * 0.75) * moonVis;
 
           // Subtle twinkling starfield in clear Night Mode
           if (n > 0.05 && d.y > 0.06) {
@@ -465,29 +465,29 @@ export class EngineCore {
             float sh = hash(starUv);
             float star = step(0.994, sh) * smoothstep(0.06, 0.32, d.y) * (1.0 - r * 0.92);
             float twinkle = 0.65 + 0.35 * sin(uTime * 2.4 + sh * 80.0);
-            col += vec3(0.85, 0.92, 1.0) * star * twinkle * n * 0.95;
+            col += vec3(0.85, 0.92, 1.0) * star * twinkle * n * 0.65;
           }
 
-          // Volumetric clouds thicken, darken & move faster during rain + catch distant sheet lightning
+          // Photorealistic soft layered cumulus clouds (bright white tops, cool grey bellies; cobalt-blue moonlit clouds at night)
           if (d.y > 0.015) {
-            vec2 uv = d.xz / (d.y + 0.18) * 1.15;
+            vec2 uv = d.xz / (d.y + 0.19) * 1.05;
             float windBoost = 1.0 + r * 1.6;
-            vec2 wind = vec2(uTime * 0.012 * windBoost, uTime * 0.005 * windBoost);
+            vec2 wind = vec2(uTime * 0.010 * windBoost, uTime * 0.004 * windBoost);
             float c1 = fbm(uv + wind);
-            float c2 = fbm(uv * 1.9 - wind * 0.6 + 4.2);
-            float rawC = c1 * 0.72 + c2 * 0.28;
-            float lo = mix(0.47, 0.20, r);
-            float hi = mix(0.76, 0.64, r);
+            float c2 = fbm(uv * 1.95 - wind * 0.55 + 4.2);
+            float rawC = c1 * 0.70 + c2 * 0.30;
+            float lo = mix(0.41, 0.20, r);
+            float hi = mix(0.73, 0.64, r);
             float density = smoothstep(lo, hi, rawC);
-            float horizonFade = smoothstep(0.015, 0.22, d.y);
+            float horizonFade = smoothstep(0.015, 0.18, d.y);
 
-            vec3 sunnyCloud = mix(vec3(0.84, 0.88, 0.93), vec3(1.0, 0.99, 0.96), clamp(c1 * 1.2 + sunDot * 0.25, 0.0, 1.0));
+            vec3 sunnyCloud = mix(vec3(0.74, 0.78, 0.83), vec3(0.99, 0.99, 0.98), clamp(c1 * 1.25 + sunDot * 0.22, 0.0, 1.0));
             vec3 stormCloud = mix(vec3(0.17, 0.20, 0.25), vec3(0.36, 0.40, 0.46), clamp(c2 * 1.15, 0.0, 1.0));
             vec3 cloudCol = mix(sunnyCloud, stormCloud, r);
-            cloudCol = mix(cloudCol, vec3(0.032, 0.048, 0.088) + vec3(0.04, 0.055, 0.09) * c1, n);
+            cloudCol = mix(cloudCol, vec3(0.13, 0.20, 0.38) + vec3(0.08, 0.12, 0.22) * c1, n);
             // Distant sheet lightning illuminating storm cloud bellies
             cloudCol += vec3(0.78, 0.88, 1.0) * uLightning * smoothstep(0.35, 0.75, c1) * 1.4;
-            col = mix(col, cloudCol, density * horizonFade * mix(0.86, 0.96, r) * mix(1.0, 0.65, n));
+            col = mix(col, cloudCol, density * horizonFade * mix(0.90, 0.96, r) * mix(1.0, 0.72, n));
           }
           // Smooth atmospheric fog veil across horizon & sky dome
           if (uFog > 0.001) {
@@ -519,10 +519,10 @@ export class EngineCore {
     // Far plane (3200) exceeds skyDome radius (3000) so clouds & sky are captured in real-time reflections
     this.cubeCamera = new CubeCamera(0.45, 3200, this.cubeRT);
 
-    this.hemiLight = new HemisphereLight(0xcfe5ff, 0x434952, 0.92);
+    this.hemiLight = new HemisphereLight(0xdce8f8, 0x9ea2a8, 0.96);
     this.scene.add(this.hemiLight);
 
-    this.dirLight = new DirectionalLight(0xfff4e0, 2.55);
+    this.dirLight = new DirectionalLight(0xfffaf0, 2.95);
     this.dirLight.position.set(18, 26, 16);
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(1024, 1024);
@@ -533,9 +533,9 @@ export class EngineCore {
     this.dirLight.shadow.camera.right = d;
     this.dirLight.shadow.camera.top = d;
     this.dirLight.shadow.camera.bottom = -d;
-    this.dirLight.shadow.bias = -0.00028;
-    this.dirLight.shadow.normalBias = 0.022;
-    this.dirLight.shadow.radius = 2.2;
+    this.dirLight.shadow.bias = -0.00024;
+    this.dirLight.shadow.normalBias = 0.020;
+    this.dirLight.shadow.radius = 1.4;
     this.scene.add(this.dirLight);
     this.scene.add(this.dirLight.target);
 
@@ -657,9 +657,9 @@ export class EngineCore {
         side: BackSide,
         depthWrite: false,
         uniforms: {
-          uTop: { value: new Color(isNight ? 0x040814 : isDesert ? 0x2f6ec4 : 0x3b7dd8) },
-          uHorizon: { value: new Color(isNight ? 0x0e1a33 : isDesert ? 0xe6d3b3 : 0xd2e4f8) },
-          uGround: { value: new Color(isNight ? 0x06080d : isDesert ? 0x7c5736 : 0x2a2f38) },
+          uTop: { value: new Color(isNight ? 0x162652 : isDesert ? 0x2f6ec4 : 0x5c82b8) },
+          uHorizon: { value: new Color(isNight ? 0x2c4478 : isDesert ? 0xe6d3b3 : 0xe6ecf4) },
+          uGround: { value: new Color(isNight ? 0x1e2840 : isDesert ? 0x7c5736 : 0xb4b6ba) },
         },
         vertexShader: `
           varying vec3 vPos;
@@ -802,25 +802,25 @@ export class EngineCore {
     this.vehicle.nightFactor = n;
     this.arena.setNightFactor(n);
 
-    // Calibrated Day sun (2.55 / 2.75 Mojave Desert) vs true Night moonlight (0.24)
-    const dayDirI = Math.max(0.45, (isDesert ? 2.75 : 2.55) - r * 1.55 - f * 1.55);
-    const nightDirI = Math.max(0.12, 0.24 - r * 0.08 - f * 0.08);
+    // Calibrated crisp Day sun (2.95 / 2.75 Mojave Desert) vs cobalt-blue Night moonlight (0.42)
+    const dayDirI = Math.max(0.45, (isDesert ? 2.75 : 2.95) - r * 1.55 - f * 1.55);
+    const nightDirI = Math.max(0.18, 0.42 - r * 0.10 - f * 0.10);
     this.dirLight.intensity = dayDirI + (nightDirI - dayDirI) * n + flash * (1.75 - n * 0.2);
 
     this.tmpLightCol.copy(isDesert ? this.desertSunCol : this.drySunCol).lerp(this.wetSunCol, Math.min(1, r + f * 0.80)).lerp(this.nightMoonCol, n);
     this.dirLight.color.copy(this.tmpLightCol);
 
-    // Hemisphere sky-to-ground fill: bright daylight / warm desert terracotta bounce vs subtle night sky
-    const dayHemiI = (isDesert ? 0.98 : 0.92) - r * 0.32 + f * 0.12;
-    const nightHemiI = 0.24 - r * 0.06 + f * 0.05;
+    // Hemisphere sky-to-ground fill: bright concrete/desert bounce vs visible cobalt-blue night ambiance
+    const dayHemiI = (isDesert ? 0.98 : 0.96) - r * 0.32 + f * 0.12;
+    const nightHemiI = 0.56 - r * 0.08 + f * 0.05;
     this.hemiLight.intensity = dayHemiI + (nightHemiI - dayHemiI) * n + flash * (0.48 - n * 0.1);
 
     this.tmpLightCol.copy(isDesert ? this.desertHemiSky : this.dryHemiSky).lerp(this.wetHemiSky, Math.min(1, r + f * 0.72)).lerp(this.nightHemiSky, n);
     this.hemiLight.color.copy(this.tmpLightCol);
     this.hemiLight.groundColor.copy(isDesert ? this.desertHemiGround : this.dryHemiGround).lerp(this.nightHemiGround, n);
 
-    // ACESFilmic exposure calibrated for crisp daylight / sunlit desert vs deep high-contrast night
-    this.renderer.toneMappingExposure = ((isDesert ? 1.05 : 1.08) - r * 0.12 - f * 0.07) * (1 - n) + (0.86 - f * 0.04) * n;
+    // ACESFilmic exposure calibrated for crisp high-key concrete daylight vs rich cobalt-blue night
+    this.renderer.toneMappingExposure = ((isDesert ? 1.05 : 1.12) - r * 0.12 - f * 0.07) * (1 - n) + (0.94 - f * 0.04) * n;
 
     // Scale environment reflection strength & swap static Day/Desert/Night PMREM when live CubeCamera is off
     if (!this.showroomMode) {

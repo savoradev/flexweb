@@ -5,7 +5,7 @@ import {
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BOX_STRIDE, CYL_STRIDE, ROLLER_STRIDE, CollisionWorld, GroundSample, SoftBodySolver } from './SoftBodySolver';
-import { getAsphaltTextures, getConcreteTextures, isSharedProceduralTexture } from './ProceduralTextures';
+import { getConcreteTextures, getProvingGroundConcreteSlabTextures, isSharedProceduralTexture } from './ProceduralTextures';
 import { getCachedLambertMaterial, getCachedStandardMaterial } from './MaterialRegistry';
 import { SpatialBoundsItem, SpatialHashGrid } from './SpatialHashGrid';
 import type { LoadedModMap } from './ModMapLoader';
@@ -2151,18 +2151,20 @@ export class CrashArena implements CollisionWorld {
     const g = this.group;
     const texSize = lowSpec ? 256 : 512;
 
-    // 1. 2,000 m × 2,000 m HD Procedural Asphalt Ground (1 draw call)
-    const asphaltPack = getAsphaltTextures(lowSpec);
-    asphaltPack.map.repeat.set(360, 360);
-    asphaltPack.normalMap.repeat.set(360, 360);
-    asphaltPack.roughnessMap.repeat.set(360, 360);
+    // 1. 2,000 m × 2,000 m Sun-Bleached Concrete Slab Proving Ground (1 draw call)
+    const slabPack = getProvingGroundConcreteSlabTextures(lowSpec);
+    slabPack.map.repeat.set(340, 340);
+    slabPack.normalMap.repeat.set(340, 340);
+    slabPack.roughnessMap.repeat.set(340, 340);
     this.asphaltMat = new MeshStandardMaterial({
-      map: asphaltPack.map,
-      normalMap: asphaltPack.normalMap,
-      normalScale: new Vector2(0.32, 0.32),
-      roughness: 0.98,
+      color: 0xf4f3ef,
+      map: slabPack.map,
+      normalMap: slabPack.normalMap,
+      normalScale: new Vector2(0.45, 0.45),
+      roughnessMap: slabPack.roughnessMap,
+      roughness: 0.94,
       metalness: 0.0,
-      envMapIntensity: 0.03,
+      envMapIntensity: 0.14,
     });
     const asphalt = new Mesh(
       new PlaneGeometry(this.asphaltHalf * 2, this.asphaltHalf * 2),

@@ -220,6 +220,94 @@ export function getAsphaltTextures(lowSpec: boolean): PBRTexturePack {
 }
 
 // ============================================================================
+// 1b. SUN-BLEACHED CONCRETE SLAB PROVING GROUND (Bright GridMap / Apex look)
+// ============================================================================
+
+const slabCache: Record<'low' | 'high', PBRTexturePack | undefined> = { low: undefined, high: undefined };
+
+export function getProvingGroundConcreteSlabTextures(lowSpec: boolean): PBRTexturePack {
+  const tier = lowSpec ? 'low' : 'high';
+  if (slabCache[tier]) return slabCache[tier]!;
+
+  const size = lowSpec ? 256 : 512;
+  const aniso = lowSpec ? 4 : 8;
+  const rand = mulberry32(4099);
+
+  const colorC = makeCanvas(size);
+  const roughC = makeCanvas(size);
+  const height = new Float32Array(size * size);
+  const cCtx = colorC.getContext('2d');
+  const rCtx = roughC.getContext('2d');
+
+  if (cCtx && rCtx) {
+    const cImg = cCtx.createImageData(size, size);
+    const rImg = rCtx.createImageData(size, size);
+    const cd = cImg.data;
+    const rd = rImg.data;
+    const freq = (Math.PI * 2) / size;
+
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        // Soft sun-bleached concrete clouding + fine mineral aggregate grit
+        const blotch =
+          Math.sin(x * freq * 2 + y * freq) * 5.5 +
+          Math.cos(x * freq * 3 - y * freq * 2) * 4.0 +
+          Math.sin((x + y) * freq * 5) * 2.2;
+        const grit = (rand() - 0.5) * 16;
+        const speck = rand() < 0.025 ? -18 : rand() > 0.98 ? 14 : 0;
+        const val = 198 + blotch + grit + speck;
+        const i = y * size + x;
+        height[i] = Math.max(0, Math.min(1, 0.54 + (grit + speck) * 0.012 + blotch * 0.008));
+
+        const p = i * 4;
+        cd[p] = Math.max(135, Math.min(234, Math.round(val + 1)));
+        cd[p + 1] = Math.max(134, Math.min(232, Math.round(val)));
+        cd[p + 2] = Math.max(130, Math.min(228, Math.round(val - 3)));
+        cd[p + 3] = 255;
+
+        const rv = Math.max(204, Math.min(248, Math.round(230 - blotch * 1.1 + (rand() - 0.5) * 12)));
+        rd[p] = rv; rd[p + 1] = rv; rd[p + 2] = rv; rd[p + 3] = 255;
+      }
+    }
+    cCtx.putImageData(cImg, 0, 0);
+    rCtx.putImageData(rImg, 0, 0);
+
+    // Crisp recessed concrete slab expansion joints (dark grey groove + subtle bright edge bevel)
+    const seamW = Math.max(1.6, size / 210);
+    cCtx.strokeStyle = 'rgba(72, 74, 78, 0.62)';
+    cCtx.lineWidth = seamW;
+    cCtx.strokeRect(seamW * 0.5, seamW * 0.5, size - seamW, size - seamW);
+
+    // Subtle secondary quarter-slab control joint
+    cCtx.strokeStyle = 'rgba(84, 86, 90, 0.28)';
+    cCtx.lineWidth = Math.max(1, size / 340);
+    cCtx.beginPath();
+    cCtx.moveTo(size * 0.5, 0); cCtx.lineTo(size * 0.5, size);
+    cCtx.moveTo(0, size * 0.5); cCtx.lineTo(size, size * 0.5);
+    cCtx.stroke();
+
+    // Carve expansion joint depth into heightfield so Sobel normalMap catches sunlight crisply
+    const groovePx = Math.max(1, Math.round(seamW));
+    for (let y = 0; y < size; y++) {
+      for (let x = 0; x < size; x++) {
+        if (x < groovePx || y < groovePx || x >= size - groovePx || y >= size - groovePx) {
+          height[y * size + x] = 0.12;
+        }
+      }
+    }
+  }
+
+  const normalC = heightToNormalCanvas(height, size, 1.55);
+  const pack: PBRTexturePack = {
+    map: configureTex(colorC, true, 360, 360, aniso),
+    normalMap: configureTex(normalC, false, 360, 360, aniso),
+    roughnessMap: configureTex(roughC, false, 360, 360, aniso),
+  };
+  slabCache[tier] = pack;
+  return pack;
+}
+
+// ============================================================================
 // 2. WEATHERED CONCRETE & CRISP HAZARD STRIPES (Blocks, Walls, Ramps)
 // ============================================================================
 
