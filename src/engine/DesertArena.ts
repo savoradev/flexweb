@@ -604,7 +604,7 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
   // ------------------------------------------------------------------ 3. Multi-Resolution Synced Terrain Meshes
   // 3A. Outer Canyon Horizon Basin (1540m x 1540m) — forms the far canyon walls & perimeter
   const outerSegs = lowSpec ? 112 : 160;
-  const outerGeo = trackGeo(buildDisplacedDesertPatch(1540, 1540, outerSegs, outerSegs, 0, 0, -0.06));
+  const outerGeo = trackGeo(buildDisplacedDesertPatch(1540, 1540, outerSegs, outerSegs, 0, 0, -0.22));
   const outerMesh = new Mesh(outerGeo, terrainMat);
   outerMesh.receiveShadow = true;
   outerMesh.castShadow = false;
@@ -613,7 +613,7 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
 
   // 3B. Inner Playable Desert Basin (860m x 860m @ 256x256 = 3.36m/vert, 176x176 on lowSpec)
   const innerSegs = lowSpec ? 176 : 256;
-  const innerGeo = trackGeo(buildDisplacedDesertPatch(860, 860, innerSegs, innerSegs, 0, 0, 0));
+  const innerGeo = trackGeo(buildDisplacedDesertPatch(800, 800, innerSegs, innerSegs, 0, 0, -0.025));
   const innerMesh = new Mesh(innerGeo, terrainMat);
   innerMesh.receiveShadow = true;
   innerMesh.castShadow = false;
@@ -622,9 +622,9 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
 
   // 3C. High-Density Suspension Proving Ground Overlay (144m x 268m @ ~1.2m/vert)
   // Captures every washboard corrugation & rock-crawl articulation hump with 1:1 visual/physics fidelity
-  const suspSegsX = lowSpec ? 72 : 112;
-  const suspSegsZ = lowSpec ? 128 : 200;
-  const suspGeo = trackGeo(buildDisplacedDesertPatch(144, 268, suspSegsX, suspSegsZ, 114, -14, 0.025));
+  const suspSegsX = lowSpec ? 80 : 128;
+  const suspSegsZ = lowSpec ? 140 : 220;
+  const suspGeo = trackGeo(buildDisplacedDesertPatch(144, 268, suspSegsX, suspSegsZ, 114, -14, 0.0));
   const suspMesh = new Mesh(suspGeo, terrainMat);
   suspMesh.receiveShadow = true;
   suspMesh.castShadow = false;
@@ -923,7 +923,7 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
 
   const groundAt = (x: number, z: number, out: GroundSample, refY?: number): void => {
     sampleDesertBase(x, z, baseSample);
-    const eps = 0.40;
+    const eps = 0.28;
     sampleDesertBase(x + eps, z, samplePx);
     sampleDesertBase(x - eps, z, sampleMx);
     sampleDesertBase(x, z + eps, samplePz);

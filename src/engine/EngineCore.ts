@@ -162,6 +162,8 @@ export class EngineCore {
   activeCarId = BUILTIN_CARS[0].id;
   activeMapId = 'stock-proving-ground';
   private activeModMap: LoadedModMap | null = null;
+  /** Additional spawned vehicles (max 3; auto-sleep when idle for locked 60 FPS). */
+  private readonly extraVehicles: { id: string; vehicle: SoftBodyVehicle; sleeping: boolean; awakeTimer: number }[] = [];
   lastResetMs = 0.25;
 
   private readonly container: HTMLElement;
@@ -613,6 +615,7 @@ export class EngineCore {
     }
     this.activeModMap = nextMap;
     this.activeMapId = nextMap.id;
+    this.clearSpawnedCars();
     this.arena.setCustomMap(nextMap);
     this.scene.add(nextMap.group);
     this.replay.clear();
@@ -645,6 +648,7 @@ export class EngineCore {
       this.activeModMap = null;
     }
     this.activeMapId = 'stock-proving-ground';
+    this.clearSpawnedCars();
     this.arena.setCustomMap(null);
     this.replay.clear();
     this.vehicle.spawn(0, -20, 0, 0, false);
@@ -1017,6 +1021,9 @@ export class EngineCore {
     if (this.replay.active || this.showroomMode) return;
     this.arena.updateDynamic(dt, this.vehicle.solver);
     this.vehicle.step(dt);
+    if (this.extraVehicles.length > 0 && !this.menuDemoMode) {
+      this.stepExtraVehicles(dt);
+    }
     if (!this.menuDemoMode) {
       const S = this.vehicle.solver;
       const brkNow = Math.max(this.vehicle.input.brake, this.vehicle.input.handbrake);
@@ -1111,6 +1118,10 @@ export class EngineCore {
       } else if (!this.loop.paused || this.renderDirty) {
         this.skyUniforms.uTime.value += frameDt;
         this.vehicle.render(alpha, frameDt);
+        for (let i = 0; i < this.extraVehicles.length; i++) {
+          const ev = this.extraVehicles[i];
+          if (!ev.sleeping) ev.vehicle.render(alpha, frameDt);
+        }
       }
     }
     this.updateCamera(dtClamp);
@@ -3610,7 +3621,198 @@ export class EngineCore {
     this.renderDirty = true;
   }
 
+  /** Returns count of extra spawned vehicles currently in the scene. */
+  getSpawnedCarCount(): number {
+    return this.extraVehicles.length;
+  }
+
+  /** Removes & disposes all additional spawned vehicles to free GPU/CPU resources immediately. */
+  clearSpawnedCars(): void {
+    for (let i = 0; i < this.extraVehicles.length; i++) {
+      const v = this.extraVehicles[i].vehicle;
+      this.scene.remove(v.root);
+      this.scene.remove(v.glass.mesh);
+      v.dispose();
+    }
+    this.extraVehicles.length = 0;
+    this.renderDirty = true;
+  }
+
+  /**
+   * Spawns an additional deformable vehicle ahead of the player's car.
+   * Capped at 3 extra vehicles and auto-sleeps when stationary (0 ms/frame) so 60 FPS is preserved.
+   */
+  async spawnAdditionalCar(option: CarOption, onProgress?: LoadProgressCallback): Promise<number> {
+    const MAX_EXTRA = 3;
+    if (this.extraVehicles.length >= MAX_EXTRA) {
+      const oldest = this.extraVehicles.shift()!;
+      this.scene.remove(oldest.vehicle.root);
+      this.scene.remove(oldest.vehicle.glass.mesh);
+      oldest.vehicle.dispose();
+    }
+
+    const isRemote = Boolean(option.remoteUrls && option.remoteUrls.length > 0);
+    const cacheKey = `v${SKINNING_CACHE_SCHEMA_VERSION}:${option.id}:${option.bytes ?? option.url ?? option.remoteUrls?.[0] ?? option.name}`;
+    let src: ReturnType<typeof fitGLBToVehicleSource>;
+    let validBindings: PrecomputedBindingData[] | undefined;
+
+    if (!option.url && !isRemote && !option.savedInDB) {
+      src = createProceduralVehicleSource(option.name, this.paintByCar[option.id] ?? option.paint ?? 0x8e969d);
+    } else {
+      let sceneRoot: Object3D;
+      if (isRemote && option.remoteUrls) {
+        const res = await loadRemoteCarWithFallbacks(option.id, option.remoteUrls, onProgress);
+        sceneRoot = res.scene;
+      } else if (option.savedInDB) {
+        const rawBuf = await loadSavedCarBuffer(option.id);
+        if (!rawBuf) throw new Error(`Saved car "${option.name}" not found`);
+        const copy = rawBuf.slice(0);
+        const hdr = new Uint8Array(copy, 0, Math.min(4, copy.byteLength));
+        sceneRoot = hdr.length >= 2 && hdr[0] === 0x50 && hdr[1] === 0x4b
+          ? await parseGltfFromZipBytes(new Uint8Array(copy), onProgress)
+          : (await this.gltfLoader.parseAsync(copy, '/')).scene;
+      } else {
+        const cleanUrl = option.url!.replace(/^\/?public\//i, '/');
+        const resolvedUrl = cleanUrl.startsWith('/') || /^https?:\/\//i.test(cleanUrl) ? cleanUrl : `/${cleanUrl}`;
+        const bytes = await fetchLocalModelChunked(resolvedUrl, 10, 45, onProgress);
+        const ab: ArrayBuffer =
+          bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+            ? bytes.buffer
+            : bytes.slice().buffer;
+        sceneRoot = (await this.gltfLoader.parseAsync(ab, resolvedUrl.substring(0, resolvedUrl.lastIndexOf('/') + 1) || '/')).scene;
+      }
+
+      const devType = detectDeviceProfile().deviceType;
+      const isMobileOrTablet = this.constrained || devType === 'phone' || devType === 'tablet';
+      await downscaleLargeTexturesAsync(sceneRoot, isMobileOrTablet ? 512 : 1024, isMobileOrTablet);
+      const savedPaint = this.paintByCar[option.id];
+      src = fitGLBToVehicleSource(sceneRoot, option.name, savedPaint ?? option.paint, savedPaint);
+
+      const memHit = this.memSkinCache.get(cacheKey);
+      const cached = memHit ? null : await loadCachedSkinning(cacheKey);
+      const cand = memHit ?? cached?.bindings ?? null;
+      if (cand && cand.length === src.parts.length && cand.every((b, idx) => b.group === src.parts[idx].group && b.vertCount === (src.parts[idx].mesh.geometry.getAttribute('position')?.count ?? -1))) {
+        validBindings = cand;
+      }
+    }
+
+    const extra = new SoftBodyVehicle(src, this.arena, validBindings);
+    extra.solver.substeps = this.isMobilePhone || this.constrained ? 4 : 6;
+    extra.deformer.lowQualityNormals = true;
+    // Skip dynamic shadow casting on mobile/constrained extra cars to keep 60 FPS locked
+    if (this.isMobilePhone || this.constrained) {
+      extra.root.traverse((o) => {
+        if ((o as Mesh).isMesh) o.castShadow = false;
+      });
+    }
+    const savedCfg = loadVehicleCustomization(option.id);
+    extra.applyCustomization(savedCfg, true);
+
+    // Position neatly ahead of player's car (offset slightly per slot so multiple cars don't overlap)
+    const F = this.vehicle.getFrame();
+    const ox = F[0], oz = F[2];
+    const Xx = F[3], Xz = F[5];
+    const Zx = F[9], Zz = F[11];
+    const slotIdx = this.extraVehicles.length;
+    const ahead = 6.8 + Math.floor(slotIdx / 2) * 5.8;
+    const side = slotIdx === 0 ? 0 : (slotIdx % 2 === 1 ? 3.2 : -3.2);
+    const sx = ox + Zx * ahead + Xx * side;
+    const sz = oz + Zz * ahead + Xz * side;
+    const yaw = Math.atan2(Zx, Zz);
+
+    extra.spawn(sx, sz, yaw, 0, false);
+    extra.input.brake = 0.6;
+    extra.input.handbrake = 0.8;
+    // Settle suspension on ground in 4 quick steps, render once, then sleep (0 ms/frame until hit!)
+    for (let k = 0; k < 4; k++) extra.step(1 / 60);
+    extra.render(1, 0);
+
+    this.scene.add(extra.root);
+    this.scene.add(extra.glass.mesh);
+    this.extraVehicles.push({ id: option.id, vehicle: extra, sleeping: true, awakeTimer: 0 });
+    this.renderDirty = true;
+    onProgress?.('Spawned', 100);
+    return this.extraVehicles.length;
+  }
+
+  /** Zero-GC per-frame collision & auto-sleep manager for extra spawned vehicles (keeps 60 FPS). */
+  private stepExtraVehicles(dt: number): void {
+    const pF = this.vehicle.getFrame();
+    const px = pF[0], pz = pF[2];
+    const pS = this.vehicle.solver;
+    const pvx = pS.vx[0] ?? 0, pvz = pS.vz[0] ?? 0;
+
+    for (let i = 0; i < this.extraVehicles.length; i++) {
+      const slot = this.extraVehicles[i];
+      const eF = slot.vehicle.getFrame();
+      const ex = eF[0], ez = eF[2];
+      const dx = ex - px;
+      const dz = ez - pz;
+      const distSq = dx * dx + dz * dz;
+
+      // Fast broadphase car-to-car impact check (2.85 m combined collision envelope)
+      if (distSq < 8.12 && distSq > 1e-4) {
+        const dist = Math.sqrt(distSq);
+        const nx = dx / dist;
+        const nz = dz / dist;
+        const overlap = 2.85 - dist;
+        const eS = slot.vehicle.solver;
+        const evx = eS.vx[0] ?? 0, evz = eS.vz[0] ?? 0;
+        const relVn = (pvx - evx) * nx + (pvz - evz) * nz;
+
+        // Wake up parked car immediately on contact
+        slot.sleeping = false;
+        slot.awakeTimer = 4.2;
+
+        // Apply mutual impact impulse & separation to both soft-body solvers so both vehicles crumple & bounce!
+        const push = overlap * 0.42;
+        const imp = Math.max(0, relVn) * 0.52;
+        const pCount = pS.nodeCount;
+        for (let n = 0; n < pCount; n++) {
+          if (pS.nodeDetached[n] !== 0) continue;
+          const ndx = pS.px[n] - ex, ndz = pS.pz[n] - ez;
+          const prox = ndx * ndx + ndz * ndz < 6.2 ? 1.0 : 0.45;
+          pS.px[n] -= nx * push * prox;
+          pS.pz[n] -= nz * push * prox;
+          if (imp > 0.4) {
+            pS.vx[n] -= nx * imp * prox;
+            pS.vz[n] -= nz * imp * prox;
+          }
+        }
+        const eCount = eS.nodeCount;
+        for (let n = 0; n < eCount; n++) {
+          if (eS.nodeDetached[n] !== 0) continue;
+          const ndx = eS.px[n] - px, ndz = eS.pz[n] - pz;
+          const prox = ndx * ndx + ndz * ndz < 6.2 ? 1.0 : 0.45;
+          eS.px[n] += nx * push * prox;
+          eS.pz[n] += nz * push * prox;
+          if (imp > 0.4) {
+            eS.vx[n] += nx * imp * prox;
+            eS.vz[n] += nz * imp * prox;
+          }
+        }
+        if (imp > 3.0) {
+          pS.lastImpact = Math.max(pS.lastImpact, imp * 2.2);
+          eS.lastImpact = Math.max(eS.lastImpact, imp * 2.2);
+        }
+      }
+
+      if (!slot.sleeping) {
+        slot.vehicle.input.throttle = 0;
+        slot.vehicle.input.brake = 0.25;
+        slot.vehicle.input.handbrake = 0.35;
+        slot.vehicle.step(dt);
+        slot.awakeTimer -= dt;
+        if (slot.awakeTimer <= 0 && Math.abs(slot.vehicle.telemetry.speedKmh) < 1.2) {
+          slot.vehicle.render(1, 0);
+          slot.sleeping = true;
+        }
+      }
+    }
+  }
+
   dispose(): void {
+    this.clearSpawnedCars();
     this.loop.stop();
     if (this.activeFetchAbort) {
       this.activeFetchAbort.abort();

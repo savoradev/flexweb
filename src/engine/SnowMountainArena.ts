@@ -3,7 +3,6 @@ import {
   BufferGeometry,
   CanvasTexture,
   ClampToEdgeWrapping,
-  ConeGeometry,
   CylinderGeometry,
   Euler,
   Float32BufferAttribute,
@@ -29,7 +28,6 @@ import { SpatialBoundsItem, SpatialHashGrid } from './SpatialHashGrid';
 import type { ArenaMapZone } from './CrashArena';
 import type { LoadedModMap } from './ModMapLoader';
 import {
-  getCanyonRockTextures,
   getWeatheredAsphaltTextures,
   isSharedTextureFactoryTexture,
 } from './TextureFactory';
@@ -218,6 +216,114 @@ function buildSnowTextures(lowSpec: boolean): { map: CanvasTexture; normalMap: C
   return { map, normalMap };
 }
 
+/** Builds a cold grey-slate alpine granite texture pack (zero desert orange/red tones). */
+function buildAlpineGraniteTextures(lowSpec: boolean): { map: CanvasTexture; normalMap: CanvasTexture } {
+  const size = lowSpec ? 128 : 256;
+  const rand = mulberry32(77315);
+  const cCan = document.createElement('canvas');
+  cCan.width = cCan.height = size;
+  const cCtx = cCan.getContext('2d')!;
+  const cImg = cCtx.createImageData(size, size);
+  const cd = cImg.data;
+  const nCan = document.createElement('canvas');
+  nCan.width = nCan.height = size;
+  const nCtx = nCan.getContext('2d')!;
+  const nImg = nCtx.createImageData(size, size);
+  const nd = nImg.data;
+  const hBuf = new Float32Array(size * size);
+  const freq = (Math.PI * 2) / size;
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const strata = Math.sin(y * freq * 5 + Math.sin(x * freq * 2) * 1.4) * 16;
+      const speck = (rand() - 0.5) * 28;
+      const frost = rand() > 0.94 ? 26 : 0;
+      const i = y * size + x;
+      hBuf[i] = 0.5 + (strata + speck) * 0.012;
+      const v = 96 + strata + speck + frost;
+      const p = i * 4;
+      cd[p] = Math.max(48, Math.min(205, Math.round(v - 4)));
+      cd[p + 1] = Math.max(52, Math.min(212, Math.round(v)));
+      cd[p + 2] = Math.max(60, Math.min(224, Math.round(v + 9)));
+      cd[p + 3] = 255;
+    }
+  }
+  cCtx.putImageData(cImg, 0, 0);
+
+  for (let y = 0; y < size; y++) {
+    const ym = (y - 1 + size) % size, yp = (y + 1) % size;
+    for (let x = 0; x < size; x++) {
+      const xm = (x - 1 + size) % size, xp = (x + 1) % size;
+      const gx = (hBuf[y * size + xp] - hBuf[y * size + xm]) * 3.0;
+      const gy = (hBuf[yp * size + x] - hBuf[ym * size + x]) * 3.0;
+      const inv = 1 / Math.sqrt(gx * gx + gy * gy + 1);
+      const p = (y * size + x) * 4;
+      nd[p] = Math.round((-gx * inv * 0.5 + 0.5) * 255);
+      nd[p + 1] = Math.round((-gy * inv * 0.5 + 0.5) * 255);
+      nd[p + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+      nd[p + 3] = 255;
+    }
+  }
+  nCtx.putImageData(nImg, 0, 0);
+
+  const map = new CanvasTexture(cCan);
+  map.wrapS = map.wrapT = 1000;
+  map.needsUpdate = true;
+  const normalMap = new CanvasTexture(nCan);
+  normalMap.wrapS = normalMap.wrapT = 1000;
+  normalMap.needsUpdate = true;
+  return { map, normalMap };
+}
+
+/**
+ * Builds realistic multi-tiered alpine spruce geometry (5 irregular serrated bough tiers
+ * with drooping branch tips & natural snow-dusted upper shelves — zero cartoon cones).
+ */
+function createRealisticPineGeometries(): { foliageGeo: BufferGeometry; snowGeo: BufferGeometry } {
+  const buildTiered = (snowOnly: boolean): BufferGeometry => {
+    const positions: number[] = [];
+    const indices: number[] = [];
+    let vBase = 0;
+    const tiers = [
+      { yBot: 1.9, yTop: 4.5, rBot: 2.35, rTop: 0.48, branches: 11, seed: 1.1 },
+      { yBot: 3.4, yTop: 6.2, rBot: 2.02, rTop: 0.42, branches: 10, seed: 2.3 },
+      { yBot: 4.9, yTop: 7.7, rBot: 1.65, rTop: 0.34, branches: 9, seed: 3.7 },
+      { yBot: 6.3, yTop: 9.0, rBot: 1.24, rTop: 0.24, branches: 8, seed: 5.1 },
+      { yBot: 7.7, yTop: 10.3, rBot: 0.78, rTop: 0.04, branches: 7, seed: 6.8 },
+    ];
+    for (let t = 0; t < tiers.length; t++) {
+      const tr = tiers[t];
+      const segs = tr.branches * 2;
+      const apexIdx = vBase;
+      const yApex = snowOnly ? tr.yTop + 0.14 : tr.yTop;
+      positions.push(0, yApex, 0);
+      vBase++;
+
+      for (let i = 0; i < segs; i++) {
+        const a = (i / segs) * Math.PI * 2 + tr.seed;
+        const isTip = (i & 1) === 0;
+        const jitter = 0.86 + 0.26 * Math.abs(Math.sin(i * 4.3 + tr.seed * 7.1));
+        const r = tr.rBot * (isTip ? 1.06 * jitter : 0.64 * jitter) * (snowOnly ? 0.84 : 1.0);
+        const droop = isTip ? -0.32 * (1 - t * 0.12) : 0.08;
+        const y = (snowOnly ? tr.yBot + (tr.yTop - tr.yBot) * 0.46 : tr.yBot) + droop;
+        positions.push(Math.cos(a) * r, y, Math.sin(a) * r);
+      }
+      for (let i = 0; i < segs; i++) {
+        const cur = vBase + i;
+        const nxt = vBase + ((i + 1) % segs);
+        indices.push(apexIdx, nxt, cur);
+      }
+      vBase += segs;
+    }
+    const geo = new BufferGeometry();
+    geo.setAttribute('position', new Float32BufferAttribute(positions, 3));
+    geo.setIndex(indices);
+    geo.computeVertexNormals();
+    return geo;
+  };
+  return { foliageGeo: buildTiered(false), snowGeo: buildTiered(true) };
+}
+
 /** Builds a smooth sculpted boulder geometry for alpine roadside rocks. */
 function createAlpineBoulderGeometry(): BufferGeometry {
   const geo = new IcosahedronGeometry(1.0, 2);
@@ -250,7 +356,9 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
   trackTex(snowPack.map);
   trackTex(snowPack.normalMap);
   const asphaltPack = getWeatheredAsphaltTextures(lowSpec);
-  const rockPack = getCanyonRockTextures(lowSpec);
+  const rockPack = buildAlpineGraniteTextures(lowSpec);
+  trackTex(rockPack.map);
+  trackTex(rockPack.normalMap);
 
   // 512x512 dynamic snow-sinking mask covering a 56m x 56m sliding window (~11 cm/pixel) for crisp individual 3D tire ruts
   const MASK_SIZE = 512;
@@ -362,13 +470,31 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
            uniform sampler2D uRockMap;
            uniform float uPuddleWet;
            varying vec3 vSnowWorldPos;
-           varying vec2 vRoadRockW;`,
+           varying vec2 vRoadRockW;
+           // Exact analytical road mask per pixel so asphalt roads stay razor-sharp at every distance (never turn into snow)
+           float exactSnowRoadMask(vec2 wp) {
+             float mainD = max(abs(wp.x) - 6.2, abs(wp.y) - 455.0);
+             float wMain = 1.0 - smoothstep(0.0, 1.8, mainD);
+             float ewZ = sin(wp.x * 0.0085) * 68.0;
+             float ewD = max(abs(wp.y - ewZ) - 5.4, abs(wp.x) - 430.0);
+             float wEw = 1.0 - smoothstep(0.0, 1.8, ewD);
+             float ang = atan(wp.y, wp.x);
+             float rx = 415.0 + sin(ang * 3.0 + 0.5) * 52.0 + cos(ang * 2.0 - 0.3) * 28.0;
+             float rz = 455.0 + cos(ang * 3.0 - 0.6) * 44.0;
+             float rad = max(0.0001, length(vec2(wp.x / rx, wp.y / rz)));
+             float approxScale = length(vec2(rx * cos(ang), rz * sin(ang)));
+             float loopD = abs((rad - 1.0) * approxScale);
+             float wLoop = 1.0 - smoothstep(5.4, 7.2, loopD);
+             float plazaD = max(abs(wp.x) - 22.0, abs(wp.y + 102.0) - 22.0);
+             float wPlaza = 1.0 - smoothstep(0.0, 2.2, plazaD);
+             return clamp(max(max(wMain, wEw), max(wLoop, wPlaza)), 0.0, 1.0);
+           }`,
         )
         .replace(
           '#include <map_fragment>',
           `
            vec2 uvS = vSnowWorldPos.xz * 0.14;
-           float wRoad = clamp(vRoadRockW.r, 0.0, 1.0);
+           float wRoad = exactSnowRoadMask(vSnowWorldPos.xz);
            float wRock = clamp(vRoadRockW.g, 0.0, 1.0);
 
            // Sample dynamic tire snow-clearing mask (R = snow removed/rutted, G = side snow berm)
@@ -414,7 +540,7 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
           '#include <normal_fragment_maps>',
           `#ifdef USE_NORMALMAP_TANGENTSPACE
            vec2 nUvS = vSnowWorldPos.xz * 0.14;
-           float nRoad = smoothstep(0.28, 0.72, vRoadRockW.r);
+           float nRoad = smoothstep(0.28, 0.72, exactSnowRoadMask(vSnowWorldPos.xz));
            vec3 nSnow = texture2D(normalMap, nUvS).xyz * 2.0 - 1.0;
            vec3 nAsph = texture2D(uAsphaltNormal, nUvS * 1.25).xyz * 2.0 - 1.0;
            vec3 mapN = mix(nSnow, nAsph, nRoad);
@@ -445,7 +571,7 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
            vec2 mUvR = (vSnowWorldPos.xz - uMaskOrigin) / uMaskSpan + 0.5;
            float inR = step(0.01, mUvR.x) * step(mUvR.x, 0.99) * step(0.01, mUvR.y) * step(mUvR.y, 0.99);
            float clrR = inR > 0.5 ? texture2D(uSnowMask, vec2(mUvR.x, 1.0 - mUvR.y)).r : 0.0;
-           float rRoad = smoothstep(0.28, 0.72, vRoadRockW.r);
+           float rRoad = smoothstep(0.28, 0.72, exactSnowRoadMask(vSnowWorldPos.xz));
            float snowRough = mix(0.84, 0.34, smoothstep(0.1, 0.75, clrR));
            float roadRough = mix(0.76, 0.45, clrR * 0.5);
            float baseR = mix(snowRough, roadRough, rRoad);
@@ -453,7 +579,7 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
         );
     };
     mat.customProgramCacheKey = () =>
-      enableVertexDisplacement ? 'flexweb-snow-dynamic-detail-v2' : 'flexweb-snow-world-base-v2';
+      enableVertexDisplacement ? 'flexweb-snow-dynamic-detail-v3' : 'flexweb-snow-world-base-v3';
     return mat;
   };
 
@@ -472,7 +598,7 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
   for (let i = 0; i < wPos.count; i++) {
     const vx = wPos.getX(i), vz = wPos.getZ(i);
     sampleSnowTerrain(vx, vz, tmpInfo);
-    wPos.setY(i, tmpInfo.h - 0.04);
+    wPos.setY(i, tmpInfo.h - 0.16);
     wCol[i * 3] = tmpInfo.wRoad;
     wCol[i * 3 + 1] = tmpInfo.wRock;
     wCol[i * 3 + 2] = 0;
@@ -485,7 +611,7 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
   group.add(worldMesh);
 
   // 3B. Sliding 56m x 56m Ultra-Dense Interactive Snow Mesh (0.35m/vertex — physically carves crisp 3D tire ruts!)
-  const detailSegs = lowSpec ? 112 : 160;
+  const detailSegs = lowSpec ? 96 : 128;
   const detailGeo = trackGeo(new PlaneGeometry(MASK_WORLD_SPAN, MASK_WORLD_SPAN, detailSegs, detailSegs));
   detailGeo.rotateX(-Math.PI / 2);
   const dPos = detailGeo.getAttribute('position') as BufferAttribute;
@@ -512,6 +638,7 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
 
   const detailMesh = new Mesh(detailGeo, detailSnowMat);
   detailMesh.position.set(maskOriginX, 0, maskOriginZ);
+  detailMesh.frustumCulled = false;
   detailMesh.receiveShadow = true;
   detailMesh.name = 'SnowInteractivePatch';
   group.add(detailMesh);
@@ -526,16 +653,15 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
     boxRows.push([cx, cy, cz, hx, hy, hz, c, s, mu, cx - ex, cx + ex, cz - ez, cz + ez]);
   };
 
-  const trunkGeo = trackGeo(new CylinderGeometry(0.18, 0.34, 3.4, 7));
-  trunkGeo.translate(0, 1.7, 0);
-  const foliageGeo = trackGeo(new ConeGeometry(2.4, 6.2, 8));
-  foliageGeo.translate(0, 5.4, 0);
-  const snowCapGeo = trackGeo(new ConeGeometry(1.75, 4.1, 8));
-  snowCapGeo.translate(0, 7.6, 0);
+  const trunkGeo = trackGeo(new CylinderGeometry(0.14, 0.36, 4.2, 7));
+  trunkGeo.translate(0, 2.1, 0);
+  const pineGeos = createRealisticPineGeometries();
+  const foliageGeo = trackGeo(pineGeos.foliageGeo);
+  const snowCapGeo = trackGeo(pineGeos.snowGeo);
 
-  const trunkMat = trackMat(new MeshStandardMaterial({ color: 0x3b2a1e, roughness: 0.94, metalness: 0.0 }));
-  const foliageMat = trackMat(new MeshStandardMaterial({ color: 0x1c3a28, roughness: 0.90, metalness: 0.0 }));
-  const snowCapMat = trackMat(new MeshStandardMaterial({ color: 0xedf4fc, roughness: 0.80, metalness: 0.02 }));
+  const trunkMat = trackMat(new MeshStandardMaterial({ color: 0x2f241c, roughness: 0.95, metalness: 0.0 }));
+  const foliageMat = trackMat(new MeshStandardMaterial({ color: 0x182b20, roughness: 0.92, metalness: 0.0 }));
+  const snowCapMat = trackMat(new MeshStandardMaterial({ color: 0xe6eff8, roughness: 0.82, metalness: 0.02 }));
 
   const treeTarget = lowSpec ? 180 : 340;
   const treeMatrices: Matrix4[] = [];
@@ -610,7 +736,7 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
   const boulderGeo = trackGeo(createAlpineBoulderGeometry());
   const boulderMat = trackMat(
     new MeshStandardMaterial({
-      color: 0xbac4cf,
+      color: 0xd8e0e8,
       map: rockPack.map,
       normalMap: rockPack.normalMap,
       roughness: 0.90,

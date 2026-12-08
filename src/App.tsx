@@ -146,6 +146,7 @@ export function App(): React.ReactElement {
   const [draggingFile, setDraggingFile] = useState(false);
   const [modMaps, setModMaps] = useState<SavedMapMetadata[]>([]);
   const [activeMapId, setActiveMapId] = useState<string>('stock-proving-ground');
+  const [spawnedCarCount, setSpawnedCarCount] = useState<number>(0);
   const [carModStatus, setCarModStatus] = useState<string | null>(null);
   const [carModError, setCarModError] = useState<string | null>(null);
   const [mapModStatus, setMapModStatus] = useState<string | null>(null);
@@ -1124,11 +1125,9 @@ export function App(): React.ReactElement {
     }
     if (eng) {
       eng.unlockAudio();
-      if (forceStock || eng.activeMapId !== 'stock-proving-ground') {
-        if (eng.activeMapId !== 'stock-proving-ground') {
-          eng.restoreStockMap();
-          setActiveMapId('stock-proving-ground');
-        }
+      if (forceStock && eng.activeMapId !== 'stock-proving-ground') {
+        eng.restoreStockMap();
+        setActiveMapId('stock-proving-ground');
       }
       eng.setShowroomMode(false);
       eng.setMenuDemoMode(false);
@@ -1376,6 +1375,23 @@ export function App(): React.ReactElement {
             } else {
               void launchArenaPlay(car);
             }
+          }}
+          onSpawnAdditionalCar={
+            returnScreen === 'paused'
+              ? async (car) => {
+                  const eng = engineRef.current;
+                  if (!eng) return;
+                  const count = await eng.spawnAdditionalCar(car);
+                  setSpawnedCarCount(count);
+                  eng.loop.paused = false;
+                  setScreen('playing');
+                }
+              : undefined
+          }
+          spawnedCarCount={spawnedCarCount}
+          onClearSpawnedCars={() => {
+            engineRef.current?.clearSpawnedCars();
+            setSpawnedCarCount(0);
           }}
           onCustomizeCar={(car) => {
             setChosenCarId(car.id);

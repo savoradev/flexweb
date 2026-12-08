@@ -77,6 +77,9 @@ interface CarSelectorModalProps {
   onSelectConfig?: (car: CarOption, cfg: VehicleCustomization, presetId: string | null) => void;
   onDeleteSavedCar: (opt: CarOption) => void;
   onConfirmPlay: (car: CarOption) => void;
+  onSpawnAdditionalCar?: (car: CarOption) => Promise<void>;
+  spawnedCarCount?: number;
+  onClearSpawnedCars?: () => void;
   onCustomizeCar?: (car: CarOption) => void;
   onClose: () => void;
   confirmLabel?: string;
@@ -98,6 +101,9 @@ export function CarSelectorModal({
   onSelectConfig,
   onDeleteSavedCar,
   onConfirmPlay,
+  onSpawnAdditionalCar,
+  spawnedCarCount = 0,
+  onClearSpawnedCars,
   onCustomizeCar,
   onClose,
   confirmLabel = 'Resume with This Vehicle',
@@ -441,11 +447,37 @@ export function CarSelectorModal({
               </div>
             )}
 
+            {spawnedCarCount > 0 && onClearSpawnedCars && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, fontSize: 12, color: '#a1a1aa' }}>
+                <span>Extra spawned cars: <strong style={{ color: '#fbbf24' }}>{spawnedCarCount}/3</strong></span>
+                <button
+                  type="button"
+                  onClick={onClearSpawnedCars}
+                  style={{
+                    background: 'rgba(239,68,68,0.16)',
+                    border: '1px solid rgba(239,68,68,0.45)',
+                    color: '#fca5a5',
+                    borderRadius: 6,
+                    padding: '4px 10px',
+                    fontSize: 11,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Clear Spawned
+                </button>
+              </div>
+            )}
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: onCustomizeCar ? '1fr 1fr' : '1fr',
-                gap: '10px',
+                gridTemplateColumns:
+                  onSpawnAdditionalCar && onCustomizeCar
+                    ? '1.15fr 0.85fr 1fr'
+                    : onCustomizeCar || onSpawnAdditionalCar
+                      ? '1fr 1fr'
+                      : '1fr',
+                gap: '8px',
               }}
             >
               <button
@@ -466,6 +498,32 @@ export function CarSelectorModal({
               >
                 {confirming ? 'Loading Vehicle…' : confirmLabel}
               </button>
+
+              {onSpawnAdditionalCar && (
+                <button
+                  id="spawn-additional-car-btn"
+                  type="button"
+                  className="fx-selector-cta"
+                  style={{
+                    background: 'rgba(16, 185, 129, 0.18)',
+                    border: '1.5px solid rgba(52, 211, 153, 0.85)',
+                    color: '#6ee7b7',
+                    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
+                  }}
+                  disabled={confirming}
+                  onClick={async () => {
+                    if (confirming) return;
+                    setConfirming(true);
+                    try {
+                      await onSpawnAdditionalCar(pickedCar);
+                    } finally {
+                      setConfirming(false);
+                    }
+                  }}
+                >
+                  {confirming ? 'Spawning…' : '+ Spawn'}
+                </button>
+              )}
 
               {onCustomizeCar && (
                 <button
