@@ -162,8 +162,12 @@ export class EngineCore {
   activeCarId = BUILTIN_CARS[0].id;
   activeMapId = 'stock-proving-ground';
   private activeModMap: LoadedModMap | null = null;
-  /** Additional spawned vehicles (max 3; auto-sleep when idle for locked 60 FPS). */
+  /** Additional spawned vehicles (auto-sleep when idle for locked 60 FPS). */
   private readonly extraVehicles: { id: string; vehicle: SoftBodyVehicle; sleeping: boolean; awakeTimer: number }[] = [];
+  private spawningExtra = false;
+  private contextLost = false;
+  private readonly onContextLostBound: (e: Event) => void;
+  private readonly onContextRestoredBound: () => void;
   lastResetMs = 0.25;
 
   private readonly container: HTMLElement;
@@ -388,6 +392,22 @@ export class EngineCore {
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
+    this.onContextLostBound = (e: Event) => {
+      e.preventDefault();
+      this.contextLost = true;
+      // Free extra spawned cars & cached templates immediately to relieve VRAM pressure
+      this.clearSpawnedCars();
+      this.vehicleTemplateCache.clear();
+    };
+    this.onContextRestoredBound = () => {
+      this.contextLost = false;
+      this.mobileReflBaked = false;
+      this.lastShadowX = Number.NaN;
+      this.renderer.shadowMap.needsUpdate = this.renderer.shadowMap.enabled;
+      this.renderDirty = true;
+    };
+    this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLostBound, false);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestoredBound, false);
     container.appendChild(this.renderer.domElement);
 
     // Scene, animated procedural cloud skybox & throttled real-time CubeCamera reflections (60 FPS)
@@ -1044,6 +1064,7 @@ export class EngineCore {
   }
 
   private render(alpha: number, frameDt: number): void {
+    if (this.contextLost) return;
     Scratch.pool.reset();
     // Smooth live Day <-> Dusk <-> Night sky transition (runs smoothly even behind Settings!)
     const dtClamp = Math.min(0.05, Math.max(0.012, frameDt));
@@ -2049,12 +2070,17 @@ export class EngineCore {
     }
     this.applyLightingMood(this.rain.intensity);
 
-    // 6. Graphics: Pixel Quality — 'ultra' unlocks the full native max device pixel ratio even on mobile/tablets
+    // 6. Graphics: Pixel Quality — 'ultra' unlocks max safe native pixel ratio without triggering mobile WebGL OOM crashes
     this.dynamicPRScale = 1.0;
     const dpr = window.devicePixelRatio || 1;
     let targetPR: number;
     if (s.resolutionMode === 'ultra') {
-      targetPR = Math.min(dpr, 3.0);
+      // Cap total framebuffer pixels safely for mobile/tablet GPUs so Ultra gives max crispness without OOM context loss
+      const cssW = Math.max(320, this.container.clientWidth || window.innerWidth || 1280);
+      const cssH = Math.max(240, this.container.clientHeight || window.innerHeight || 720);
+      const maxPixels = this.isMobilePhone ? 2_400_000 : this.constrained ? 3_400_000 : 8_300_000;
+      const safeMaxPR = Math.sqrt(maxPixels / (cssW * cssH));
+      targetPR = Math.max(1.0, Math.min(dpr, 3.0, safeMaxPR));
     } else if (this.isMobilePhone) {
       targetPR = s.resolutionMode === 'low' ? Math.min(dpr, 0.75) : Math.min(dpr, 1.0);
     } else if (this.constrained) {
@@ -2064,9 +2090,12 @@ export class EngineCore {
     } else {
       targetPR = Math.min(dpr, 1.5);
     }
-    this.renderer.setPixelRatio(targetPR);
+    const prevPR = this.renderer.getPixelRatio();
+    if (Math.abs(targetPR - prevPR) > 0.015) {
+      this.renderer.setPixelRatio(targetPR);
+      this.onResize();
+    }
     this.renderDirty = true;
-    this.onResize();
 
     // 7. Graphics: Draw Distance (1600m max on mobile phones, 3500m cap on 4GB tablets, configurable up to 5000m on desktop)
     if (!this.overheadMapMode) {
@@ -3643,96 +3672,112 @@ export class EngineCore {
    * Capped at 3 extra vehicles and auto-sleeps when stationary (0 ms/frame) so 60 FPS is preserved.
    */
   async spawnAdditionalCar(option: CarOption, onProgress?: LoadProgressCallback): Promise<number> {
-    const MAX_EXTRA = 3;
-    if (this.extraVehicles.length >= MAX_EXTRA) {
-      const oldest = this.extraVehicles.shift()!;
-      this.scene.remove(oldest.vehicle.root);
-      this.scene.remove(oldest.vehicle.glass.mesh);
-      oldest.vehicle.dispose();
-    }
+    if (this.spawningExtra || this.contextLost) return this.extraVehicles.length;
+    this.spawningExtra = true;
+    try {
+      // Relieve VRAM before loading an additional GLB (evict idle LRU car templates & cap extra cars on mobile)
+      this.vehicleTemplateCache.clear();
+      const MAX_EXTRA = this.isMobilePhone ? 2 : 3;
+      if (this.extraVehicles.length >= MAX_EXTRA) {
+        const oldest = this.extraVehicles.shift()!;
+        this.scene.remove(oldest.vehicle.root);
+        this.scene.remove(oldest.vehicle.glass.mesh);
+        oldest.vehicle.dispose();
+      }
+      await yieldFrame();
 
-    const isRemote = Boolean(option.remoteUrls && option.remoteUrls.length > 0);
-    const cacheKey = `v${SKINNING_CACHE_SCHEMA_VERSION}:${option.id}:${option.bytes ?? option.url ?? option.remoteUrls?.[0] ?? option.name}`;
-    let src: ReturnType<typeof fitGLBToVehicleSource>;
-    let validBindings: PrecomputedBindingData[] | undefined;
+      const isRemote = Boolean(option.remoteUrls && option.remoteUrls.length > 0);
+      const cacheKey = `v${SKINNING_CACHE_SCHEMA_VERSION}:${option.id}:${option.bytes ?? option.url ?? option.remoteUrls?.[0] ?? option.name}`;
+      let src: ReturnType<typeof fitGLBToVehicleSource>;
+      let validBindings: PrecomputedBindingData[] | undefined;
 
-    if (!option.url && !isRemote && !option.savedInDB) {
-      src = createProceduralVehicleSource(option.name, this.paintByCar[option.id] ?? option.paint ?? 0x8e969d);
-    } else {
-      let sceneRoot: Object3D;
-      if (isRemote && option.remoteUrls) {
-        const res = await loadRemoteCarWithFallbacks(option.id, option.remoteUrls, onProgress);
-        sceneRoot = res.scene;
-      } else if (option.savedInDB) {
-        const rawBuf = await loadSavedCarBuffer(option.id);
-        if (!rawBuf) throw new Error(`Saved car "${option.name}" not found`);
-        const copy = rawBuf.slice(0);
-        const hdr = new Uint8Array(copy, 0, Math.min(4, copy.byteLength));
-        sceneRoot = hdr.length >= 2 && hdr[0] === 0x50 && hdr[1] === 0x4b
-          ? await parseGltfFromZipBytes(new Uint8Array(copy), onProgress)
-          : (await this.gltfLoader.parseAsync(copy, '/')).scene;
+      if (!option.url && !isRemote && !option.savedInDB) {
+        src = createProceduralVehicleSource(option.name, this.paintByCar[option.id] ?? option.paint ?? 0x8e969d);
       } else {
-        const cleanUrl = option.url!.replace(/^\/?public\//i, '/');
-        const resolvedUrl = cleanUrl.startsWith('/') || /^https?:\/\//i.test(cleanUrl) ? cleanUrl : `/${cleanUrl}`;
-        const bytes = await fetchLocalModelChunked(resolvedUrl, 10, 45, onProgress);
-        const ab: ArrayBuffer =
-          bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
-            ? bytes.buffer
-            : bytes.slice().buffer;
-        sceneRoot = (await this.gltfLoader.parseAsync(ab, resolvedUrl.substring(0, resolvedUrl.lastIndexOf('/') + 1) || '/')).scene;
+        let sceneRoot: Object3D;
+        if (isRemote && option.remoteUrls) {
+          const res = await loadRemoteCarWithFallbacks(option.id, option.remoteUrls, onProgress);
+          sceneRoot = res.scene;
+        } else if (option.savedInDB) {
+          const rawBuf = await loadSavedCarBuffer(option.id);
+          if (!rawBuf) throw new Error(`Saved car "${option.name}" not found`);
+          const copy = rawBuf.slice(0);
+          const hdr = new Uint8Array(copy, 0, Math.min(4, copy.byteLength));
+          sceneRoot = hdr.length >= 2 && hdr[0] === 0x50 && hdr[1] === 0x4b
+            ? await parseGltfFromZipBytes(new Uint8Array(copy), onProgress)
+            : (await this.gltfLoader.parseAsync(copy, '/')).scene;
+        } else {
+          const cleanUrl = option.url!.replace(/^\/?public\//i, '/');
+          const resolvedUrl = cleanUrl.startsWith('/') || /^https?:\/\//i.test(cleanUrl) ? cleanUrl : `/${cleanUrl}`;
+          const bytes = await fetchLocalModelChunked(resolvedUrl, 10, 45, onProgress);
+          await yieldFrame();
+          const ab: ArrayBuffer =
+            bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+              ? bytes.buffer
+              : bytes.slice().buffer;
+          sceneRoot = (await this.gltfLoader.parseAsync(ab, resolvedUrl.substring(0, resolvedUrl.lastIndexOf('/') + 1) || '/')).scene;
+        }
+
+        await yieldFrame();
+        const devType = detectDeviceProfile().deviceType;
+        const isMobileOrTablet = this.isMobilePhone || this.constrained || devType === 'phone' || devType === 'tablet';
+        // Compact extra-car textures (256px phone / 512px tablet / 1024px desktop) to prevent OOM crashes
+        const extraTexDim = this.isMobilePhone || devType === 'phone' ? 256 : isMobileOrTablet ? 512 : 1024;
+        await downscaleLargeTexturesAsync(sceneRoot, extraTexDim, isMobileOrTablet);
+        await yieldFrame();
+
+        const savedPaint = this.paintByCar[option.id];
+        src = fitGLBToVehicleSource(sceneRoot, option.name, savedPaint ?? option.paint, savedPaint);
+
+        const memHit = this.memSkinCache.get(cacheKey);
+        const cached = memHit ? null : await loadCachedSkinning(cacheKey);
+        const cand = memHit ?? cached?.bindings ?? null;
+        if (cand && cand.length === src.parts.length && cand.every((b, idx) => b.group === src.parts[idx].group && b.vertCount === (src.parts[idx].mesh.geometry.getAttribute('position')?.count ?? -1))) {
+          validBindings = cand;
+        }
       }
 
-      const devType = detectDeviceProfile().deviceType;
-      const isMobileOrTablet = this.constrained || devType === 'phone' || devType === 'tablet';
-      await downscaleLargeTexturesAsync(sceneRoot, isMobileOrTablet ? 512 : 1024, isMobileOrTablet);
-      const savedPaint = this.paintByCar[option.id];
-      src = fitGLBToVehicleSource(sceneRoot, option.name, savedPaint ?? option.paint, savedPaint);
-
-      const memHit = this.memSkinCache.get(cacheKey);
-      const cached = memHit ? null : await loadCachedSkinning(cacheKey);
-      const cand = memHit ?? cached?.bindings ?? null;
-      if (cand && cand.length === src.parts.length && cand.every((b, idx) => b.group === src.parts[idx].group && b.vertCount === (src.parts[idx].mesh.geometry.getAttribute('position')?.count ?? -1))) {
-        validBindings = cand;
+      await yieldFrame();
+      const extra = new SoftBodyVehicle(src, this.arena, validBindings);
+      extra.solver.substeps = this.isMobilePhone || this.constrained ? 4 : 6;
+      extra.deformer.lowQualityNormals = true;
+      if (this.isMobilePhone || this.constrained) {
+        extra.root.traverse((o) => {
+          if ((o as Mesh).isMesh) o.castShadow = false;
+        });
       }
+      const savedCfg = loadVehicleCustomization(option.id);
+      extra.applyCustomization(savedCfg, true);
+
+      const F = this.vehicle.getFrame();
+      const ox = F[0], oz = F[2];
+      const Xx = F[3], Xz = F[5];
+      const Zx = F[9], Zz = F[11];
+      const slotIdx = this.extraVehicles.length;
+      const ahead = 6.8 + Math.floor(slotIdx / 2) * 5.8;
+      const side = slotIdx === 0 ? 0 : (slotIdx % 2 === 1 ? 3.2 : -3.2);
+      const sx = ox + Zx * ahead + Xx * side;
+      const sz = oz + Zz * ahead + Xz * side;
+      const yaw = Math.atan2(Zx, Zz);
+
+      extra.spawn(sx, sz, yaw, 0, false);
+      extra.input.brake = 0.6;
+      extra.input.handbrake = 0.8;
+      for (let k = 0; k < 4; k++) extra.step(1 / 60);
+      extra.render(1, 0);
+
+      this.scene.add(extra.root);
+      this.scene.add(extra.glass.mesh);
+      this.extraVehicles.push({ id: option.id, vehicle: extra, sleeping: true, awakeTimer: 0 });
+      this.renderDirty = true;
+      onProgress?.('Spawned', 100);
+      return this.extraVehicles.length;
+    } catch (err) {
+      console.error('[FlexWeb] Failed to spawn additional vehicle safely:', err);
+      return this.extraVehicles.length;
+    } finally {
+      this.spawningExtra = false;
     }
-
-    const extra = new SoftBodyVehicle(src, this.arena, validBindings);
-    extra.solver.substeps = this.isMobilePhone || this.constrained ? 4 : 6;
-    extra.deformer.lowQualityNormals = true;
-    // Skip dynamic shadow casting on mobile/constrained extra cars to keep 60 FPS locked
-    if (this.isMobilePhone || this.constrained) {
-      extra.root.traverse((o) => {
-        if ((o as Mesh).isMesh) o.castShadow = false;
-      });
-    }
-    const savedCfg = loadVehicleCustomization(option.id);
-    extra.applyCustomization(savedCfg, true);
-
-    // Position neatly ahead of player's car (offset slightly per slot so multiple cars don't overlap)
-    const F = this.vehicle.getFrame();
-    const ox = F[0], oz = F[2];
-    const Xx = F[3], Xz = F[5];
-    const Zx = F[9], Zz = F[11];
-    const slotIdx = this.extraVehicles.length;
-    const ahead = 6.8 + Math.floor(slotIdx / 2) * 5.8;
-    const side = slotIdx === 0 ? 0 : (slotIdx % 2 === 1 ? 3.2 : -3.2);
-    const sx = ox + Zx * ahead + Xx * side;
-    const sz = oz + Zz * ahead + Xz * side;
-    const yaw = Math.atan2(Zx, Zz);
-
-    extra.spawn(sx, sz, yaw, 0, false);
-    extra.input.brake = 0.6;
-    extra.input.handbrake = 0.8;
-    // Settle suspension on ground in 4 quick steps, render once, then sleep (0 ms/frame until hit!)
-    for (let k = 0; k < 4; k++) extra.step(1 / 60);
-    extra.render(1, 0);
-
-    this.scene.add(extra.root);
-    this.scene.add(extra.glass.mesh);
-    this.extraVehicles.push({ id: option.id, vehicle: extra, sleeping: true, awakeTimer: 0 });
-    this.renderDirty = true;
-    onProgress?.('Spawned', 100);
-    return this.extraVehicles.length;
   }
 
   /**
@@ -3924,6 +3969,8 @@ export class EngineCore {
   }
 
   dispose(): void {
+    this.renderer.domElement.removeEventListener('webglcontextlost', this.onContextLostBound, false);
+    this.renderer.domElement.removeEventListener('webglcontextrestored', this.onContextRestoredBound, false);
     this.clearSpawnedCars();
     this.loop.stop();
     if (this.activeFetchAbort) {
