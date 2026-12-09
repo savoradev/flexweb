@@ -8,7 +8,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { getSharedGltfLoader } from './SharedGltfLoader';
 import { CrashArena, CrashTestPreset, SKY_COLOR, STUDIO_SHOWROOM_Y } from './CrashArena';
 import { buildDesertProvingGrounds, DESERT_MAP_ID } from './DesertArena';
-import { buildSnowMountainArena } from './SnowMountainArena';
+import { buildSnowMountainArena, SNOW_MAP_ID } from './SnowMountainArena';
 import { clearOldAssetCaches, getCachedAssetBytes, putCachedAssetBytes, withModelCacheVersion } from './AssetCache';
 import { RainWeatherSystem, WeatherMode } from './RainWeatherSystem';
 import { LoadedModMap, loadModMapFromBuffer, loadModMapFromUrl } from './ModMapLoader';
@@ -26,7 +26,7 @@ import type { SkinningWorkerPartInput, SkinningWorkerRequest, SkinningWorkerResp
 import { BEAM_BROKEN } from './SoftBodySolver';
 import type { SimulatorSettings } from '../types/settings';
 import { loadVehicleCustomization, type VehicleCustomization } from '../types/customization';
-import { SoundEngine } from './SoundEngine';
+import { AudioSurfaceType, SoundEngine } from './SoundEngine';
 import { ReplayRecorder, type ReplayUIState } from './ReplayRecorder';
 export type { ReplayUIState };
 import {
@@ -288,6 +288,7 @@ export class EngineCore {
   private cleanupPointers: (() => void) | null = null;
   private readonly wheelSprayPos = new Float32Array(12);
   private readonly wheelSprayGrounded = new Uint8Array(4);
+  private readonly audioGroundSample = { h: 0, nx: 0, ny: 1, nz: 0, mu: 1.0 };
   private rainIntensity = 0;
   /** Dirty flag to skip redundant renderer.render() passes when paused and camera is stationary. */
   private renderDirty = true;
@@ -1282,7 +1283,23 @@ export class EngineCore {
     const liveTel = this.vehicle.updateTelemetry();
     const FNow = this.vehicle.getFrame();
     this.arena.updateRadarDisplay(FNow[0], FNow[2], liveTel.speedKmh);
-    this.sound.update(liveTel, frameDt, this.loop.paused || this.menuDemoMode || this.showroomMode, this.loop.timeScale);
+    // Determine active surface under car for surface-aware tire screech vs gravel/sand/snow roll (zero-GC)
+    let audioSurface: AudioSurfaceType = 'asphalt';
+    if (this.activeMapId === DESERT_MAP_ID) {
+      this.arena.groundAt(FNow[0], FNow[2], this.audioGroundSample);
+      audioSurface = this.audioGroundSample.mu >= 0.92 ? 'asphalt' : this.audioGroundSample.mu <= 0.64 ? 'sand' : 'dirt';
+    } else if (this.activeMapId === SNOW_MAP_ID) {
+      this.arena.groundAt(FNow[0], FNow[2], this.audioGroundSample);
+      audioSurface = this.audioGroundSample.mu >= 0.85 ? 'asphalt' : 'snow';
+    }
+    this.sound.update(
+      liveTel,
+      frameDt,
+      this.loop.paused || this.menuDemoMode || this.showroomMode,
+      this.loop.timeScale,
+      this.cameraMode === 'interior',
+      audioSurface,
+    );
 
     // Full frame-rate direct DOM HUD update (needles, speed, RPM, gear — zero React reconciliation!)
     if (this.onHudFrame) {
@@ -2669,6 +2686,7 @@ export class EngineCore {
     this.vehicle.replayBrakeOverride = -1;
     this.arena.resetDynamic();
     this.rain.reset();
+    this.sound.resetTransients();
     this.vehicle.headlightsOn = this.headlightsOn;
     this.vehicle.spawn(x, z, yaw, speedKmh / 3.6, lateral);
     if (speedKmh > 0 && !lateral) this.vehicle.autopilotSpeed = speedKmh / 3.6;
