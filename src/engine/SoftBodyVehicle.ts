@@ -2022,8 +2022,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.bodyYawInertia = this.baseBodyYawInertia * (0.35 + 0.65 * massRatio);
 
     const S = this.solver;
+    // Keep per-node solver mass within the substep stability envelope (>= 0.94) so stripping panels
+    // never lowers m relative to beam stiffness k (which caused front/engine/trunk wobble), while
+    // totalMass & bodyMassSum carry the real weight-reduction acceleration & handling benefit!
+    const solverMassScale = Math.max(0.94, massRatio);
     for (let i = 0; i < S.nodeCount; i++) {
-      S.mass[i] = this.baseNodeMass[i] * massRatio;
+      S.mass[i] = this.baseNodeMass[i] * solverMassScale;
     }
     this.applyStrippedPartsToSolver();
   }
@@ -2594,9 +2598,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const slideRateDeg = (slideAngleDeg - this.vfSlideAngleDeg) * invH;
     this.vfSlideAngleDeg = slideAngleDeg;
 
-    // Drift intent rises at 3.3/s on handbrake (Fixed time step / Drift assist) and decays smoothly
+    // Drift intent rises at 3.3/s on handbrake (Fixed time step / Drift assist) or throttle slides with assists off
+    const assistsOff = !this.tcsEnabled && !this.escEnabled;
     if (this.handbrakeFilt > 0.05) {
       this.vfDriftIntent = moveTowards(this.vfDriftIntent, 1, 3.3 * this.handbrakeFilt * h);
+    } else if (assistsOff && drive > 0.25 && slideAngleDeg > 8) {
+      this.vfDriftIntent = moveTowards(this.vfDriftIntent, 1, 2.8 * h);
     } else if (slideAngleDeg < 8) {
       this.vfDriftIntent = moveTowards(this.vfDriftIntent, 0, 1.4 * h);
     } else {
@@ -2613,7 +2620,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const rolloverThreshold = trackWidth / (2 * Math.max(cgHSteer, 0.25));
     const rollGrip = rolloverThreshold < peakLatGrip ? ROLL_MARGIN * rolloverThreshold : Infinity;
     const rearSlipAngleDeg = Math.max(this.wheels[2].slipAngleDeg, this.wheels[3].slipAngleDeg);
-    const steeringHelp = forwardShare(vzForward);
+    const steeringHelp = forwardShare(vzForward) * (assistsOff ? 0.35 : 1.0);
 
     let steerFL = 0, steerFR = 0;
     if (this.steeringLocked) {
@@ -2970,11 +2977,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const progExcess = Math.max(0, compNorm - 0.42);
       const kProgressive = axleSpringK * (1 + (W.front ? 0.52 : 0.68) * progExcess * progExcess);
 
-      const rawCompSpeed = clamp(
+      let rawCompSpeed = clamp(
         suspensionCompressionSpeed(avx, avy, avz, Yx, Yy, Yz, gs.nx, gs.ny, gs.nz),
         -3.6,
         3.6,
       );
+      if (vAbs < 0.5 && Math.abs(rawCompSpeed) < 0.03) rawCompSpeed = 0;
       if (!wasContact) {
         this.wSVelFilt[w] = rawCompSpeed * 0.5;
       } else {
@@ -3123,11 +3131,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const gnx = wGnx[w], gny = wGny[w], gnz = wGnz[w], gmu = wGmu[w];
       const avx = wAvx[w], avy = wAvy[w], avz = wAvz[w];
 
-      // Dynamic longitudinal + lateral weight transfer scaled cleanly by config
+      // Dynamic longitudinal + lateral weight transfer (Fs already includes Anti-Roll Bar load from PASS 1)
       const latRollShare = W.front ? 0.54 : 0.46;
       const dFzLong = W.front ? -dFzLongWheel : dFzLongWheel;
       const dFzLat = (W.left ? -1 : 1) * dFzLatTotal * latRollShare;
-      const rawFzEff = Fs + wArbLoad[w] * 0.25 + dFzLong * H.weightTransferFactor + dFzLat * (H.weightTransferFactor * 0.72);
+      const rawFzEff = Fs + dFzLong * H.weightTransferFactor + dFzLat * (H.weightTransferFactor * 0.72);
       const FzEff = Math.max(Fs * 0.35, Math.min(Fs * 1.65, rawFzEff));
       W.load = FzEff;
       const aeroWheelShare = W.front ? 0.82 : 1.18;
@@ -3170,8 +3178,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const rearHbScale = !W.front && this.handbrakeFilt > 0.005
         ? (1 - this.handbrakeFilt * (1 - H.handbrakeRearGripMultiplier))
         : 1.0;
+      // Kinetic rear drift grip release when TCS/ESC assists are OFF so power-slides hold effortlessly
+      let rearDriftScale = 1.0;
+      if (!W.front && !this.tcsEnabled) {
+        const slideFrac = inverseLerp(7, 22, Math.max(W.slipAngleDeg, slideAngleDeg));
+        const throttleSlide = drive > 0.18 ? Math.max(slideFrac, W.isSpinning ? 1.0 : Math.abs(inp.steer) > 0.45 && vSteer > 6 ? 0.65 : 0) : slideFrac * 0.5;
+        const driftFloor = Math.max(0.52, H.driftRearGripMultiplier * 0.84);
+        rearDriftScale = lerp(1.0, driftFloor, throttleSlide);
+      }
       const longScale = muEffBase * loadSensitivity * H.longitudinalPeakFactor;
-      const latScale = muEffBase * loadSensitivity * axleGripBias * rearHbScale;
+      const latScale = muEffBase * loadSensitivity * axleGripBias * Math.min(rearHbScale, rearDriftScale);
       const FmaxLongLoad = FzTire * longScale;
       const FmaxLatLoad = FzTire * latScale;
 
@@ -3237,9 +3253,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       // updateSpinning (Wheel spin and inertia: When a wheel breaks loose)
       const peakTorque = tire.longitudinalPeakGrip * FmaxLongLoad * effRadius;
       const absDriveTorque = Math.abs(driveTorque);
-      const isOverloaded = W.driven && !this.tcsEnabled && absDriveTorque > SPIN_OVERLOAD * peakTorque;
+      const overloadMult = !this.tcsEnabled
+        ? (Math.abs(inp.steer) > 0.35 || slideAngleDeg > 8 ? 0.68 : 0.86)
+        : SPIN_OVERLOAD;
+      const isOverloaded = W.driven && !this.tcsEnabled && absDriveTorque > overloadMult * peakTorque;
       const isLoose = W.hasOwnSpin && W.driven
-        && (absDriveTorque > peakTorque || Math.abs(slipSpeed) > Math.max(tire.longitudinalPeakSlip * absFwd, MIN_SPIN_SPEED));
+        && (absDriveTorque > peakTorque * (!this.tcsEnabled ? 0.72 : 1.0)
+          || Math.abs(slipSpeed) > Math.max(tire.longitudinalPeakSlip * absFwd, MIN_SPIN_SPEED));
       W.isSpinning = !isHolding && !isLocked && (isOverloaded || isLoose);
       W.isRolling = !isHolding && !isLocked && !W.isSpinning;
 
@@ -3256,8 +3276,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         combineSlip(tire, slipAngleRad, longitudinalSlip, longitudinalTarget, lateralTarget, this.vfCombinedOut);
         longitudinalTarget = this.vfCombinedOut.longitudinal;
         lateralTarget = this.vfCombinedOut.lateral;
-        if (W.isSpinning && !isLocked) {
-          lateralTarget = lerp(lateralTarget, rollingLateral, this.vfDriftIntent * 0.45);
+        if (W.isSpinning && !isLocked && this.tcsEnabled) {
+          lateralTarget = lerp(lateralTarget, rollingLateral, this.vfDriftIntent * 0.35);
         }
       }
 
@@ -3266,13 +3286,24 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       if (isHolding) longitudinalTarget = -Math.sign(vLong);
 
       // Relaxation: force follows target over the distance the tire slips (Tire force: Relaxation)
-      W.longitudinalGrip = lerp(W.longitudinalGrip, longitudinalTarget, (Math.abs(slipSpeed) * h) / tire.longitudinalRelaxationLength);
-      W.lateralGrip = lerp(W.lateralGrip, lateralTarget, (Math.abs(vLat) * h) / tire.lateralRelaxationLength);
+      if (autoHold && absFwd < 0.06 && Math.abs(vLat) < 0.06) {
+        // Dead-still parked guard: prevent soft-body micro-vibration from exciting grip sign flips
+        W.longitudinalGrip *= 0.8;
+        W.lateralGrip *= 0.8;
+      } else {
+        W.longitudinalGrip = lerp(W.longitudinalGrip, longitudinalTarget, (Math.abs(slipSpeed) * h) / tire.longitudinalRelaxationLength);
+        W.lateralGrip = lerp(W.lateralGrip, lateralTarget, (Math.abs(vLat) * h) / tire.lateralRelaxationLength);
+      }
 
       // ---- 2. limitByWheelTorque (Tire force: The torque limit)
+      // For a rolling wheel, I*|omega - v/r|/dt equals driveTorque directly — using driveTorque avoids
+      // amplifying soft-body node elastic micro-velocities by 1/h (~400x) into random chassis jitter!
       if (!isHolding) {
         const effInertia = W.isSpinning ? wheelInertia + drivelineInertia : wheelInertia;
-        const wheelTorque = Math.max((effInertia * Math.abs(W.omega - vLong / effRadius)) / h, brakeTorque);
+        const spinTorque = W.isSpinning
+          ? Math.min(peakTorque * 1.5, (effInertia * Math.abs(W.omega - vLong / effRadius)) / h)
+          : absDriveTorque;
+        const wheelTorque = Math.max(spinTorque, brakeTorque);
         const maxGrip = FmaxLongLoad > 1 ? wheelTorque / effRadius / FmaxLongLoad : 0;
         W.longitudinalGrip = clamp(W.longitudinalGrip, -maxGrip, maxGrip);
       }

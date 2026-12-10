@@ -1302,6 +1302,8 @@ export class CrashArena implements CollisionWorld {
     });
     this.deckGrid = new SpatialHashGrid(deckBounds, 16, 1152);
 
+    // Keep the Grid / Proving Ground floor clean uniform asphalt (no grey/brown colored surface patches or false dirt zones)
+    this.patches.length = 0;
     const patchBounds: SpatialBoundsItem[] = this.patches.map((p) => ({
       minX: p.x0, maxX: p.x1, minZ: p.z0, maxZ: p.z1,
     }));
