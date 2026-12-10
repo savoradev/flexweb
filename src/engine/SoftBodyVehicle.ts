@@ -4,7 +4,7 @@ import { MeshDeformer, ensurePlainAttributes } from './MeshDeformer';
 import type { PrecomputedBindingData } from './MeshCacheDB';
 import { BaselineSnapshot, createDetachedPartPool, DetachedPartSlot, resetDetachedPartPool } from './MemoryGuard';
 import {
-  CarMaterials, CarPart, DEFORM_GROUP_COUNT, DeformGroup, WheelGeometrySet, buildDetailedEngineAssembly, buildProceduralCar, buildWheelVisual, createCarMaterials, createWheelGeometries,
+  CarMaterials, CarPart, DEFORM_GROUP_COUNT, DeformGroup, WheelGeometrySet, buildDetailedEngineAssembly, buildProceduralCar, buildProceduralSuspensionAndChassis, buildWheelVisual, createCarMaterials, createWheelGeometries,
 } from './ProceduralCar';
 import { LiveryRenderer, applyCylindricalLiveryUV, restoreOriginalUV } from './LiveryRenderer';
 import { SharedAftermarketWheelSet, buildSharedAftermarketWheelSet } from './WheelBuilder';
@@ -49,6 +49,7 @@ import {
   ackermannSteer,
   clamp,
   combineSlip,
+  computeAntiRollForce,
   fade,
   forwardShare,
   inverseLerp,
@@ -56,6 +57,8 @@ import {
   limitedSteerAngle,
   moveTowards,
   slideAngleOf,
+  suspensionCompressionSpeed,
+  uprightPart,
 } from './VehicleFundamentals';
 
 const GEAR_RATIOS = [3.55, 2.42, 1.78, 1.36, 1.08, 0.88, 0.72] as const;
@@ -2955,7 +2958,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       W.contactZ = hz - Yz * (s + effRadius);
       W.surfaceMu = gs.mu;
 
-      // Calibrated per-axle progressive coil spring + filtered asymmetric compression/rebound damping
+      // Vehicle Fundamentals Spring and damper (updateSuspension): compression speed from relative body velocity
       const axleSpringK = W.front ? this.springK : this.rearSpringK;
       const axleDampBump = W.front ? this.damperBump : this.rearDamperBump;
       const axleDampReb = W.front ? this.damperRebound : this.rearDamperRebound;
@@ -2965,22 +2968,26 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const progExcess = Math.max(0, compNorm - 0.42);
       const kProgressive = axleSpringK * (1 + (W.front ? 0.52 : 0.68) * progExcess * progExcess);
 
-      const rawSVel = Math.max(-3.6, Math.min(3.6, (W.s - W.sPrev) * invH));
+      const rawCompSpeed = clamp(
+        suspensionCompressionSpeed(avx, avy, avz, Yx, Yy, Yz, gs.nx, gs.ny, gs.nz),
+        -3.6,
+        3.6,
+      );
       if (!wasContact) {
-        this.wSVelFilt[w] = rawSVel * 0.5;
+        this.wSVelFilt[w] = rawCompSpeed * 0.5;
       } else {
-        this.wSVelFilt[w] += (rawSVel - this.wSVelFilt[w]) * suspFiltAlpha;
+        this.wSVelFilt[w] += (rawCompSpeed - this.wSVelFilt[w]) * suspFiltAlpha;
       }
-      const sVel = Math.max(-3.0, Math.min(3.0, this.wSVelFilt[w]));
-      const dampC = sVel < 0 ? axleDampBump : axleDampReb;
-      let Fs = kProgressive * (wheelRestLen - s) - dampC * sVel;
+      const compSpeed = clamp(this.wSVelFilt[w], -3.0, 3.0);
+      const dampC = compSpeed > 0 ? axleDampBump : axleDampReb;
+      let Fs = Math.max(0, kProgressive * comp + dampC * compSpeed);
 
       // Progressive bump-stop near full compression (bounds nose dive without bumper clipping or trampoline launch)
       const bsZone = this.sMin + 0.055;
       if (s < bsZone) {
         const bs = bsZone - s;
         const bsRatio = bs / 0.055;
-        const bumpDamp = sVel < 0 ? -sVel * 15500 : 0;
+        const bumpDamp = compSpeed > 0 ? compSpeed * 15500 : 0;
         Fs += Math.min(92000, (120000 + 85000 * bsRatio) * bs + bumpDamp);
         if (avy < -5.2) {
           const excessV = Math.min(22, -avy - 5.2);
@@ -3013,18 +3020,29 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       wEffR[w] = effRadius;
     }
 
-    // ---- Front & Rear Anti-Roll Bars: F_arb = k_arb * (compression_L - compression_R)
-    if (this.wheels[0].contact && this.wheels[1].contact && !this.wheels[0].detached && !this.wheels[1].detached) {
-      const fArbF = this.frontAntiRoll * (wComp[0] - wComp[1]);
+    // ---- Vehicle Fundamentals Anti-roll bar (applyAntiRoll): F_ar = (x_left - x_right) * k_ar
+    // Adds to left suspensionForce and subtracts from right (clamped >= 0) so tire load reflects ARB transfer.
+    if (!this.wheels[0].detached && !this.wheels[1].detached) {
+      const fArbF = computeAntiRollForce(
+        this.wheels[0].contact ? wComp[0] : 0,
+        this.wheels[1].contact ? wComp[1] : 0,
+        this.frontAntiRoll,
+      );
+      if (this.wheels[0].contact) wFs[0] = Math.min(68000, Math.max(0, wFs[0] + fArbF));
+      if (this.wheels[1].contact) wFs[1] = Math.min(68000, Math.max(0, wFs[1] - fArbF));
       wArbLoad[0] = fArbF;
       wArbLoad[1] = -fArbF;
-      this.applyAntiRollForce(0, 1, fArbF, Yx, Yy, Yz);
     }
-    if (this.wheels[2].contact && this.wheels[3].contact && !this.wheels[2].detached && !this.wheels[3].detached) {
-      const fArbR = this.rearAntiRoll * (wComp[2] - wComp[3]);
+    if (!this.wheels[2].detached && !this.wheels[3].detached) {
+      const fArbR = computeAntiRollForce(
+        this.wheels[2].contact ? wComp[2] : 0,
+        this.wheels[3].contact ? wComp[3] : 0,
+        this.rearAntiRoll,
+      );
+      if (this.wheels[2].contact) wFs[2] = Math.min(68000, Math.max(0, wFs[2] + fArbR));
+      if (this.wheels[3].contact) wFs[3] = Math.min(68000, Math.max(0, wFs[3] - fArbR));
       wArbLoad[2] = fArbR;
       wArbLoad[3] = -fArbR;
-      this.applyAntiRollForce(2, 3, fArbR, Yx, Yy, Yz);
     }
 
     // ---- Roll-Over Initiation & Barrel-Roll Angular Momentum (zero-GC, strictly gated)
@@ -3353,7 +3371,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const Fhx = (fwx * Fx + lx * Fy) * impactTireScale;
       const Fhy = (fwy * Fx + ly * Fy) * impactTireScale;
       const Fhz = (fwz * Fx + lz * Fy) * impactTireScale;
-      const Fvx = gnx * Fs, Fvy = gny * Fs, Fvz = gnz * Fs;
+      const normalForce = Fs * uprightPart(Yy, Yx * gnx + Yy * gny + Yz * gnz, gny);
+      const Fvx = gnx * normalForce, Fvy = gny * normalForce, Fvz = gnz * normalForce;
 
       const bbShare = H.chassisBackboneForceShare;
       const locShare = 1 - bbShare;
@@ -5965,31 +5984,95 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.replayBrakeOverride = Number.isFinite(brake) ? brake : -1;
   }
 
-  /** Adjusts body mesh transparency (0.15..1.0) for the X-Ray / Physics Inspector overlay. */
+  /** True if a mesh is internal mechanical hardware (engine, chassis, suspension, brakes) that stays 100% solid in X-Ray. */
+  private isMechanicalPart(name: string, obj?: Object3D): boolean {
+    if (obj?.userData?.isMechanical) return true;
+    return /engine|motor|header|turbo|radiator|strut|coil|damper|wishbone|controlarm|tierod|swaybar|driveshaft|halfshaft|axle|subframe|chassis|underbody|floor|diff|trans|gearbox|exhaust|brake|caliper|disc|rotor|hub|susp|intercooler|muffler/i.test(name);
+  }
+
+  /** Adjusts exterior body transparency (0.12..1.0) for X-Ray mode while keeping chassis, engine & suspension 100% solid. */
   setBodyOpacity(opacity: number): void {
-    const clamped = Math.max(0.15, Math.min(1.0, opacity));
-    const isTransparent = clamped < 0.99;
+    const clamped = Math.max(0.12, Math.min(1.0, opacity));
+    const isXRay = clamped < 0.99;
     const seen = new Set<Material>();
+
+    const applyMat = (m: Material | null | undefined, targetOpacity: number, forceNoDepthWrite: boolean): void => {
+      if (!m || seen.has(m)) return;
+      seen.add(m);
+      const sm = m as MeshStandardMaterial;
+      if (sm.userData.__baseTransparent === undefined) {
+        sm.userData.__baseTransparent = sm.transparent;
+        sm.userData.__baseOpacity = sm.opacity;
+        sm.userData.__baseDepthWrite = sm.depthWrite;
+      }
+      const baseTrans = Boolean(sm.userData.__baseTransparent);
+      const baseOp = typeof sm.userData.__baseOpacity === 'number' ? sm.userData.__baseOpacity : 1;
+      const baseDepthWrite = sm.userData.__baseDepthWrite !== false;
+      const nextTrans = baseTrans || targetOpacity < 0.99;
+      const nextDepthWrite = forceNoDepthWrite ? false : baseDepthWrite;
+      if (sm.transparent !== nextTrans || sm.depthWrite !== nextDepthWrite) {
+        sm.transparent = nextTrans;
+        sm.depthWrite = nextDepthWrite;
+        sm.needsUpdate = true;
+      }
+      sm.opacity = Math.min(baseOp, targetOpacity);
+    };
+
+    // 1. Deformable body panels: ghost exterior shell, keep engine/radiator/underbody solid
     for (const part of this.src.parts) {
+      const keepSolid = this.isMechanicalPart(part.name, part.mesh);
       const mats = Array.isArray(part.mesh.material) ? part.mesh.material : [part.mesh.material];
       for (const m of mats) {
-        if (!m || seen.has(m)) continue;
-        seen.add(m);
-        const sm = m as MeshStandardMaterial;
-        if (sm.userData.__baseTransparent === undefined) {
-          sm.userData.__baseTransparent = sm.transparent;
-          sm.userData.__baseOpacity = sm.opacity;
-        }
-        const baseTrans = Boolean(sm.userData.__baseTransparent);
-        const baseOp = typeof sm.userData.__baseOpacity === 'number' ? sm.userData.__baseOpacity : 1;
-        const nextTrans = baseTrans || isTransparent;
-        if (sm.transparent !== nextTrans) {
-          sm.transparent = nextTrans;
-          sm.needsUpdate = true;
-        }
-        sm.opacity = Math.min(baseOp, clamped);
+        applyMat(m, keepSolid ? 1.0 : clamped, isXRay && !keepSolid);
       }
     }
+
+    // 1b. Rigid interior/chassis meshes: keep mechanical chassis/subframe solid, ghost seats/dashboard
+    if (this.src.rigidMeshes) {
+      const interiorOp = isXRay ? Math.min(0.22, clamped + 0.06) : 1.0;
+      for (let i = 0; i < this.src.rigidMeshes.length; i++) {
+        const rm = this.src.rigidMeshes[i];
+        const keepSolid = this.isMechanicalPart(rm.name, rm);
+        const mats = Array.isArray(rm.material) ? rm.material : [rm.material];
+        for (const m of mats) {
+          applyMat(m, keepSolid ? 1.0 : interiorOp, isXRay && !keepSolid);
+        }
+      }
+    }
+
+    // 2. Aero body kit & active spoiler: ghost with exterior body
+    if (this.aeroKit) {
+      for (let i = 0; i < this.aeroKit.parts.length; i++) {
+        const mesh = this.aeroKit.parts[i].mesh;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) applyMat(m, clamped, isXRay);
+      }
+    }
+    if (this.spoilerGroup) {
+      this.spoilerGroup.traverse((o) => {
+        const mesh = o as Mesh;
+        if (!mesh.isMesh) return;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) applyMat(m, clamped, isXRay);
+      });
+    }
+
+    // 3. Outer wheel shells: softly ghost in X-Ray (0.34) so struts, wishbones & tie rods are visible from the side
+    const wheelOp = isXRay ? 0.34 : 1.0;
+    for (let w = 0; w < this.wheels.length; w++) {
+      this.wheels[w].spinner.traverse((o) => {
+        const mesh = o as Mesh;
+        if (!mesh.isMesh) return;
+        const keepSolid = /disc|rotor|caliper|brake/i.test(mesh.name);
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) applyMat(m, keepSolid ? 1.0 : wheelOp, isXRay && !keepSolid);
+      });
+    }
+  }
+
+  /** Convenience toggle for real-time X-Ray chassis, engine & suspension view. */
+  setXRayMode(enabled: boolean): void {
+    this.setBodyOpacity(enabled ? 0.14 : 1.0);
   }
 
   dispose(): void {
@@ -6065,10 +6148,13 @@ export function createProceduralVehicleSource(
   const profile = createSedanProfile();
   const materials = createCarMaterials(paintColor);
   const parts = buildProceduralCar(profile, materials);
+  const { animatedParts, chassisMeshes } = buildProceduralSuspensionAndChassis(profile, false, materials);
   return {
     name,
     profile,
     parts,
+    rigidMeshes: chassisMeshes,
+    animatedParts,
     wheels: null,
     materials,
     paintMaterials: [materials.paint],
@@ -7667,7 +7753,9 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     enginePivot = [ec.x, ec.y, ec.z];
     for (let i = 0; i < rawPreEngineEntries.length; i++) {
       const re = rawPreEngineEntries[i];
-      parts.push(makePart(re.geo.clone(), re.mat, re.path || `s55_engine_${i}`, DeformGroup.Body));
+      const ep = makePart(re.geo.clone(), re.mat, re.path || `s55_engine_${i}`, DeformGroup.Body);
+      ep.mesh.userData.isMechanical = true;
+      parts.push(ep);
     }
   } else if (!hasPreModeledEngine) {
     const engineAssembly = buildDetailedEngineAssembly(profile, isMidRearEngine ? 'rear' : 'front', materials);
@@ -7678,11 +7766,27 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
       g.computeBoundingSphere();
       em.visible = true;
       em.frustumCulled = true;
+      em.userData.isMechanical = true;
       parts.push({ name: em.name || 'engine_block', group: DeformGroup.Body, mesh: em });
     }
     for (const dp of engineAssembly.deformable) {
+      dp.mesh.userData.isMechanical = true;
       parts.push(dp);
     }
+  }
+
+  // Generate animated coilover suspension, wishbones, tie rods, sway bar, half-shafts & chassis subframe
+  // for any GLB car that lacks modeled suspension internals (e.g., McLaren P1), so X-Ray shows full mechanics!
+  const hasModeledSuspension = animatedParts.some((ap) => ap.kind === 'strut' || ap.kind === 'controlArm');
+  if (!hasModeledSuspension) {
+    const procSusp = buildProceduralSuspensionAndChassis(profile, isMidRearEngine, materials);
+    for (const ap of procSusp.animatedParts) animatedParts.push(ap);
+    for (const cm of procSusp.chassisMeshes) rigidMeshes.push(cm);
+  }
+  for (let i = 0; i < animatedParts.length; i++) {
+    animatedParts[i].group.traverse((o) => {
+      if ((o as Mesh).isMesh) o.userData.isMechanical = true;
+    });
   }
 
   // Add detailed 3D cabin interior for Dodge Challenger SRT Demon (visible through its semi-transparent tinted windows!)

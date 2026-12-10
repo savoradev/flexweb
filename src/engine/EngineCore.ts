@@ -2672,8 +2672,11 @@ export class EngineCore {
   }
 
   setBodyOpacity(opacity: number): void {
-    this.bodyOpacity = Math.max(0.15, Math.min(1.0, opacity));
+    this.bodyOpacity = Math.max(0.12, Math.min(1.0, opacity));
     this.vehicle.setBodyOpacity(this.bodyOpacity);
+    for (let i = 0; i < this.extraVehicles.length; i++) {
+      this.extraVehicles[i].vehicle.setBodyOpacity(this.bodyOpacity);
+    }
     writePersistedSettings({ bodyOpacity: this.bodyOpacity });
   }
 

@@ -463,3 +463,58 @@ export function ackermannSteer(
     out.rightRad = -outer;
   }
 }
+
+// ---- Suspension: Spring and damper, Anti-roll bar, Weight transfer & wheel load ----
+
+export const MIN_STRUT_ALIGNMENT = 0.25; // least share of ground normal along strut
+export const LEVEL_GROUND_NORMAL = 0.9986; // up component of normal: level up to 3 deg
+export const TILTED_GROUND_NORMAL = 0.985; // tilted from 10 deg
+export const STEEP_GROUND_NORMAL = 0.5; // up component of ground normal: 60 deg
+
+/**
+ * Compression speed along the suspension strut from body velocity relative to ground
+ * (Spring and damper chapter: updateSuspension).
+ * Positive when compressing (moving down toward ground).
+ */
+export function suspensionCompressionSpeed(
+  relVx: number,
+  relVy: number,
+  relVz: number,
+  upX: number,
+  upY: number,
+  upZ: number,
+  nx: number,
+  ny: number,
+  nz: number,
+): number {
+  let compressionSpeed = -(relVx * upX + relVy * upY + relVz * upZ);
+  if (ny < LEVEL_GROUND_NORMAL) {
+    const dotUpNormal = upX * nx + upY * ny + upZ * nz;
+    const exact = -(relVx * nx + relVy * ny + relVz * nz) / Math.max(dotUpNormal, MIN_STRUT_ALIGNMENT);
+    compressionSpeed = lerp(exact, compressionSpeed, inverseLerp(TILTED_GROUND_NORMAL, LEVEL_GROUND_NORMAL, ny));
+  }
+  return compressionSpeed;
+}
+
+/**
+ * Upright share of the suspension force applied along the ground normal
+ * (Weight transfer and wheel load chapter: uprightPart).
+ */
+export function uprightPart(upY: number, dotUpNormal: number, normalY: number): number {
+  if (normalY < STEEP_GROUND_NORMAL) {
+    return lerp(dotUpNormal, upY, Math.max(normalY, 0) / STEEP_GROUND_NORMAL);
+  }
+  return upY;
+}
+
+/**
+ * Anti-roll bar force pair transferred from right wheel to left wheel
+ * (Anti-roll bar chapter: applyAntiRoll).
+ */
+export function computeAntiRollForce(
+  leftCompression: number,
+  rightCompression: number,
+  antiRollRate: number,
+): number {
+  return (leftCompression - rightCompression) * antiRollRate;
+}

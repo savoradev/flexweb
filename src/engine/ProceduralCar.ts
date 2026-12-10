@@ -638,15 +638,24 @@ export function buildDetailedEngineAssembly(
       hoseParts.push(hose);
     }
   } else {
-    // Rear twin intercooler shrouds flanking the rear V8 bay
+    // Rear twin intercooler shrouds + twin turbochargers flanking the mid-rear V8 bay (McLaren P1)
     for (const side of [-1, 1]) {
       const ic = new BoxGeometry(0.10, 0.24, 0.38);
       ic.translate(side * 0.54, baseY + engH * 0.50, engZ - 0.06);
       chromeParts.push(ic);
+      const turbo = new TorusGeometry(0.062, 0.026, 8, 12);
+      turbo.rotateY(Math.PI / 2);
+      turbo.translate(side * 0.34, baseY + engH * 0.58, engZ - 0.24);
+      chromeParts.push(turbo);
       const hose = new CylinderGeometry(0.022, 0.022, 0.26, 8);
       hose.rotateZ(Math.PI / 2);
       hose.translate(side * 0.38, baseY + engH * 0.72, engZ - 0.04);
       hoseParts.push(hose);
+      // Twin rear exhaust downpipes
+      const tail = new CylinderGeometry(0.028, 0.032, 0.42, 8);
+      tail.rotateX(Math.PI / 2);
+      tail.translate(side * 0.16, baseY + engH * 0.44, engZ - 0.52);
+      chromeParts.push(tail);
     }
   }
 
@@ -656,6 +665,7 @@ export function buildDetailedEngineAssembly(
     m.castShadow = true;
     m.receiveShadow = true;
     m.frustumCulled = false;
+    m.userData.isMechanical = true;
     return m;
   };
 
@@ -674,3 +684,332 @@ export function buildDetailedEngineAssembly(
 
   return { rigid, deformable };
 }
+
+export interface ProceduralAnimatedPart {
+  kind: 'strut' | 'controlArm' | 'tieRod' | 'swayBar' | 'driveshaft' | 'halfShaft';
+  group: Group;
+  innerGroup?: Group;
+  wheelIndex?: number;
+  sideSign?: 1 | -1;
+  pivot: [number, number, number];
+  axis: [number, number, number];
+  span: number;
+}
+
+/**
+ * Generates a lightweight (< 1,200 tris), real-time animated suspension, drivetrain,
+ * and structural chassis subframe assembly for cars whose GLB lacks modeled internals
+ * (e.g. McLaren P1) or procedural cars. Every mesh is tagged `userData.isMechanical = true`
+ * so X-Ray mode keeps them 100% opaque while ghosting the exterior bodywork.
+ */
+export function buildProceduralSuspensionAndChassis(
+  P: CarProfile,
+  isMidRear: boolean,
+  mats: CarMaterials,
+): { animatedParts: ProceduralAnimatedPart[]; chassisMeshes: Mesh[] } {
+  const animatedParts: ProceduralAnimatedPart[] = [];
+  const chassisMeshes: Mesh[] = [];
+
+  // Shared high-visibility X-Ray mechanical materials (allocated once per vehicle, disposed with root)
+  const springMat = new MeshStandardMaterial({
+    color: 0xff4b1f,
+    metalness: 0.35,
+    roughness: 0.32,
+  });
+  const damperMat = new MeshStandardMaterial({
+    color: 0xd8b25c,
+    metalness: 0.85,
+    roughness: 0.24,
+  });
+  const armMat = new MeshStandardMaterial({
+    color: 0xb8c2cc,
+    metalness: 0.82,
+    roughness: 0.28,
+  });
+  const swayMat = new MeshStandardMaterial({
+    color: 0x1fb6ff,
+    metalness: 0.65,
+    roughness: 0.28,
+  });
+  const frameMat = new MeshStandardMaterial({
+    color: 0x3b424c,
+    metalness: 0.68,
+    roughness: 0.42,
+  });
+
+  const tagMech = (m: Mesh, name: string): Mesh => {
+    m.name = name;
+    m.castShadow = false;
+    m.receiveShadow = false;
+    m.frustumCulled = false;
+    m.userData.isMechanical = true;
+    return m;
+  };
+
+  const hubY = P.wheelRadius;
+  const subX = Math.max(0.28, P.trackHalf * 0.44);
+  const outerX = Math.max(subX + 0.20, P.trackHalf - 0.10);
+  const armSpan = outerX - subX;
+  const frontZ = P.frontAxleZ;
+  const rearZ = P.rearAxleZ;
+  const towerY = Math.min(hubY + 0.42, Math.max(hubY + 0.26, P.topY(frontZ) - 0.14));
+  const rearTowerY = Math.min(hubY + 0.42, Math.max(hubY + 0.26, P.topY(rearZ) - 0.14));
+
+  // ---- 1. Structural Chassis Rails, Front/Rear Subframes, Shock Towers & Transaxle ----
+  const railGeos: BufferGeometry[] = [];
+  const railLen = Math.max(1.8, (frontZ - rearZ) + 0.55);
+  const railMidZ = 0.5 * (frontZ + rearZ);
+  const railY = Math.max(P.floorY + 0.06, hubY - 0.04);
+
+  // Dual main longitudinal frame rails
+  for (const sgn of [-1, 1]) {
+    const rail = new BoxGeometry(0.065, 0.075, railLen);
+    rail.translate(sgn * (subX + 0.02), railY, railMidZ);
+    railGeos.push(rail);
+  }
+  // Central monocoque spine / tunnel
+  const spine = new BoxGeometry(0.16, 0.14, Math.max(1.2, frontZ - rearZ - 0.35));
+  spine.translate(0, railY + 0.05, railMidZ);
+  railGeos.push(spine);
+
+  // Front & rear subframe crossmembers + steering rack housing
+  for (const az of [frontZ, rearZ]) {
+    const cross = new BoxGeometry(subX * 2.15, 0.07, 0.14);
+    cross.translate(0, railY, az);
+    railGeos.push(cross);
+  }
+  const rackHousing = new CylinderGeometry(0.028, 0.028, subX * 2.05, 8);
+  rackHousing.rotateZ(Math.PI / 2);
+  rackHousing.translate(0, hubY - 0.02, frontZ - 0.11);
+  railGeos.push(rackHousing);
+
+  // 4 Shock tower mounts
+  for (let w = 0; w < 4; w++) {
+    const front = w < 2;
+    const sgn = w % 2 === 0 ? 1 : -1;
+    const az = front ? frontZ : rearZ;
+    const ty = front ? towerY : rearTowerY;
+    const tower = new CylinderGeometry(0.065, 0.085, 0.06, 10);
+    tower.translate(sgn * (outerX - 0.04), ty + 0.02, az);
+    railGeos.push(tower);
+  }
+  chassisMeshes.push(tagMech(new Mesh(nonIndexedMerge(railGeos), frameMat), 'chassis_subframe_rails'));
+
+  // Gearbox / Differential housing
+  const transGeos: BufferGeometry[] = [];
+  if (isMidRear) {
+    // Mid-rear transaxle gearbox behind the rear V8
+    const trans = new BoxGeometry(0.32, 0.22, 0.44);
+    trans.translate(0, hubY + 0.04, rearZ - 0.14);
+    transGeos.push(trans);
+  } else {
+    // Front transmission bellhousing + rear differential pumpkin
+    const bell = new CylinderGeometry(0.11, 0.14, 0.48, 10);
+    bell.rotateX(Math.PI / 2);
+    bell.translate(0, hubY + 0.04, frontZ - 0.56);
+    transGeos.push(bell);
+    const diff = new BoxGeometry(0.24, 0.20, 0.24);
+    diff.translate(0, hubY, rearZ);
+    transGeos.push(diff);
+  }
+  chassisMeshes.push(tagMech(new Mesh(nonIndexedMerge(transGeos), mats.engine), 'chassis_drivetrain_housing'));
+
+  // ---- 2. Four Animated Coilover Struts (damper + bright coil spring rings) ----
+  for (let w = 0; w < 4; w++) {
+    const front = w < 2;
+    const sgn: 1 | -1 = w % 2 === 0 ? 1 : -1;
+    const az = front ? frontZ : rearZ;
+    const ty = front ? towerY : rearTowerY;
+    const strutSpan = Math.max(0.22, ty - hubY);
+    const sx = sgn * (outerX - 0.04);
+
+    const group = new Group();
+    group.name = `proc_strut_${w}`;
+    group.position.set(sx, ty, az);
+
+    // Damper tube (extends downward from pivot y=0 to y=-strutSpan)
+    const tubeGeo = new CylinderGeometry(0.022, 0.024, strutSpan, 10);
+    tubeGeo.translate(0, -strutSpan * 0.5, 0);
+    group.add(tagMech(new Mesh(tubeGeo, damperMat), `proc_damper_${w}`));
+
+    // Helical coil spring rings (6 stacked coils around damper)
+    const coilGeos: BufferGeometry[] = [];
+    const coils = 6;
+    for (let c = 0; c < coils; c++) {
+      const cy = -strutSpan * (0.14 + (c / (coils - 1)) * 0.66);
+      const ring = new TorusGeometry(0.044, 0.0095, 6, 12);
+      ring.rotateX(Math.PI / 2 + 0.12);
+      ring.translate(0, cy, 0);
+      coilGeos.push(ring);
+    }
+    group.add(tagMech(new Mesh(nonIndexedMerge(coilGeos), springMat), `proc_coil_${w}`));
+
+    animatedParts.push({
+      kind: 'strut',
+      group,
+      wheelIndex: w,
+      sideSign: sgn,
+      pivot: [sx, ty, az],
+      axis: [0, 1, 0],
+      span: strutSpan,
+    });
+  }
+
+  // ---- 3. Four Animated Double-Wishbone Control Arms ----
+  for (let w = 0; w < 4; w++) {
+    const front = w < 2;
+    const sgn: 1 | -1 = w % 2 === 0 ? 1 : -1;
+    const az = front ? frontZ : rearZ;
+    const px = sgn * subX;
+    const py = hubY - 0.04;
+
+    const group = new Group();
+    group.name = `proc_controlArm_${w}`;
+    group.position.set(px, py, az);
+
+    const wishGeos: BufferGeometry[] = [];
+    // Lower A-arm (two angled struts forming a triangle to the outer ball joint)
+    for (const zOff of [-0.14, 0.14]) {
+      const len = Math.hypot(armSpan, zOff);
+      const bar = new CylinderGeometry(0.015, 0.015, len, 6);
+      bar.rotateZ(Math.PI / 2);
+      bar.rotateY(Math.atan2(zOff, sgn * armSpan));
+      bar.translate(sgn * armSpan * 0.5, 0, zOff * 0.5);
+      wishGeos.push(bar);
+    }
+    // Upper wishbone A-arm (+0.15 m above lower arm)
+    for (const zOff of [-0.11, 0.11]) {
+      const uSpan = armSpan * 0.90;
+      const len = Math.hypot(uSpan, zOff);
+      const bar = new CylinderGeometry(0.012, 0.012, len, 6);
+      bar.rotateZ(Math.PI / 2);
+      bar.rotateY(Math.atan2(zOff, sgn * uSpan));
+      bar.translate(sgn * uSpan * 0.5, 0.15, zOff * 0.5);
+      wishGeos.push(bar);
+    }
+    group.add(tagMech(new Mesh(nonIndexedMerge(wishGeos), armMat), `proc_wishbone_${w}`));
+
+    animatedParts.push({
+      kind: 'controlArm',
+      group,
+      wheelIndex: w,
+      sideSign: sgn,
+      pivot: [px, py, az],
+      axis: [0, 0, 1],
+      span: armSpan,
+    });
+  }
+
+  // ---- 4. Front Animated Tie Rods (steering rack linkage) ----
+  for (let w = 0; w < 2; w++) {
+    const sgn: 1 | -1 = w === 0 ? 1 : -1;
+    const px = sgn * subX;
+    const py = hubY - 0.02;
+    const pz = frontZ - 0.11;
+
+    const group = new Group();
+    group.name = `proc_tieRod_${w}`;
+    group.position.set(px, py, pz);
+
+    const rodGeo = new CylinderGeometry(0.011, 0.011, armSpan, 6);
+    rodGeo.rotateZ(Math.PI / 2);
+    rodGeo.translate(sgn * armSpan * 0.5, 0, 0);
+    group.add(tagMech(new Mesh(rodGeo, mats.chrome), `proc_tierod_bar_${w}`));
+
+    animatedParts.push({
+      kind: 'tieRod',
+      group,
+      wheelIndex: w,
+      sideSign: sgn,
+      pivot: [px, py, pz],
+      axis: [0, 0, 0.065],
+      span: armSpan,
+    });
+  }
+
+  // ---- 5. Front Anti-Roll Bar / Sway Bar ----
+  {
+    const barW = (outerX - 0.08) * 2;
+    const py = hubY + 0.03;
+    const pz = frontZ + 0.14;
+    const group = new Group();
+    group.name = 'proc_swayBar_front';
+    group.position.set(0, py, pz);
+
+    const sbGeos: BufferGeometry[] = [];
+    const mainBar = new CylinderGeometry(0.014, 0.014, barW, 8);
+    mainBar.rotateZ(Math.PI / 2);
+    sbGeos.push(mainBar);
+    for (const sgn of [-1, 1]) {
+      const arm = new CylinderGeometry(0.013, 0.013, 0.16, 6);
+      arm.rotateX(Math.PI / 2);
+      arm.translate(sgn * barW * 0.5, 0, -0.08);
+      sbGeos.push(arm);
+    }
+    group.add(tagMech(new Mesh(nonIndexedMerge(sbGeos), swayMat), 'proc_swaybar_mesh'));
+
+    animatedParts.push({
+      kind: 'swayBar',
+      group,
+      pivot: [0, py, pz],
+      axis: [0, 0, 1],
+      span: barW,
+    });
+  }
+
+  // ---- 6. Rear Spinning Half-Shafts (CV Axles) ----
+  for (let w = 2; w < 4; w++) {
+    const sgn: 1 | -1 = w === 2 ? 1 : -1;
+    const innerX = sgn * 0.14;
+    const shaftSpan = Math.max(0.25, outerX - 0.14);
+
+    const group = new Group();
+    group.name = `proc_halfShaft_${w}`;
+    group.position.set(innerX, hubY, rearZ);
+
+    const innerGroup = new Group();
+    const shaftGeo = new CylinderGeometry(0.018, 0.018, shaftSpan, 8);
+    shaftGeo.rotateZ(Math.PI / 2);
+    shaftGeo.translate(sgn * shaftSpan * 0.5, 0, 0);
+    // Add CV boot ribs so rotation is clearly visible in X-Ray
+    const bootGeo = new BoxGeometry(0.055, 0.048, 0.048);
+    bootGeo.translate(sgn * shaftSpan * 0.22, 0, 0);
+    innerGroup.add(tagMech(new Mesh(nonIndexedMerge([shaftGeo, bootGeo]), mats.chrome), `proc_cv_shaft_${w}`));
+    group.add(innerGroup);
+
+    animatedParts.push({
+      kind: 'halfShaft',
+      group,
+      innerGroup,
+      wheelIndex: w,
+      sideSign: sgn,
+      pivot: [innerX, hubY, rearZ],
+      axis: [1, 0, 0],
+      span: shaftSpan,
+    });
+  }
+
+  // ---- 7. Central Driveshaft (for front-engine cars) ----
+  if (!isMidRear) {
+    const shaftLen = Math.max(0.7, (frontZ - 0.65) - (rearZ + 0.12));
+    const midZ = 0.5 * ((frontZ - 0.65) + (rearZ + 0.12));
+    const group = new Group();
+    group.name = 'proc_driveshaft';
+    group.position.set(0, hubY + 0.02, midZ);
+    const dsGeo = new CylinderGeometry(0.026, 0.026, shaftLen, 8);
+    dsGeo.rotateX(Math.PI / 2);
+    const flangeGeo = new BoxGeometry(0.065, 0.065, 0.03);
+    group.add(tagMech(new Mesh(nonIndexedMerge([dsGeo, flangeGeo]), mats.chrome), 'proc_driveshaft_mesh'));
+
+    animatedParts.push({
+      kind: 'driveshaft',
+      group,
+      pivot: [0, hubY + 0.02, midZ],
+      axis: [0, 0, 1],
+      span: shaftLen,
+    });
+  }
+
+  return { animatedParts, chassisMeshes };
+}
+

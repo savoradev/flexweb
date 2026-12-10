@@ -779,6 +779,8 @@ export function App(): React.ReactElement {
           break;
         case 'KeyB':
           engine.setShowLattice(!engine.showLattice); break;
+        case 'KeyX':
+          engine.setBodyOpacity(engine.bodyOpacity < 0.99 ? 1.0 : 0.14); break;
         case 'KeyC': {
           if (e.shiftKey) {
             engine.setCameraMode(engine.cameraMode === 'freecam' ? 'chase' : 'freecam');
@@ -1524,6 +1526,26 @@ export function App(): React.ReactElement {
                   </button>
 
                   <button
+                    id="toggle-xray-btn"
+                    type="button"
+                    className={`fx-alu-btn ${(stats?.bodyOpacity ?? 1) < 0.99 ? 'active' : ''}`}
+                    title="X-Ray Chassis, Engine & Suspension View (X)"
+                    onClick={() => {
+                      const eng = engineRef.current;
+                      if (!eng) return;
+                      eng.setBodyOpacity(eng.bodyOpacity < 0.99 ? 1.0 : 0.14);
+                    }}
+                  >
+                    <svg viewBox="0 0 16 16" className="fx-alu-ico" aria-hidden="true">
+                      <rect x="2" y="3" width="12" height="10" rx="2" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                      <line x1="5" y1="6.5" x2="11" y2="6.5" stroke="currentColor" strokeWidth="1.4" />
+                      <line x1="5" y1="9.5" x2="11" y2="9.5" stroke="currentColor" strokeWidth="1.4" />
+                      <line x1="8" y1="4.8" x2="8" y2="11.2" stroke="currentColor" strokeWidth="1.4" />
+                    </svg>
+                    <span>X-RAY</span>
+                  </button>
+
+                  <button
                     id="toggle-nodes-btn"
                     type="button"
                     className={`fx-alu-btn ${stats?.showLattice ? 'active' : ''}`}
@@ -1531,9 +1553,7 @@ export function App(): React.ReactElement {
                     onClick={() => {
                       const eng = engineRef.current;
                       if (!eng) return;
-                      const nextOn = !eng.showLattice;
-                      eng.setShowLattice(nextOn);
-                      eng.setBodyOpacity(nextOn ? 0.18 : 1.0);
+                      eng.setShowLattice(!eng.showLattice);
                     }}
                   >
                     <svg viewBox="0 0 16 16" className="fx-alu-ico" aria-hidden="true">
