@@ -7695,10 +7695,16 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
 
   const regularRawParts: CarPart[] = [];
   const stockDiffuserRawParts: CarPart[] = [];
+  const mechanicalRawParts: CarPart[] = [];
+  const isMechPartName = (n: string): boolean =>
+    /(?:^|\/|_)(engine|enginebay|motor|header|turbo|radiator|intercooler|oilcooler|subframe|chassis|underbody|floor|diff|differential|trans|transmission|gearbox|fueltank|firewall|frame|cage|rollcage|strut|shock|spring|lowerarm|upperarm|controlarm|tierod|swaybar|driveshaft|halfshaft|axle|exhaust|muffler|tailpipe|intake|battery|brake|caliper|disc|rotor|hub|susp)/i.test(n);
+
   for (let i = 0; i < rawParts.length; i++) {
     const rp = rawParts[i];
     if (/(?:^|\/)(ARm4_rear_diffuser|g_Diffuser|diffuser)(?:[/_.]|$)/i.test(rp.name)) {
       stockDiffuserRawParts.push(rp);
+    } else if (isMechPartName(rp.name)) {
+      mechanicalRawParts.push(rp);
     } else {
       regularRawParts.push(rp);
     }
@@ -7709,11 +7715,18 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   for (let i = 0; i < consolidatedDiffuser.length; i++) {
     consolidatedDiffuser[i].mesh.userData.isStockDiffuser = true;
   }
+  const consolidatedMechanical = consolidatePartsByGroupAndMaterial(mechanicalRawParts, 1).filter(
+    (p) => p.mesh.geometry.getAttribute('position')?.count > 0,
+  );
+  for (let i = 0; i < consolidatedMechanical.length; i++) {
+    consolidatedMechanical[i].mesh.userData.isMechanical = true;
+  }
   const parts = [
     ...consolidatePartsByGroupAndMaterial(regularRawParts, 1).filter(
       (p) => p.mesh.geometry.getAttribute('position')?.count > 0,
     ),
     ...consolidatedDiffuser,
+    ...consolidatedMechanical,
   ];
   const rigidMeshes = consolidatePartsByGroupAndMaterial(rawRigidParts, 1)
     .filter((p) => p.mesh.geometry.getAttribute('position')?.count > 0)
@@ -7783,10 +7796,39 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     for (const ap of procSusp.animatedParts) animatedParts.push(ap);
     for (const cm of procSusp.chassisMeshes) rigidMeshes.push(cm);
   }
+
+  // Isolate materials on all mechanical meshes (engine, chassis, subframe, suspension, driveshaft, exhaust)
+  // so X-Ray transparency on exterior panels NEVER leaks through shared GLB materials!
+  const mechMatClones = new Map<Material, Material>();
+  const isolateMechanicalMaterial = (mesh: Mesh): void => {
+    mesh.userData.isMechanical = true;
+    const cloneOne = (m: Material): Material => {
+      let c = mechMatClones.get(m);
+      if (!c) {
+        c = m.clone();
+        c.transparent = false;
+        c.opacity = 1.0;
+        c.depthWrite = true;
+        mechMatClones.set(m, c);
+      }
+      return c;
+    };
+    if (Array.isArray(mesh.material)) {
+      mesh.material = mesh.material.map(cloneOne);
+    } else if (mesh.material) {
+      mesh.material = cloneOne(mesh.material);
+    }
+  };
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i].mesh.userData.isMechanical) isolateMechanicalMaterial(parts[i].mesh);
+  }
   for (let i = 0; i < animatedParts.length; i++) {
-    animatedParts[i].group.traverse((o) => {
-      if ((o as Mesh).isMesh) o.userData.isMechanical = true;
-    });
+    const kind = animatedParts[i].kind;
+    if (kind === 'strut' || kind === 'controlArm' || kind === 'tieRod' || kind === 'frontHub' || kind === 'swayBar' || kind === 'driveshaft' || kind === 'halfShaft' || kind === 'exhaust') {
+      animatedParts[i].group.traverse((o) => {
+        if ((o as Mesh).isMesh) isolateMechanicalMaterial(o as Mesh);
+      });
+    }
   }
 
   // Add detailed 3D cabin interior for Dodge Challenger SRT Demon (visible through its semi-transparent tinted windows!)
