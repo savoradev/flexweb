@@ -92,6 +92,8 @@ export interface SuspensionConfig {
   springStiffness: number; // 0.65 .. 1.65 multiplier
   damperBump: number; // 0.55 .. 1.75 multiplier
   damperRebound: number; // 0.55 .. 1.75 multiplier
+  frontAntiRoll: number; // 0 .. 2.2 multiplier (0 = off, 1 = stock)
+  rearAntiRoll: number; // 0 .. 2.2 multiplier (0 = off, 1 = stock)
 }
 
 export type BodyKitId = 'stock' | 'street_lip' | 'gt_widebody' | 'track_aero' | 'drift_spec';
@@ -306,6 +308,8 @@ export const SUSPENSION_PRESETS: { name: string; suspension: SuspensionConfig }[
       springStiffness: 1.0,
       damperBump: 1.0,
       damperRebound: 1.0,
+      frontAntiRoll: 1.0,
+      rearAntiRoll: 1.0,
     },
   },
   {
@@ -317,6 +321,8 @@ export const SUSPENSION_PRESETS: { name: string; suspension: SuspensionConfig }[
       springStiffness: 1.42,
       damperBump: 1.35,
       damperRebound: 1.45,
+      frontAntiRoll: 1.55,
+      rearAntiRoll: 1.45,
     },
   },
   {
@@ -328,6 +334,8 @@ export const SUSPENSION_PRESETS: { name: string; suspension: SuspensionConfig }[
       springStiffness: 1.28,
       damperBump: 1.15,
       damperRebound: 1.25,
+      frontAntiRoll: 1.25,
+      rearAntiRoll: 1.75,
     },
   },
   {
@@ -339,6 +347,8 @@ export const SUSPENSION_PRESETS: { name: string; suspension: SuspensionConfig }[
       springStiffness: 1.55,
       damperBump: 1.45,
       damperRebound: 1.50,
+      frontAntiRoll: 1.65,
+      rearAntiRoll: 1.60,
     },
   },
   {
@@ -350,6 +360,8 @@ export const SUSPENSION_PRESETS: { name: string; suspension: SuspensionConfig }[
       springStiffness: 0.78,
       damperBump: 0.85,
       damperRebound: 0.90,
+      frontAntiRoll: 0.45,
+      rearAntiRoll: 0.40,
     },
   },
 ];
@@ -444,6 +456,8 @@ export function createDefaultCustomization(defaultHex = '#8e969d'): VehicleCusto
       springStiffness: 1.0,
       damperBump: 1.0,
       damperRebound: 1.0,
+      frontAntiRoll: 1.0,
+      rearAntiRoll: 1.0,
     },
   };
 }
@@ -478,13 +492,18 @@ export function computeLiveTireStats(custom: VehicleCustomization): {
 
   const heightDelta = s.rideHeight;
   const lowCgBonus = heightDelta < 0 ? Math.min(5, Math.abs(heightDelta) * 85) : -Math.min(7, heightDelta * 90);
-  const stiffResp = (s.springStiffness - 1.0) * 14 + (s.damperBump - 1.0) * 6;
+  const fArb = s.frontAntiRoll ?? 1.0;
+  const rArb = s.rearAntiRoll ?? 1.0;
+  const arbAvg = 0.5 * (fArb + rArb);
+  const arbRespBonus = (arbAvg - 1.0) * 6.5;
+  const arbDriftBias = Math.max(-5, Math.min(7, (rArb - fArb) * 5.5));
+  const stiffResp = (s.springStiffness - 1.0) * 14 + (s.damperBump - 1.0) * 6 + arbRespBonus;
   const frontDriftSplit = Math.max(-4, Math.min(8, (rCam - fCam) * 1.4));
 
   const clampPct = (v: number) => Math.max(8, Math.min(100, Math.round(v)));
   return {
     grip: clampPct(spec.grip + aeroGripBonus + frontOptBonus - rearStanceDrop * 0.7 + lowCgBonus * 0.5 + weightBonus * 0.4),
-    driftability: clampPct(spec.driftability + rearStanceDrop * 1.2 + frontDriftSplit + weightBonus * 0.6),
+    driftability: clampPct(spec.driftability + rearStanceDrop * 1.2 + frontDriftSplit + arbDriftBias + weightBonus * 0.6),
     response: clampPct(spec.response + aeroGripBonus * 0.4 + stiffResp + lowCgBonus + weightBonus * 0.8),
   };
 }

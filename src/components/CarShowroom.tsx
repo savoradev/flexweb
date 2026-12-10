@@ -1931,6 +1931,53 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                     </div>
                   </div>
 
+                  <div className="shw-slider-grid2">
+                    <div className="shw-slider-row">
+                      <div className="shw-slider-head">
+                        <span>Front Anti-Roll Bar</span>
+                        <span>
+                          {(customization.suspension.frontAntiRoll ?? 1) <= 0.01
+                            ? 'Off'
+                            : `${Math.round((customization.suspension.frontAntiRoll ?? 1) * 100)}%`}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={2.2}
+                        step={0.05}
+                        value={customization.suspension.frontAntiRoll ?? 1}
+                        onChange={(e) =>
+                          updateCustom((d) => {
+                            d.suspension.frontAntiRoll = parseFloat(e.target.value);
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="shw-slider-row">
+                      <div className="shw-slider-head">
+                        <span>Rear Anti-Roll Bar</span>
+                        <span>
+                          {(customization.suspension.rearAntiRoll ?? 1) <= 0.01
+                            ? 'Off'
+                            : `${Math.round((customization.suspension.rearAntiRoll ?? 1) * 100)}%`}
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={2.2}
+                        step={0.05}
+                        value={customization.suspension.rearAntiRoll ?? 1}
+                        onChange={(e) =>
+                          updateCustom((d) => {
+                            d.suspension.rearAntiRoll = parseFloat(e.target.value);
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+
                   <button type="button" className="shw-bounce-btn" onClick={onTestBounce}>
                     Test Suspension Travel &amp; Damping
                   </button>

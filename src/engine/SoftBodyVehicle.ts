@@ -2076,11 +2076,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const stiff = Math.max(0.60, Math.min(1.80, s.springStiffness || 1.0));
     const bump = Math.max(0.50, Math.min(1.90, s.damperBump || 1.0));
     const reb = Math.max(0.50, Math.min(1.90, s.damperRebound || 1.0));
+    const frontArb = Math.max(0, Math.min(2.5, typeof s.frontAntiRoll === 'number' && Number.isFinite(s.frontAntiRoll) ? s.frontAntiRoll : 1.0));
+    const rearArb = Math.max(0, Math.min(2.5, typeof s.rearAntiRoll === 'number' && Number.isFinite(s.rearAntiRoll) ? s.rearAntiRoll : 1.0));
 
     this.springK = this.baseSpringK * stiff;
     this.rearSpringK = this.baseRearSpringK * stiff;
-    this.frontAntiRoll = this.baseFrontAntiRoll * (0.7 + 0.3 * stiff);
-    this.rearAntiRoll = this.baseRearAntiRoll * (0.7 + 0.3 * stiff);
+    this.frontAntiRoll = this.baseFrontAntiRoll * frontArb;
+    this.rearAntiRoll = this.baseRearAntiRoll * rearArb;
     this.damperBump = this.baseDamperBump * bump;
     this.rearDamperBump = this.baseRearDamperBump * bump;
     this.damperRebound = this.baseDamperRebound * reb;
