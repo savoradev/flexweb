@@ -5986,68 +5986,155 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.replayBrakeOverride = Number.isFinite(brake) ? brake : -1;
   }
 
-  /** True if a mesh is internal mechanical hardware (engine, chassis, suspension, brakes) that stays 100% solid in X-Ray. */
-  private isMechanicalPart(name: string, obj?: Object3D): boolean {
-    if (obj?.userData?.isMechanical) return true;
-    return /engine|motor|header|turbo|radiator|strut|coil|damper|wishbone|controlarm|tierod|swaybar|driveshaft|halfshaft|axle|subframe|chassis|underbody|floor|diff|trans|gearbox|exhaust|brake|caliper|disc|rotor|hub|susp|intercooler|muffler/i.test(name);
+  /** Classifies mechanical category for color-coded translucent X-Ray shading (prevents all-black silhouettes). */
+  private getMechanicalCategory(name: string, obj?: Object3D): string | null {
+    const tag = obj?.userData?.mechCategory as string | undefined;
+    if (tag) return tag;
+    if (/swaybar|antiroll|stabiliz/i.test(name)) return 'sway';
+    if (/strut|coil|damper|shock|spring/i.test(name)) return 'strut';
+    if (/driveshaft|halfshaft|cv_shaft|axle|diff|trans|gearbox/i.test(name)) return 'drive';
+    if (/wishbone|controlarm|lowerarm|upperarm|tierod|hub|susp/i.test(name)) return 'arm';
+    if (/exhaust|muffler|tailpipe/i.test(name)) return 'exhaust';
+    if (/engine|motor|header|turbo|radiator|intercooler|oilcooler|intake/i.test(name)) return 'engine';
+    if (/subframe|chassis|underbody|floor|frame|cage|firewall|fueltank/i.test(name)) return 'chassis';
+    if (obj?.userData?.isMechanical) return 'chassis';
+    return null;
   }
 
-  /** Adjusts exterior body transparency (0.12..1.0) for X-Ray mode while keeping chassis, engine & suspension 100% solid. */
+  /** Adjusts exterior body transparency (0.12..1.0) for X-Ray mode with color-coded translucent mechanics. */
   setBodyOpacity(opacity: number): void {
     const clamped = Math.max(0.12, Math.min(1.0, opacity));
     const isXRay = clamped < 0.99;
     const seen = new Set<Material>();
 
-    const applyMat = (m: Material | null | undefined, targetOpacity: number, forceNoDepthWrite: boolean): void => {
-      if (!m || seen.has(m)) return;
-      seen.add(m);
-      const sm = m as MeshStandardMaterial;
-      if (sm.userData.__baseTransparent === undefined) {
-        sm.userData.__baseTransparent = sm.transparent;
-        sm.userData.__baseOpacity = sm.opacity;
-        sm.userData.__baseDepthWrite = sm.depthWrite;
-      }
+    const XRAY_PALETTE: Record<string, { color: number; emissive: number; emInt: number; op: number }> = {
+      strut:   { color: 0xff5522, emissive: 0xff3b0a, emInt: 0.48, op: 0.78 },
+      arm:     { color: 0x38e8ff, emissive: 0x14b8d4, emInt: 0.42, op: 0.74 },
+      sway:    { color: 0x2979ff, emissive: 0x1e64ff, emInt: 0.50, op: 0.82 },
+      drive:   { color: 0xffcf33, emissive: 0xf5a623, emInt: 0.46, op: 0.80 },
+      engine:  { color: 0xff7a33, emissive: 0xd9480f, emInt: 0.42, op: 0.76 },
+      exhaust: { color: 0xe69f66, emissive: 0xb86b32, emInt: 0.36, op: 0.70 },
+      chassis: { color: 0x7aa8d6, emissive: 0x3b6ea5, emInt: 0.30, op: 0.56 },
+    };
+
+    const saveBase = (sm: MeshStandardMaterial): void => {
+      if (sm.userData.__baseTransparent !== undefined) return;
+      sm.userData.__baseTransparent = sm.transparent;
+      sm.userData.__baseOpacity = sm.opacity;
+      sm.userData.__baseDepthWrite = sm.depthWrite;
+      if (sm.color) sm.userData.__baseColor = sm.color.getHex();
+      if (sm.emissive) sm.userData.__baseEmissive = sm.emissive.getHex();
+      if (typeof sm.emissiveIntensity === 'number') sm.userData.__baseEmissiveInt = sm.emissiveIntensity;
+    };
+
+    const restoreBase = (sm: MeshStandardMaterial): void => {
+      if (sm.userData.__baseTransparent === undefined) return;
       const baseTrans = Boolean(sm.userData.__baseTransparent);
       const baseOp = typeof sm.userData.__baseOpacity === 'number' ? sm.userData.__baseOpacity : 1;
       const baseDepthWrite = sm.userData.__baseDepthWrite !== false;
-      const nextTrans = baseTrans || targetOpacity < 0.99;
-      const nextDepthWrite = forceNoDepthWrite ? false : baseDepthWrite;
-      if (sm.transparent !== nextTrans || sm.depthWrite !== nextDepthWrite) {
-        sm.transparent = nextTrans;
-        sm.depthWrite = nextDepthWrite;
+      if (sm.transparent !== baseTrans || sm.depthWrite !== baseDepthWrite) {
+        sm.transparent = baseTrans;
+        sm.depthWrite = baseDepthWrite;
         sm.needsUpdate = true;
       }
+      sm.opacity = baseOp;
+      if (sm.color && typeof sm.userData.__baseColor === 'number') sm.color.setHex(sm.userData.__baseColor);
+      if (sm.emissive && typeof sm.userData.__baseEmissive === 'number') sm.emissive.setHex(sm.userData.__baseEmissive);
+      if (typeof sm.userData.__baseEmissiveInt === 'number') sm.emissiveIntensity = sm.userData.__baseEmissiveInt;
+    };
+
+    const applyGhost = (m: Material | null | undefined, targetOpacity: number): void => {
+      if (!m || seen.has(m)) return;
+      seen.add(m);
+      const sm = m as MeshStandardMaterial;
+      saveBase(sm);
+      if (!isXRay) {
+        restoreBase(sm);
+        return;
+      }
+      if (!sm.transparent || sm.depthWrite) {
+        sm.transparent = true;
+        sm.depthWrite = false;
+        sm.needsUpdate = true;
+      }
+      const baseOp = typeof sm.userData.__baseOpacity === 'number' ? sm.userData.__baseOpacity : 1;
       sm.opacity = Math.min(baseOp, targetOpacity);
     };
 
-    // 1. Deformable body panels: ghost exterior shell, keep engine/radiator/underbody solid
+    const applyMechXRay = (m: Material | null | undefined, cat: string): void => {
+      if (!m || seen.has(m)) return;
+      seen.add(m);
+      const sm = m as MeshStandardMaterial;
+      saveBase(sm);
+      if (!isXRay) {
+        restoreBase(sm);
+        return;
+      }
+      const pal = XRAY_PALETTE[cat] ?? XRAY_PALETTE.chassis;
+      if (!sm.transparent || sm.depthWrite) {
+        sm.transparent = true;
+        sm.depthWrite = false;
+        sm.needsUpdate = true;
+      }
+      sm.opacity = pal.op;
+      if (sm.color) sm.color.setHex(pal.color);
+      if (sm.emissive) {
+        sm.emissive.setHex(pal.emissive);
+        sm.emissiveIntensity = pal.emInt;
+      }
+    };
+
+    // 1. Animated mechanical assemblies (struts, wishbones, tie rods, sway bar, driveshaft, half-shafts, exhaust)
+    for (let i = 0; i < this.animatedParts.length; i++) {
+      const ap = this.animatedParts[i];
+      const cat =
+        ap.kind === 'strut' ? 'strut'
+          : ap.kind === 'swayBar' ? 'sway'
+            : ap.kind === 'driveshaft' || ap.kind === 'halfShaft' ? 'drive'
+              : ap.kind === 'controlArm' || ap.kind === 'tieRod' || ap.kind === 'frontHub' ? 'arm'
+                : ap.kind === 'exhaust' ? 'exhaust'
+                  : null;
+      ap.group.traverse((o) => {
+        const mesh = o as Mesh;
+        if (!mesh.isMesh) return;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const m of mats) {
+          if (cat) applyMechXRay(m, cat);
+          else applyGhost(m, Math.min(0.22, clamped + 0.06));
+        }
+      });
+    }
+
+    // 2. Deformable body panels: color-code translucent mechanics, ghost exterior shell
     for (const part of this.src.parts) {
-      const keepSolid = this.isMechanicalPart(part.name, part.mesh);
+      const cat = this.getMechanicalCategory(part.name, part.mesh);
       const mats = Array.isArray(part.mesh.material) ? part.mesh.material : [part.mesh.material];
       for (const m of mats) {
-        applyMat(m, keepSolid ? 1.0 : clamped, isXRay && !keepSolid);
+        if (cat) applyMechXRay(m, cat);
+        else applyGhost(m, clamped);
       }
     }
 
-    // 1b. Rigid interior/chassis meshes: keep mechanical chassis/subframe solid, ghost seats/dashboard
+    // 3. Rigid interior/chassis meshes: color-code mechanical subframe/drivetrain, ghost seats/dashboard
     if (this.src.rigidMeshes) {
-      const interiorOp = isXRay ? Math.min(0.22, clamped + 0.06) : 1.0;
+      const interiorOp = isXRay ? Math.min(0.20, clamped + 0.06) : 1.0;
       for (let i = 0; i < this.src.rigidMeshes.length; i++) {
         const rm = this.src.rigidMeshes[i];
-        const keepSolid = this.isMechanicalPart(rm.name, rm);
+        const cat = this.getMechanicalCategory(rm.name, rm);
         const mats = Array.isArray(rm.material) ? rm.material : [rm.material];
         for (const m of mats) {
-          applyMat(m, keepSolid ? 1.0 : interiorOp, isXRay && !keepSolid);
+          if (cat) applyMechXRay(m, cat);
+          else applyGhost(m, interiorOp);
         }
       }
     }
 
-    // 2. Aero body kit & active spoiler: ghost with exterior body
+    // 4. Aero body kit & active spoiler: ghost with exterior body
     if (this.aeroKit) {
       for (let i = 0; i < this.aeroKit.parts.length; i++) {
         const mesh = this.aeroKit.parts[i].mesh;
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        for (const m of mats) applyMat(m, clamped, isXRay);
+        for (const m of mats) applyGhost(m, clamped);
       }
     }
     if (this.spoilerGroup) {
@@ -6055,19 +6142,22 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const mesh = o as Mesh;
         if (!mesh.isMesh) return;
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        for (const m of mats) applyMat(m, clamped, isXRay);
+        for (const m of mats) applyGhost(m, clamped);
       });
     }
 
-    // 3. Outer wheel shells: softly ghost in X-Ray (0.34) so struts, wishbones & tie rods are visible from the side
-    const wheelOp = isXRay ? 0.34 : 1.0;
+    // 5. Outer wheel shells: softly ghost in X-Ray (0.30) while highlighting brake discs/calipers
+    const wheelOp = isXRay ? 0.30 : 1.0;
     for (let w = 0; w < this.wheels.length; w++) {
       this.wheels[w].spinner.traverse((o) => {
         const mesh = o as Mesh;
         if (!mesh.isMesh) return;
-        const keepSolid = /disc|rotor|caliper|brake/i.test(mesh.name);
+        const isBrake = /disc|rotor|caliper|brake/i.test(mesh.name);
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-        for (const m of mats) applyMat(m, keepSolid ? 1.0 : wheelOp, isXRay && !keepSolid);
+        for (const m of mats) {
+          if (isBrake) applyMechXRay(m, 'strut');
+          else applyGhost(m, wheelOp);
+        }
       });
     }
   }
@@ -7799,19 +7889,18 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     for (const cm of procSusp.chassisMeshes) rigidMeshes.push(cm);
   }
 
-  // Isolate materials on all mechanical meshes (engine, chassis, subframe, suspension, driveshaft, exhaust)
-  // so X-Ray transparency on exterior panels NEVER leaks through shared GLB materials!
-  const mechMatClones = new Map<Material, Material>();
-  const isolateMechanicalMaterial = (mesh: Mesh): void => {
+  // Isolate materials per mechanical category (strut, arm, sway, drive, engine, exhaust, chassis)
+  // so each system gets its own bright color-coded translucent X-Ray tint without leaking to body paint!
+  const mechMatClones = new Map<string, Material>();
+  const isolateMechanicalMaterial = (mesh: Mesh, category: string): void => {
     mesh.userData.isMechanical = true;
+    mesh.userData.mechCategory = category;
     const cloneOne = (m: Material): Material => {
-      let c = mechMatClones.get(m);
+      const key = `${category}_${m.uuid}`;
+      let c = mechMatClones.get(key);
       if (!c) {
         c = m.clone();
-        c.transparent = false;
-        c.opacity = 1.0;
-        c.depthWrite = true;
-        mechMatClones.set(m, c);
+        mechMatClones.set(key, c);
       }
       return c;
     };
@@ -7822,13 +7911,29 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     }
   };
   for (let i = 0; i < parts.length; i++) {
-    if (parts[i].mesh.userData.isMechanical) isolateMechanicalMaterial(parts[i].mesh);
+    if (!parts[i].mesh.userData.isMechanical) continue;
+    const n = parts[i].name;
+    const cat = /engine|motor|header|turbo|radiator|intercooler|oilcooler|intake/i.test(n)
+      ? 'engine'
+      : /exhaust|muffler|tailpipe/i.test(n)
+        ? 'exhaust'
+        : /driveshaft|halfshaft|axle|diff|trans|gearbox/i.test(n)
+          ? 'drive'
+          : 'chassis';
+    isolateMechanicalMaterial(parts[i].mesh, cat);
   }
   for (let i = 0; i < animatedParts.length; i++) {
     const kind = animatedParts[i].kind;
-    if (kind === 'strut' || kind === 'controlArm' || kind === 'tieRod' || kind === 'frontHub' || kind === 'swayBar' || kind === 'driveshaft' || kind === 'halfShaft' || kind === 'exhaust') {
+    const cat =
+      kind === 'strut' ? 'strut'
+        : kind === 'swayBar' ? 'sway'
+          : kind === 'driveshaft' || kind === 'halfShaft' ? 'drive'
+            : kind === 'controlArm' || kind === 'tieRod' || kind === 'frontHub' ? 'arm'
+              : kind === 'exhaust' ? 'exhaust'
+                : null;
+    if (cat) {
       animatedParts[i].group.traverse((o) => {
-        if ((o as Mesh).isMesh) isolateMechanicalMaterial(o as Mesh);
+        if ((o as Mesh).isMesh) isolateMechanicalMaterial(o as Mesh, cat);
       });
     }
   }
