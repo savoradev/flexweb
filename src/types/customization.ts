@@ -131,7 +131,7 @@ export interface PaintPreset {
 }
 
 export const PAINT_PRESETS: PaintPreset[] = [
-  { name: 'Papaya Orange', hex: '#e06a10', finish: 'metallic' },
+  { name: 'Papaya Orange', hex: '#ff8000', finish: 'metallic' },
   { name: 'Iridium Silver', hex: '#8e969d', finish: 'metallic' },
   { name: 'Obsidian Black', hex: '#181b1f', finish: 'gloss' },
   { name: 'Frozen Brooklyn Grey', hex: '#6b7280', finish: 'matte' },
@@ -411,6 +411,26 @@ export function cloneCustomization(cfg: VehicleCustomization): VehicleCustomizat
   };
 }
 
+/**
+ * Single source of truth for a car's stock paint. The McLaren P1 ships in
+ * Papaya Orange (#FF8000) so preset name, displayed hex and mesh colour agree
+ * out of the box; other cars keep their declared paint or Iridium Silver.
+ */
+export function getDefaultPaintHex(car: { id?: string; name?: string; paint?: number } | string): string {
+  if (typeof car !== 'string' && car.paint !== undefined) {
+    return `#${car.paint.toString(16).padStart(6, '0')}`;
+  }
+  const key = typeof car === 'string' ? car : `${car.id ?? ''} ${car.name ?? ''}`;
+  if (/mclaren|\bp1\b/i.test(key)) return '#ff8000';
+  return '#8e969d';
+}
+
+/** Display name of the paint preset matching a hex, or 'Custom' when none matches. */
+export function getPaintPresetName(hex: string): string {
+  const norm = hex.trim().toLowerCase();
+  return PAINT_PRESETS.find((p) => p.hex.toLowerCase() === norm)?.name ?? 'Custom';
+}
+
 export function createDefaultCustomization(defaultHex = '#8e969d'): VehicleCustomization {
   return {
     paint: {
@@ -549,8 +569,11 @@ export function loadVehicleCustomization(carId: string, fallbackHex = '#8e969d')
   const store = readJsonStorage<Record<string, Partial<VehicleCustomization>>>(ACTIVE_CUSTOM_STORAGE_KEY);
   const saved = store?.[carId];
   if (!saved) return def;
+  const savedPaint = { ...(saved.paint ?? {}) };
+  // Migrate the pre-fix Papaya Orange value so name/hex/mesh stay in sync.
+  if (savedPaint.colorHex?.toLowerCase() === '#e06a10') savedPaint.colorHex = '#ff8000';
   return {
-    paint: { ...def.paint, ...(saved.paint ?? {}) },
+    paint: { ...def.paint, ...savedPaint },
     livery: {
       ...def.livery,
       ...(saved.livery ?? {}),

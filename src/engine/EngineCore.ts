@@ -25,7 +25,7 @@ import { loadSavedCarBuffer, saveUploadedCarGLB, setLastSelectedCarId } from './
 import type { SkinningWorkerPartInput, SkinningWorkerRequest, SkinningWorkerResponse } from './skinningWorker';
 import { BEAM_BROKEN } from './SoftBodySolver';
 import type { SimulatorSettings } from '../types/settings';
-import { loadVehicleCustomization, type VehicleCustomization } from '../types/customization';
+import { getDefaultPaintHex, loadVehicleCustomization, type VehicleCustomization } from '../types/customization';
 import { AudioSurfaceType, SoundEngine } from './SoundEngine';
 import { ReplayRecorder, type ReplayUIState } from './ReplayRecorder';
 export type { ReplayUIState };
@@ -279,6 +279,10 @@ export class EngineCore {
   /** Zero-cost weather hook (0 = Off: skips all weather/rain updates & shader work). */
   private readonly rain: RainWeatherSystem;
   readonly replay: ReplayRecorder;
+  // Anchor of the held (post-Repair/Respawn) replay: recording resumes once
+  // the car moves > 1.5 m from here or exceeds 5 km/h.
+  private replayHoldAnchorX = 0;
+  private replayHoldAnchorZ = 0;
   private readonly writeReplayWheelsBound = (out: Float32Array, off: number) => this.vehicle.writeReplayWheels(out, off);
   private readonly applyReplayWheelsBound = (buf: Float32Array, off: number) => this.vehicle.applyReplayWheels(buf, off);
   private readonly applyReplayWheelsLerpBound = (buf: Float32Array, off0: number, off1: number, t: number) =>
@@ -369,7 +373,9 @@ export class EngineCore {
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
-    this.camera = new PerspectiveCamera(54, w / h, 0.35, 3600);
+    const initialNear =
+      this.cameraMode === 'interior' || this.cameraMode === 'hood' || this.cameraMode === 'bumper' ? 0.08 : 0.35;
+    this.camera = new PerspectiveCamera(54, w / h, initialNear, 3600);
 
     const dpr = window.devicePixelRatio || 1;
     this.renderer = new WebGLRenderer({
@@ -1046,6 +1052,15 @@ export class EngineCore {
       this.stepExtraVehicles(dt);
     }
     if (!this.menuDemoMode) {
+      if (this.replay.isHeld) {
+        const F = this.vehicle.getFrame();
+        const dx = F[0] - this.replayHoldAnchorX;
+        const dz = F[2] - this.replayHoldAnchorZ;
+        if (dx * dx + dz * dz > 2.25 || this.vehicle.telemetry.speedKmh > 5) {
+          // New drive/crash started: drop the held crash and record fresh.
+          this.replay.clear();
+        }
+      }
       const S = this.vehicle.solver;
       const brkNow = Math.max(this.vehicle.input.brake, this.vehicle.input.handbrake);
       this.replay.record(
@@ -1981,7 +1996,8 @@ export class EngineCore {
     let cfg = this.customizationByCar[carId];
     if (!cfg) {
       const legacyHex = this.paintByCar[carId] ?? fallbackPaintHex;
-      const fallbackStr = legacyHex !== undefined ? `#${legacyHex.toString(16).padStart(6, '0')}` : '#8e969d';
+      const fallbackStr =
+        legacyHex !== undefined ? `#${legacyHex.toString(16).padStart(6, '0')}` : getDefaultPaintHex(carId);
       cfg = loadVehicleCustomization(carId, fallbackStr);
       this.customizationByCar[carId] = cfg;
     }
@@ -2321,10 +2337,16 @@ export class EngineCore {
     if (this.cameraMode === 'interior') {
       const P = this.vehicle.profile;
       const Xx = F[3], Xy = F[4], Xz = F[5];
-      // Left-hand driver seat eye position inside cabin looking forward over dash & steering wheel
-      const ix = 0.36;
-      const iz = P.cowlZ - 0.56;
-      const iy = Math.min(P.topY(iz) - 0.16, P.beltY(iz) + 0.19);
+      // Left-hand driver seat eye position inside cabin looking forward over dash & steering wheel.
+      // Eye sits further back/centred than before so the A-pillar no longer fills
+      // the frame, with a fixed cockpit FOV (chase FOV is speed-dependent).
+      if (Math.abs(this.camera.fov - 68) > 0.06) {
+        this.camera.fov = 68;
+        this.camera.updateProjectionMatrix();
+      }
+      const ix = 0.32;
+      const iz = P.cowlZ - 0.74;
+      const iy = Math.min(P.topY(iz) - 0.14, P.beltY(iz) + 0.21);
       this.camera.position.set(
         ox + Xx * ix + Yx * iy + Zx * iz,
         oy + Xy * ix + Yy * iy + Zy * iz,
@@ -2332,9 +2354,9 @@ export class EngineCore {
       );
       this.camera.up.set(Yx, Yy, Yz);
       this.camera.lookAt(
-        ox + Xx * (ix * 0.65) + Yx * (iy - 0.08) + Zx * (iz + 8.0),
-        oy + Xy * (ix * 0.65) + Yy * (iy - 0.08) + Zy * (iz + 8.0),
-        oz + Xz * (ix * 0.65) + Yz * (iy - 0.08) + Zz * (iz + 8.0),
+        ox + Xx * (ix * 0.65) + Yx * (iy - 0.14) + Zx * (iz + 8.0),
+        oy + Xy * (ix * 0.65) + Yy * (iy - 0.14) + Zy * (iz + 8.0),
+        oz + Xz * (ix * 0.65) + Yz * (iy - 0.14) + Zz * (iz + 8.0),
       );
       return;
     }
@@ -2646,12 +2668,25 @@ export class EngineCore {
 
   setCameraMode(mode: CameraMode): void {
     if (mode === 'freecam' && this.cameraMode !== 'freecam') {
-      this.freeCamPos.copy(this.camera.position);
       this.freeCamVel.set(0, 0, 0);
-      const dir = Scratch.v0;
-      this.camera.getWorldDirection(dir);
-      this.freeCamYaw = Math.atan2(dir.x, dir.z);
-      this.freeCamPitch = Math.max(-1.42, Math.min(1.42, Math.asin(Math.max(-1, Math.min(1, dir.y)))));
+      if (this.cameraMode === 'interior' || this.cameraMode === 'hood' || this.cameraMode === 'bumper') {
+        // Starting from an on-car eye point would leave the Free Cam inside the
+        // bodywork with an identical image: pull it outside, behind/above the
+        // car, looking at it, so the viewpoint visibly changes.
+        const F = this.vehicle.getFrame();
+        this.freeCamPos.set(F[0] - F[9] * 6.2, F[1] + 2.1, F[2] - F[11] * 6.2);
+        const dx = F[0] - this.freeCamPos.x;
+        const dy = F[1] + 0.85 - this.freeCamPos.y;
+        const dz = F[2] - this.freeCamPos.z;
+        this.freeCamYaw = Math.atan2(dx, dz);
+        this.freeCamPitch = Math.atan2(dy, Math.hypot(dx, dz));
+      } else {
+        this.freeCamPos.copy(this.camera.position);
+        const dir = Scratch.v0;
+        this.camera.getWorldDirection(dir);
+        this.freeCamYaw = Math.atan2(dir.x, dir.z);
+        this.freeCamPitch = Math.max(-1.42, Math.min(1.42, Math.asin(Math.max(-1, Math.min(1, dir.y)))));
+      }
     } else if (mode !== 'freecam') {
       this.freeCamFwd = 0;
       this.freeCamRight = 0;
@@ -2659,6 +2694,14 @@ export class EngineCore {
       this.freeCamFast = false;
     }
     this.cameraMode = mode;
+    // On-car cameras sit centimetres from bodywork: a 0.35 m near plane clips
+    // the steering wheel/dash. Tighten it only for those modes (far stays
+    // 3600 m, so keep 0.08 m to limit distant z-fighting).
+    const near = mode === 'interior' || mode === 'hood' || mode === 'bumper' ? 0.08 : 0.35;
+    if (this.camera.near !== near) {
+      this.camera.near = near;
+      this.camera.updateProjectionMatrix();
+    }
     if (mode !== 'freecam') {
       writePersistedSettings({ cameraMode: mode });
     }
@@ -2683,9 +2726,10 @@ export class EngineCore {
   // ================================================================ actions
 
   /** Fast < 2 ms reset using pre-cached baseline typed arrays. */
-  reset(x = 0, z = 0, yaw = 0, speedKmh = 0, lateral = false): void {
+  reset(x = 0, z = 0, yaw = 0, speedKmh = 0, lateral = false, keepReplay = false): void {
     const t0 = performance.now();
-    this.replay.clear();
+    if (keepReplay) this.replay.hold();
+    else this.replay.clear();
     this.vehicle.replayBrakeOverride = -1;
     this.arena.resetDynamic();
     this.rain.reset();
@@ -2694,6 +2738,8 @@ export class EngineCore {
     this.vehicle.spawn(x, z, yaw, speedKmh / 3.6, lateral);
     if (speedKmh > 0 && !lateral) this.vehicle.autopilotSpeed = speedKmh / 3.6;
     const F = this.vehicle.getFrame();
+    this.replayHoldAnchorX = F[0];
+    this.replayHoldAnchorZ = F[2];
     this.camPos.set(F[0] - F[9] * 6.2, F[1] + 2.1, F[2] - F[11] * 6.2);
     this.camLook.set(F[0], F[1] + 0.85, F[2]);
     this.camVel.set(0, 0, 0);
@@ -2712,7 +2758,9 @@ export class EngineCore {
     if (this.replay.active) {
       this.exitReplay();
     }
-    this.replay.clear();
+    // Keep the crash replay available after repairing; recording resumes
+    // automatically once the car drives off (see step()).
+    this.replay.hold();
     this.vehicle.replayBrakeOverride = -1;
     const F = this.vehicle.getFrame();
     const baseX = F[0];
@@ -2788,6 +2836,8 @@ export class EngineCore {
 
     this.vehicle.headlightsOn = this.headlightsOn;
     this.vehicle.spawn(safeX, safeZ, yaw, 0, false);
+    this.replayHoldAnchorX = safeX;
+    this.replayHoldAnchorZ = safeZ;
     this.lastShadowX = Number.NaN;
     if (this.showLattice) this.updateLatticeOverlay();
     this.renderDirty = true;

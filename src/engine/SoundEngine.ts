@@ -1,11 +1,16 @@
 import type { VehicleTelemetry } from './SoftBodyVehicle';
+import { ApexEngineSound, type ApexProfileId } from './ApexEngineSound';
 
-export type EngineSoundProfileId = 'bmw_s55' | 'mclaren_p1' | 'gts_v8';
+export type EngineSoundProfileId = 'bmw_s55' | 'bmw_s58' | 'mclaren_p1' | 'gts_v8';
 export type AudioSurfaceType = 'asphalt' | 'dirt' | 'sand' | 'snow';
 
 interface EngineAcousticProfile {
   id: EngineSoundProfileId;
   redlineRpm: number;
+  /** Idle speed (Apex Acoustic Lab profile) — floor for the synthesized RPM. */
+  idleRpm: number;
+  /** Peak boost in bar (Apex profile); 0 = naturally aspirated. Scales turbo layer. */
+  maxBoostBar: number;
   /**
    * Harmonic multipliers relative to crankshaft RPS (RPM / 60).
    * For an inline-6 (S55): 3 firing pulses per crank rev => f0 = (rpm / 60) * 3.0.
@@ -38,55 +43,96 @@ interface EngineAcousticProfile {
 }
 
 const PROFILES: Record<EngineSoundProfileId, EngineAcousticProfile> = {
-  // BMW M4 ("Bavaria K4 GT") — S55 3.0L Twin-Turbo Inline-6:
-  // Authentic 3-pulses/rev inline-6 firing order (f0 = rpm/60 * 3), dual detuned sawtooth
-  // metallic rasp opening 280 Hz -> 2800 Hz under load, crisp twin-turbo spool > 2800 RPM,
-  // pneumatic BOV flutter on sharp throttle lift, and raw off-throttle exhaust burbles/pops.
+  // BMW M4 F82 / M3 F80 — S55 3.0L Twin-Turbo Inline-6.
+  // Parameters adapted from the Apex Acoustic Lab "F80" profile (idle 850,
+  // redline 7400, maxBoost 1.35 bar, exhaust lp 780->2250 Hz, f1 peak
+  // 215 Hz/+6.4 dB, downshift popChance 0.86) into this engine's oscillator
+  // graph: 3 firing pulses/rev (f0 = rpm/60 * 3), dual detuned sawtooth rasp,
+  // twin-turbo spool, BOV flutter and off-throttle burbles.
   bmw_s55: {
     id: 'bmw_s55',
-    redlineRpm: 7600,
+    redlineRpm: 7400,
+    idleRpm: 850,
+    maxBoostBar: 1.35,
     orders: [1.5, 3.0, 3.018, 6.0],
     mix: [0.44, 0.62, 0.56, 0.24],
     waves: ['triangle', 'sawtooth', 'sawtooth', 'triangle'],
-    lpMin: 280,
-    lpMax: 2800,
-    peakFreq: 340,
+    lpMin: 380,
+    lpMax: 2400,
+    peakFreq: 215,
     peakQ: 2.2,
-    peakGainDb: 7.5,
+    peakGainDb: 6.4,
     turboMinHz: 2200,
     turboMaxHz: 5600,
     turboWhistleGain: 0.036,
     turboNoiseGain: 0.068,
     hybridGain: 0.0,
-    popsIntensity: 1.0,
+    popsIntensity: 0.86,
     bovIntensity: 0.92,
     driveGain: 2.15,
   },
-  // McLaren P1 — M838TQ 3.8L Twin-Turbo Flat-Plane V8 + IPAS Hybrid
+  // BMW M4 Competition 2024 (G82) — S58 3.0L Twin-Turbo Inline-6.
+  // Adapted from the Apex Acoustic Lab "M4" profile (idle 820, redline 7200,
+  // maxBoost 1.75 bar, exhaust lp 680->1850 Hz stock, f1 peak 175 Hz/+6.8 dB,
+  // downshift popChance 0.72): same inline-6 order as the S55 but smoother /
+  // more muffled stock exhaust and stronger turbo layer.
+  bmw_s58: {
+    id: 'bmw_s58',
+    redlineRpm: 7200,
+    idleRpm: 820,
+    maxBoostBar: 1.75,
+    orders: [1.5, 3.0, 3.018, 6.0],
+    mix: [0.46, 0.60, 0.52, 0.20],
+    waves: ['triangle', 'sawtooth', 'sawtooth', 'triangle'],
+    lpMin: 360,
+    lpMax: 2100,
+    peakFreq: 175,
+    peakQ: 2.0,
+    peakGainDb: 6.8,
+    turboMinHz: 2000,
+    turboMaxHz: 5200,
+    turboWhistleGain: 0.032,
+    turboNoiseGain: 0.062,
+    hybridGain: 0.0,
+    popsIntensity: 0.72,
+    bovIntensity: 0.80,
+    driveGain: 2.0,
+  },
+  // McLaren P1 — M838TQ 3.8L Twin-Turbo Flat-Plane V8 + IPAS Hybrid.
+  // Adapted from the Apex Acoustic Lab "P1" profile (idle 950, redline 8300,
+  // maxBoost 1.45 bar + IPAS, exhaust lp 920->2950 Hz, f1 peak 245 Hz/+6.2 dB,
+  // downshift popChance 0.85).
   mclaren_p1: {
     id: 'mclaren_p1',
-    redlineRpm: 8500,
+    redlineRpm: 8300,
+    idleRpm: 950,
+    maxBoostBar: 1.45,
     orders: [2.0, 4.0, 4.02, 8.0],
     mix: [0.36, 0.58, 0.48, 0.22],
     waves: ['triangle', 'sawtooth', 'sawtooth', 'triangle'],
-    lpMin: 260,
-    lpMax: 2450,
-    peakFreq: 265,
+    lpMin: 420,
+    lpMax: 2900,
+    peakFreq: 245,
     peakQ: 2.0,
-    peakGainDb: 7.0,
+    peakGainDb: 6.2,
     turboMinHz: 2400,
     turboMaxHz: 6000,
     turboWhistleGain: 0.045,
     turboNoiseGain: 0.072,
     hybridGain: 0.024,
-    popsIntensity: 0.55,
+    popsIntensity: 0.85,
     bovIntensity: 0.95,
     driveGain: 1.95,
   },
-  // Built-in GT-S — Cross-Plane V8
+  // Generic cross-plane V8 fallback. Used for cars with no Apex Acoustic Lab
+  // profile — notably the Bavaria K4 GT and the Bugatti Chiron Top Edition
+  // (no exact profile exists for either in the Apex file, so no fake
+  // "Chiron W16" / SVJ / ZL1 sound is claimed).
   gts_v8: {
     id: 'gts_v8',
     redlineRpm: 7200,
+    idleRpm: 800,
+    maxBoostBar: 0,
     orders: [1.0, 2.0, 2.012, 4.0],
     mix: [0.46, 0.60, 0.46, 0.16],
     waves: ['triangle', 'sawtooth', 'sawtooth', 'triangle'],
@@ -159,7 +205,14 @@ export class SoundEngine {
   private shatterFilter: BiquadFilterNode | null = null;
   private shatterGain: GainNode | null = null;
 
-  private profile: EngineAcousticProfile = PROFILES.bmw_s55;
+  private profile: EngineAcousticProfile = PROFILES.gts_v8;
+  // Apex Acoustic Lab physical DSP voice (P1 / M4-S58 / F80-S55). When ready
+  // and a profile matches the car, it replaces the oscillator combustion
+  // layer below; BOV/pops/tires/crash layers stay. Null profile (Bavaria,
+  // Chiron, generic) = oscillator voice only.
+  private readonly apex = new ApexEngineSound();
+  private apexProfileId: ApexProfileId | null = null;
+  private apexBoostBar = 0;
   private enabled = true;
   private unlocked = false;
   private masterVol = 0.75;
@@ -220,14 +273,38 @@ export class SoundEngine {
     this.effectsBusGain?.gain.setTargetAtTime(this.effectsVol, t, 0.03);
   }
 
+  /**
+   * Apex Acoustic Lab mapping, by car name:
+   *  - McLaren P1                -> P1 profile (M838TQ + IPAS)
+   *  - BMW M4 Competition 2024   -> M4 profile (S58, G82)
+   *  - BMW M4 F82                -> F80 profile (S55)
+   *  - Bavaria K4 GT, Bugatti Chiron and anything else -> generic GT-S V8
+   *    fallback (no exact Apex profile exists for them).
+   * Order matters: specific matches run before the generic BMW rule, and the
+   * Bavaria/Chiron fallback runs before it too.
+   */
   setProfileFromCarName(name: string): void {
     let next: EngineAcousticProfile = PROFILES.gts_v8;
-    if (/solarix|x1|mclaren|p1|ferrari|lamborghini/i.test(name)) {
+    let apexId: ApexProfileId | null = null;
+    if (/solarix|x1|mclaren|\bp1\b/i.test(name)) {
       next = PROFILES.mclaren_p1;
-    } else if (/bavaria|k4|bmw|m4|csl|s55|s58/i.test(name)) {
+      apexId = 'P1';
+    } else if (/competition|g82|s58/i.test(name)) {
+      next = PROFILES.bmw_s58;
+      apexId = 'M4';
+    } else if (/f82|f80|s55/i.test(name)) {
       next = PROFILES.bmw_s55;
+      apexId = 'F80';
+    } else if (/bavaria|k4|bugatti|chiron/i.test(name)) {
+      next = PROFILES.gts_v8;
+      apexId = null;
+    } else if (/bmw|m4|csl/i.test(name)) {
+      next = PROFILES.bmw_s55;
+      apexId = 'F80';
     }
     this.profile = next;
+    this.apexProfileId = apexId;
+    this.apex.setProfile(apexId);
     this.applyProfileParams();
   }
 
@@ -306,6 +383,10 @@ export class SoundEngine {
     effectsBus.gain.value = this.effectsVol;
     effectsBus.connect(cabin);
     this.effectsBusGain = effectsBus;
+
+    // Apex physical DSP voice into the same engine bus (async worklet load;
+    // oscillator voice covers until ready / if worklet is blocked).
+    void this.apex.attach(ctx, engineBus);
 
     // 1. Layer 1 — Engine Combustion Bank -> Drive -> Asymmetric WaveShaper -> Resonant Peak -> Dynamic Lowpass
     const drive = ctx.createGain();
@@ -536,6 +617,9 @@ export class SoundEngine {
     const t = this.ctx.currentTime;
 
     if (paused || tel.mech?.engineStalled) {
+      if (this.apex.ready && this.apexProfileId) {
+        this.apex.update(tel.rpm, 0, 0, tel.speedKmh, false, interiorCamera, timeScale);
+      }
       this.engineOutGain?.gain.setTargetAtTime(0.0, t, 0.035);
       this.turboOscGain?.gain.setTargetAtTime(0.0, t, 0.035);
       this.turboNoiseGain?.gain.setTargetAtTime(0.0, t, 0.035);
@@ -550,7 +634,7 @@ export class SoundEngine {
 
     const P = this.profile;
     const clampedDt = Math.min(Math.max(dt, 0.004), 0.05);
-    const rawRpm = Math.max(750, Math.min(P.redlineRpm + 200, tel.rpm));
+    const rawRpm = Math.max(P.idleRpm - 100, Math.min(P.redlineRpm + 200, tel.rpm));
     const maxStep = Math.min(950, 13000 * clampedDt);
     const rpmDiff = rawRpm - this.smoothedRpm;
     this.smoothedRpm += Math.max(-maxStep, Math.min(maxStep, rpmDiff));
@@ -559,9 +643,28 @@ export class SoundEngine {
     const throttle = tel.throttle;
     const pitchScale = Math.max(0.35, Math.min(1.0, timeScale));
 
-    // Cabin acoustic muffling: warm muffled cockpit interior vs crisp open exterior chase camera
-    this.cabinFilter?.frequency.setTargetAtTime(interiorCamera ? 1450 : 18000, t, 0.06);
+    const apexActive = this.apex.ready && this.apexProfileId !== null;
 
+    // Cabin acoustic muffling: warm muffled cockpit interior vs crisp open exterior chase camera.
+    // When the Apex voice is active it applies its own per-profile cabin
+    // filter, so the shared one stays wide open to avoid double filtering.
+    this.cabinFilter?.frequency.setTargetAtTime(!apexActive && interiorCamera ? 1450 : 18000, t, 0.06);
+
+    if (apexActive) {
+      // Apex physical DSP replaces the oscillator combustion/turbo/hybrid
+      // layers. Boost is derived with the bench formula (telemetry has none):
+      // target = throttle * maxBoost * clamp((rpm-1300)/3600), spool 5.2/9.5.
+      const boostTarget =
+        throttle * P.maxBoostBar * Math.max(0, Math.min(1, (rpm - 1300) / 3600));
+      const spool = boostTarget > this.apexBoostBar ? 5.2 : 9.5;
+      this.apexBoostBar += (boostTarget - this.apexBoostBar) * Math.min(1, clampedDt * spool);
+      this.turboBoost = P.maxBoostBar > 0 ? this.apexBoostBar / P.maxBoostBar : 0;
+      this.apex.update(rpm, throttle, this.apexBoostBar, tel.speedKmh, true, interiorCamera, timeScale);
+      this.engineOutGain?.gain.setTargetAtTime(0.0, t, 0.03);
+      this.turboOscGain?.gain.setTargetAtTime(0.0, t, 0.03);
+      this.turboNoiseGain?.gain.setTargetAtTime(0.0, t, 0.03);
+      this.hybridGain?.gain.setTargetAtTime(0.0, t, 0.03);
+    } else {
     // Layer 1 — True Firing-Order Combustion Harmonics (S55 inline-6: f0 = (rpm / 60) * 3)
     const crankHz = (rpm / 60) * pitchScale;
     for (let i = 0; i < 4; i++) {
@@ -589,10 +692,11 @@ export class SoundEngine {
       const turboHz = (P.turboMinHz + (P.turboMaxHz - P.turboMinHz) * this.turboBoost) * pitchScale;
       this.turboOsc?.frequency.setTargetAtTime(turboHz, t, 0.03);
       this.turboOscBp?.frequency.setTargetAtTime(Math.min(6800, turboHz), t, 0.03);
-      this.turboOscGain?.gain.setTargetAtTime(P.turboWhistleGain * this.turboBoost * (0.35 + 0.65 * throttle), t, 0.03);
+      const boostScale = Math.min(1.25, P.maxBoostBar / 1.35);
+      this.turboOscGain?.gain.setTargetAtTime(P.turboWhistleGain * boostScale * this.turboBoost * (0.35 + 0.65 * throttle), t, 0.03);
 
       this.turboNoiseFilter?.frequency.setTargetAtTime(Math.min(6800, turboHz * 1.06), t, 0.03);
-      this.turboNoiseGain?.gain.setTargetAtTime(P.turboNoiseGain * this.turboBoost * (0.30 + 0.70 * throttle), t, 0.03);
+      this.turboNoiseGain?.gain.setTargetAtTime(P.turboNoiseGain * boostScale * this.turboBoost * (0.30 + 0.70 * throttle), t, 0.03);
     } else {
       this.turboOscGain?.gain.setTargetAtTime(0.0, t, 0.04);
       this.turboNoiseGain?.gain.setTargetAtTime(0.0, t, 0.04);
@@ -610,6 +714,7 @@ export class SoundEngine {
         this.hybridGain.gain.setTargetAtTime(0.0, t, 0.05);
       }
     }
+    } // end oscillator voice (non-Apex)
 
     // Track recent peak throttle (decays gently over ~0.25s) to detect crisp lift-off from >0.6 to <0.15
     if (throttle > this.peakThrottleRecent) {
@@ -638,7 +743,7 @@ export class SoundEngine {
         this.triggerBovFlutter(t, P.bovIntensity * Math.min(1, 0.45 + this.turboBoost * 0.75));
       }
       if (rpm > 3200 && P.popsIntensity > 0.15) {
-        const count = P.id === 'bmw_s55' ? 4 + (Math.abs(this.nextJitter()) > 0.45 ? 2 : 0) : 3;
+        const count = P.id === 'bmw_s55' || P.id === 'bmw_s58' ? 4 + (Math.abs(this.nextJitter()) > 0.45 ? 2 : 0) : 3;
         this.popsRemaining = count;
         this.popCooldown = 0.035;
       }
@@ -766,6 +871,7 @@ export class SoundEngine {
   }
 
   dispose(): void {
+    this.apex.dispose();
     try {
       for (const o of this.oscs) o.stop();
       this.turboOsc?.stop();
