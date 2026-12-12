@@ -652,10 +652,15 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.name = src.name;
     this.profile = src.profile;
     const P = this.profile;
-    const isMidRear = /solarix|x1|mclaren|p1|ferrari|lamborghini|mid.?engine/i.test(src.name);
+    // Rear/mid-engine layout (engine block, mass bias, weight share, damage
+    // zones): the Chiron's W16 sits behind the cabin, like the P1's V8.
+    const isMidRear = /solarix|x1|mclaren|p1|ferrari|lamborghini|bugatti|chiron|mid.?engine/i.test(src.name);
     const isMuscleCar = /vanguard|dominator|dodge|challenger|demon|hemi|hellcat/i.test(src.name);
-    this.baseRedlineRpm = isMidRear ? 8500 : isMuscleCar ? 6600 : 7200;
-    this.drivetrainRpmScale = isMidRear ? 3.85 : isMuscleCar ? 3.05 : 3.35;
+    // Redline/gearing stay with the high-revving mid-engine cars only: the
+    // Chiron W16 is not an 8500 rpm engine, so it keeps the standard values.
+    const isHighRevMidRear = /solarix|x1|mclaren|p1|ferrari|lamborghini|mid.?engine/i.test(src.name);
+    this.baseRedlineRpm = isHighRevMidRear ? 8500 : isMuscleCar ? 6600 : 7200;
+    this.drivetrainRpmScale = isHighRevMidRear ? 3.85 : isMuscleCar ? 3.05 : 3.35;
 
     // ------------------------------------------------------------ lattice
     const nodes: SolverBuildNode[] = [];
@@ -6353,6 +6358,44 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   });
   if (rawMeshes.length === 0) return createProceduralVehicleSource(name, paintColor ?? 0x8a9299);
 
+  // Drop stray outlier meshes before measuring the car: some Sketchfab exports
+  // park a tiny part metres away from the body (measured on the BMW M4
+  // Competition 2024 zip: one fender-lettering badge at x≈5.08 m, inflating
+  // the X bounds to 6.14 m vs a 4.84 m car — the fitter then rotated the car
+  // 90° and shrank it). A mesh whose bbox centre sits far beyond the bulk of
+  // the model (> 1.35× the 95th-percentile centre distance from the median
+  // centre) is authoring debris, not car. Verified against the M4
+  // Competition / Chiron / M4 F82 models: only the stray badge is dropped,
+  // every real panel (max legit distance ≈ p95×1.07) is kept.
+  if (rawMeshes.length >= 20) {
+    const centers = rawMeshes.map((r) => {
+      r.geo.computeBoundingBox();
+      const c = new Vector3();
+      r.geo.boundingBox?.getCenter(c);
+      return c;
+    });
+    const medianOf = (vals: number[]): number => {
+      const s = [...vals].sort((a, b) => a - b);
+      return s[Math.floor(s.length / 2)];
+    };
+    const med = new Vector3(
+      medianOf(centers.map((c) => c.x)),
+      medianOf(centers.map((c) => c.y)),
+      medianOf(centers.map((c) => c.z)),
+    );
+    const dists = centers.map((c) => c.distanceTo(med));
+    const sortedDists = [...dists].sort((a, b) => a - b);
+    const p95 = sortedDists[Math.min(sortedDists.length - 1, Math.floor(sortedDists.length * 0.95))];
+    const limit = p95 * 1.35;
+    if (limit > 0) {
+      const kept = rawMeshes.filter((_, i) => dists[i] <= limit);
+      if (kept.length >= 20 && kept.length < rawMeshes.length) {
+        rawMeshes.length = 0;
+        rawMeshes.push(...kept);
+      }
+    }
+  }
+
   // Compute exact vertex bounding box & guard against zero / NaN dimensions
   const totalBox = new Box3();
   for (const r of rawMeshes) {
@@ -6381,7 +6424,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   const rawLen = Math.max(size.x, size.z, 0.01);
   const rawH = Math.max(size.y, 0.01);
   const rawAspect = rawH / rawLen;
-  const isSupercar = /mclaren|p1|supercar|ferrari|lamborghini|porsche/i.test(name) || rawAspect < 0.275;
+  const isSupercar = /mclaren|p1|supercar|ferrari|lamborghini|porsche|bugatti|chiron/i.test(name) || rawAspect < 0.275;
 
   const targetLen = isSupercar ? 4.55 : 4.65;
   const scaleZ = targetLen / rawLen;
@@ -7877,7 +7920,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   // Bind pre-modeled 3D engine (e.g., BMW M4 F82 S55 block + headers) or procedural detailed 3D engine
   // directly into deformable `parts` (DeformGroup.Body, which skins to NODE_ENGINE + subframe/crumple nodes)
   // so the engine block, intake, turbos, and headers visibly crush, twist, and bend during crashes!
-  const isMidRearEngine = /solarix|x1|mclaren|p1|ferrari|lamborghini|mid.?engine/i.test(name);
+  const isMidRearEngine = /solarix|x1|mclaren|p1|ferrari|lamborghini|bugatti|chiron|mid.?engine/i.test(name);
   const hasPreModeledEngine = rawPreEngineEntries.length > 0 || bodyEntries.some((e) =>
     /(?:^|\/)(?:ARm4_)?(engine_i6|enginebay|header_i6|engine_block|motor)(?:[/_.]|$)/i.test(e.path),
   );

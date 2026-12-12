@@ -61,7 +61,7 @@ import {
 } from './types/customization';
 
 /** Vehicles removed from the game (filters stale saved selections / leftover public files). */
-const REMOVED_CAR_RE = /dodge|demon|challenger/i;
+const REMOVED_CAR_RE = /dodge|demon|challenger|public-bmw-m4-f82/i;
 
 const GITHUB_CAR_OPTIONS: CarOption[] = GITHUB_CARS.map((g) => ({
   id: g.id,

@@ -7,8 +7,9 @@
  * on the render/physics thread), followed by the bench's formant EQ +
  * dynamic load lowpass + cabin filter. Only the three profiles that match a
  * car in the game are wired: P1 (McLaren P1), M4 (BMW M4 Competition 2024 /
- * S58) and F80 (BMW M4 F82 / S55), stock exhaust (exhaustIdx 0), sport mode
- * openness. Cars without an Apex profile (Bavaria K4 GT, Bugatti Chiron...)
+ * S58) and F80 (S55, on the Bavaria K4 GT which uses the BMW M4 F82 model),
+ * stock exhaust (exhaustIdx 0), sport mode openness. Cars without an Apex
+ * profile (Bugatti Chiron...)
  * never reach this module: SoundEngine keeps its generic oscillator voice
  * for them (the DSP's fallback branch would otherwise sound like an S55).
  * If AudioWorklet is unavailable/blocked, attach() resolves false and

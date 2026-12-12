@@ -37,13 +37,8 @@ export const GITHUB_CARS: RemoteCarPreset[] = [
   },
   // Cars shipped in public/models/ — .zip archives are extracted in memory at
   // runtime by parseGltfFromZipBytes (fflate), so no extracted binary is committed.
-  {
-    id: 'public-bmw-m4-f82',
-    name: 'BMW M4 F82',
-    remoteUrls: [
-      '/models/bmw_m4_f82.glb',
-    ],
-  },
+  // (No standalone BMW M4 F82 entry: the Bavaria K4 GT above already uses the
+  // F82 model and carries its S55 sound — see SoundEngine.setProfileFromCarName.)
   {
     id: 'public-bmw-m4-competition-2024',
     name: 'BMW M4 Competition 2024',

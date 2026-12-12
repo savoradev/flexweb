@@ -125,9 +125,9 @@ const PROFILES: Record<EngineSoundProfileId, EngineAcousticProfile> = {
     driveGain: 1.95,
   },
   // Generic cross-plane V8 fallback. Used for cars with no Apex Acoustic Lab
-  // profile — notably the Bavaria K4 GT and the Bugatti Chiron Top Edition
-  // (no exact profile exists for either in the Apex file, so no fake
-  // "Chiron W16" / SVJ / ZL1 sound is claimed).
+  // profile — notably the Bugatti Chiron Top Edition (no exact profile
+  // exists for it in the Apex file, so no fake "Chiron W16" / SVJ / ZL1
+  // sound is claimed).
   gts_v8: {
     id: 'gts_v8',
     redlineRpm: 7200,
@@ -208,8 +208,8 @@ export class SoundEngine {
   private profile: EngineAcousticProfile = PROFILES.gts_v8;
   // Apex Acoustic Lab physical DSP voice (P1 / M4-S58 / F80-S55). When ready
   // and a profile matches the car, it replaces the oscillator combustion
-  // layer below; BOV/pops/tires/crash layers stay. Null profile (Bavaria,
-  // Chiron, generic) = oscillator voice only.
+  // layer below; BOV/pops/tires/crash layers stay. Null profile (Chiron,
+  // generic) = oscillator voice only.
   private readonly apex = new ApexEngineSound();
   private apexProfileId: ApexProfileId | null = null;
   private apexBoostBar = 0;
@@ -277,11 +277,12 @@ export class SoundEngine {
    * Apex Acoustic Lab mapping, by car name:
    *  - McLaren P1                -> P1 profile (M838TQ + IPAS)
    *  - BMW M4 Competition 2024   -> M4 profile (S58, G82)
-   *  - BMW M4 F82                -> F80 profile (S55)
-   *  - Bavaria K4 GT, Bugatti Chiron and anything else -> generic GT-S V8
-   *    fallback (no exact Apex profile exists for them).
+   *  - Bavaria K4 GT             -> F80 profile (S55): the Bavaria uses the
+   *    BMW M4 F82 model, and there is no standalone F82 car in the garage.
+   *  - Bugatti Chiron and anything else -> generic GT-S V8 fallback (no
+   *    exact Apex profile exists for it).
    * Order matters: specific matches run before the generic BMW rule, and the
-   * Bavaria/Chiron fallback runs before it too.
+   * Chiron fallback runs before it too.
    */
   setProfileFromCarName(name: string): void {
     let next: EngineAcousticProfile = PROFILES.gts_v8;
@@ -292,10 +293,10 @@ export class SoundEngine {
     } else if (/competition|g82|s58/i.test(name)) {
       next = PROFILES.bmw_s58;
       apexId = 'M4';
-    } else if (/f82|f80|s55/i.test(name)) {
+    } else if (/bavaria|k4|f82|f80|s55/i.test(name)) {
       next = PROFILES.bmw_s55;
       apexId = 'F80';
-    } else if (/bavaria|k4|bugatti|chiron/i.test(name)) {
+    } else if (/bugatti|chiron/i.test(name)) {
       next = PROFILES.gts_v8;
       apexId = null;
     } else if (/bmw|m4|csl/i.test(name)) {
