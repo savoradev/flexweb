@@ -60,6 +60,9 @@ export class ReplayRecorder {
   private writeHead = 0;
   private count = 0;
   private accumDt = 0;
+  // Held = recording frozen after Repair/Respawn so the crash replay stays
+  // available until the car actually drives off again (see EngineCore.step).
+  private held = false;
 
   // Playback state
   active = false;
@@ -100,6 +103,16 @@ export class ReplayRecorder {
     this.active = false;
     this.playing = false;
     this.playFrame = 0;
+    this.held = false;
+  }
+
+  /** Freeze the ring buffer (Repair/Respawn) without discarding the crash. */
+  hold(): void {
+    if (this.count >= 2) this.held = true;
+  }
+
+  get isHeld(): boolean {
+    return this.held;
   }
 
   /** Captures a snapshot at 30 Hz during live physics stepping (zero heap allocations). */
@@ -115,7 +128,7 @@ export class ReplayRecorder {
     brake = 0,
     writeParts?: (out: Uint8Array, offset: number) => void,
   ): void {
-    if (this.active) return;
+    if (this.active || this.held) return;
     this.ensureCapacity(nodeCount);
     this.accumDt += dt;
     if (this.accumDt < CAPTURE_DT) return;

@@ -53,6 +53,7 @@ import {
 } from './types/settings';
 import {
   createDefaultCustomization,
+  getDefaultPaintHex,
   loadVehicleCustomization,
   saveVehicleCustomization,
   setActivePresetId,
@@ -130,14 +131,11 @@ export function App(): React.ReactElement {
     const saved = getLastSelectedCarId();
     return saved && !saved.startsWith('builtin-') && !REMOVED_CAR_RE.test(saved) ? saved : GITHUB_CAR_OPTIONS[0].id;
   });
-  const [activeCustomization, setActiveCustomization] = useState<VehicleCustomization>(() =>
-    loadVehicleCustomization(
-      (() => {
-        const saved = getLastSelectedCarId();
-        return saved && !REMOVED_CAR_RE.test(saved) ? saved : GITHUB_CAR_OPTIONS[0].id;
-      })(),
-    ),
-  );
+  const [activeCustomization, setActiveCustomization] = useState<VehicleCustomization>(() => {
+    const saved = getLastSelectedCarId();
+    const id = saved && !REMOVED_CAR_RE.test(saved) ? saved : GITHUB_CAR_OPTIONS[0].id;
+    return loadVehicleCustomization(id, getDefaultPaintHex(id));
+  });
   const [showroomMassKg, setShowroomMassKg] = useState<number>(1540);
   const [showroomBaseMassKg, setShowroomBaseMassKg] = useState<number>(1540);
   const [stats, setStats] = useState<EngineStats | null>(null);
@@ -242,12 +240,21 @@ export function App(): React.ReactElement {
   };
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    document.addEventListener('fullscreenchange', onFsChange);
-    document.addEventListener('webkitfullscreenchange', onFsChange);
+    const syncFullscreen = () =>
+      setIsFullscreen(
+        Boolean(
+          document.fullscreenElement ??
+            (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement,
+        ),
+      );
+    syncFullscreen();
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    document.addEventListener('visibilitychange', syncFullscreen);
     return () => {
-      document.removeEventListener('fullscreenchange', onFsChange);
-      document.removeEventListener('webkitfullscreenchange', onFsChange);
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
+      document.removeEventListener('visibilitychange', syncFullscreen);
     };
   }, []);
 
@@ -371,8 +378,9 @@ export function App(): React.ReactElement {
     setChosenCarId(opt.id);
     setLastSelectedCarId(opt.id);
     if (eng.activeCarId === opt.id && !inFlightSelectRef.current) {
-      const cfg = loadVehicleCustomization(opt.id);
+      const cfg = loadVehicleCustomization(opt.id, getDefaultPaintHex(opt));
       setActiveCustomization(cfg);
+      eng.applyVehicleCustomization(cfg, opt.id);
       setShowroomBaseMassKg(Math.round(eng.vehicle.baseTotalMass));
       setShowroomMassKg(eng.getVehicleMassKg());
       captureCarThumb(opt.id);
@@ -396,7 +404,7 @@ export function App(): React.ReactElement {
           eng.applySettings(settingsRef.current);
           setHeadlightsOn(eng.getHeadlights());
           setStats(eng.collectStats());
-          const fallbackHex = opt.paint !== undefined ? `#${opt.paint.toString(16).padStart(6, '0')}` : '#8e969d';
+          const fallbackHex = getDefaultPaintHex(opt);
           const cfg = loadVehicleCustomization(opt.id, fallbackHex);
           setActiveCustomization(cfg);
           setShowroomBaseMassKg(Math.round(eng.vehicle.baseTotalMass));
@@ -453,17 +461,17 @@ export function App(): React.ReactElement {
     }
   }, [screen, returnScreen]);
 
-  // Automatic background crash showcase cycling BMW M4 CSL & McLaren P1 across the updated 2 km Proving Ground
+  // Automatic background crash showcase across the updated 2 km Proving Ground.
+  // The demo always drives the player's chosen car so the 3D model behind the
+  // main menu matches the "ACTIVE CHASSIS" label immediately after a garage
+  // change (variety comes from cycling crash zones, not from swapping cars).
   useEffect(() => {
     if (screen !== 'menu' && screen !== 'maps') return;
     let cancelled = false;
     let busy = false;
     let cycleIdx = 0;
-    const mclarenPublic = discoverPublicCars().find((c) => /mclaren/i.test(c.url));
-    const demoCars: CarOption[] = [
-      GITHUB_CAR_OPTIONS[0], // BMW M4 CSL
-      ...(mclarenPublic ? [{ id: mclarenPublic.id, name: mclarenPublic.name, url: mclarenPublic.url, bytes: mclarenPublic.bytes }] : []), // McLaren P1
-    ];
+    const chosen = carOptions.find((c) => c.id === chosenCarId) ?? GITHUB_CAR_OPTIONS[0];
+    const demoCars: CarOption[] = [chosen];
     const demoZoneIds = ['wall', 'double-press', 'offset', 'pendulums', 'pole', 'mega-canyon', 'small-overlap'];
 
     let phase: 'idle' | 'running' = 'idle';
@@ -586,10 +594,26 @@ export function App(): React.ReactElement {
       window.clearTimeout(startTimer);
       window.clearInterval(watcher);
     };
-  }, [screen, loadingState]);
+  }, [screen, loadingState, chosenCarId, carOptions]);
 
   const [headlightsOn, setHeadlightsOn] = useState(false);
   const [camDrawerOpen, setCamDrawerOpen] = useState(false);
+  const [cameraToast, setCameraToast] = useState<string | null>(null);
+  const cameraToastTimerRef = useRef<number | null>(null);
+
+  // Single entry point for camera changes (KeyC, Shift+C, CAM drawer):
+  // applies the mode, syncs HUD stats immediately and shows the camera
+  // name for 2 seconds.
+  const changeCamera = (mode: CameraMode) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    eng.setCameraMode(mode);
+    setStats(eng.collectStats());
+    const label = CAMERA_MODES.find((m) => m.id === mode)?.label ?? mode;
+    setCameraToast(mode === 'freecam' ? 'Free Cam — WASD + drag to look' : label);
+    if (cameraToastTimerRef.current !== null) window.clearTimeout(cameraToastTimerRef.current);
+    cameraToastTimerRef.current = window.setTimeout(() => setCameraToast(null), 2000);
+  };
   const clusterRef = useRef<MotorsportClusterHandle | null>(null);
   const wheelSvgRef = useRef<SVGSVGElement | null>(null);
   const brakeFaceRef = useRef<HTMLDivElement | null>(null);
@@ -757,7 +781,7 @@ export function App(): React.ReactElement {
           e.preventDefault();
           k.space = true; syncVehicleInputs(); break;
         case 'KeyR':
-          engine.reset(); break;
+          engine.reset(0, 0, 0, 0, false, true); break;
         case 'KeyL':
           setHeadlightsOn(engine.toggleHeadlights()); break;
         case 'KeyN':
@@ -783,10 +807,10 @@ export function App(): React.ReactElement {
           engine.setBodyOpacity(engine.bodyOpacity < 0.99 ? 1.0 : 0.14); break;
         case 'KeyC': {
           if (e.shiftKey) {
-            engine.setCameraMode(engine.cameraMode === 'freecam' ? 'chase' : 'freecam');
+            changeCamera(engine.cameraMode === 'freecam' ? 'chase' : 'freecam');
           } else {
             const idx = CAMERA_MODES.findIndex((m) => m.id === engine.cameraMode);
-            engine.setCameraMode(CAMERA_MODES[(idx + 1) % CAMERA_MODES.length].id);
+            changeCamera(CAMERA_MODES[(idx + 1) % CAMERA_MODES.length].id);
           }
           syncVehicleInputs();
           break;
@@ -1084,7 +1108,7 @@ export function App(): React.ReactElement {
       await handleSelectCar(targetCar);
     }
     if (targetCar) {
-      const fallbackHex = targetCar.paint !== undefined ? `#${targetCar.paint.toString(16).padStart(6, '0')}` : '#8e969d';
+      const fallbackHex = getDefaultPaintHex(targetCar);
       const cfg = loadVehicleCustomization(targetCar.id, fallbackHex);
       setActiveCustomization(cfg);
       if (eng) {
@@ -1111,7 +1135,7 @@ export function App(): React.ReactElement {
     const eng = engineRef.current;
     const carId = eng?.activeCarId || chosenCarId;
     const target = carOptions.find((c) => c.id === carId);
-    const fallbackHex = target?.paint !== undefined ? `#${target.paint.toString(16).padStart(6, '0')}` : '#8e969d';
+    const fallbackHex = target ? getDefaultPaintHex(target) : '#8e969d';
     setActivePresetId(carId, null);
     handleCustomizationChange(createDefaultCustomization(fallbackHex));
   };
@@ -1584,7 +1608,7 @@ export function App(): React.ReactElement {
                     type="button"
                     className="fx-alu-btn"
                     title="Respawn Vehicle (R)"
-                    onClick={() => engineRef.current?.reset()}
+                    onClick={() => engineRef.current?.reset(0, 0, 0, 0, false, true)}
                   >
                     <svg viewBox="0 0 16 16" className="fx-alu-ico" aria-hidden="true">
                       <path d="M13 8a5 5 0 1 1-1.4-3.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
@@ -1610,7 +1634,7 @@ export function App(): React.ReactElement {
                     id="toggle-headlights-btn"
                     type="button"
                     className={`fx-alu-btn compact ${headlightsOn ? 'active' : ''}`}
-                    title="Phares (L)"
+                    title="Headlights (L)"
                     onClick={() => {
                       const eng = engineRef.current;
                       if (!eng) return;
@@ -1663,7 +1687,7 @@ export function App(): React.ReactElement {
                       role="menuitem"
                       className={`fx-cam-item ${isActive ? 'active' : ''}`}
                       onClick={() => {
-                        engineRef.current?.setCameraMode(m.id);
+                        changeCamera(m.id);
                         setCamDrawerOpen(false);
                       }}
                     >
@@ -1675,6 +1699,12 @@ export function App(): React.ReactElement {
               </div>
             )}
           </header>
+
+          {cameraToast && (
+            <div className="fx-camera-toast" role="status" aria-live="polite">
+              {cameraToast}
+            </div>
+          )}
 
           {/* Instant Crash Replay Timeline Bar */}
           {stats?.replay?.active && (

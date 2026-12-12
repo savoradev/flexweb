@@ -35,6 +35,29 @@ export const GITHUB_CARS: RemoteCarPreset[] = [
       '/models/bmw_m4_f82.glb',
     ],
   },
+  // Cars shipped in public/models/ — .zip archives are extracted in memory at
+  // runtime by parseGltfFromZipBytes (fflate), so no extracted binary is committed.
+  {
+    id: 'public-bmw-m4-f82',
+    name: 'BMW M4 F82',
+    remoteUrls: [
+      '/models/bmw_m4_f82.glb',
+    ],
+  },
+  {
+    id: 'public-bmw-m4-competition-2024',
+    name: 'BMW M4 Competition 2024',
+    remoteUrls: [
+      '/models/2024_bmw_m4_coupe_competition.zip',
+    ],
+  },
+  {
+    id: 'public-bugatti-chiron',
+    name: 'Bugatti Chiron Top Edition',
+    remoteUrls: [
+      '/models/bugatti_chiron_top_edition.zip',
+    ],
+  },
 ];
 
 // ================================================================ Persistent IndexedDB + localStorage Cache
