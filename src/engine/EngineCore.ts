@@ -650,6 +650,9 @@ export class EngineCore {
     this.snapChaseCamToVehicle();
     this.anchorFreeCamToVehicle();
     this.mobileReflBaked = false;
+    // Every map switch re-applies lighting/fog for the new map (a custom mod
+    // loaded after the snow valley used to keep the snow fog density).
+    this.applyLightingMood(this.rain.intensity);
     this.renderDirty = true;
   }
 
@@ -2061,7 +2064,7 @@ export class EngineCore {
     } else {
       const snowWorld = this.activeMapId === SNOW_MAP_ID;
       const targetFar = this.isMobilePhone
-        ? (snowWorld ? 2600 : 1600)
+        ? (snowWorld ? 3400 : 1600) // > sky-dome radius 3000
         : this.constrained
           ? Math.min(snowWorld ? 5200 : 3500, Math.max(this.currentSettings?.drawDistance ?? 3500, snowWorld ? 5200 : 0))
           : Math.max(snowWorld ? 6800 : 2200, Math.min(6800, this.currentSettings?.drawDistance ?? 3600));
@@ -2186,7 +2189,7 @@ export class EngineCore {
     if (!this.overheadMapMode) {
       const snowWorld = this.activeMapId === SNOW_MAP_ID;
       this.camera.far = this.isMobilePhone
-        ? (snowWorld ? 2600 : 1600)
+        ? (snowWorld ? 3400 : 1600) // > sky-dome radius 3000
         : this.constrained
           ? Math.min(snowWorld ? 5200 : 3500, Math.max(s.drawDistance || 3500, snowWorld ? 5200 : 0))
           : Math.max(snowWorld ? 6800 : 2200, Math.min(6800, s.drawDistance || 3600));
@@ -3718,7 +3721,8 @@ export class EngineCore {
         if (this.lastPinchDist > 10 && distNow > 10) {
           const ratio = this.lastPinchDist / distNow;
           if (this.overheadMapMode) {
-            this.mapZoomY = Math.max(140, Math.min(3800, this.mapZoomY * ratio));
+            const maxZoom = this.activeMapId === SNOW_MAP_ID ? 7600 : 3800;
+            this.mapZoomY = Math.max(140, Math.min(maxZoom, this.mapZoomY * ratio));
           } else {
             const minD = this.showroomMode ? 2.6 : 3.2;
             const maxD = this.showroomMode ? 9.5 : 16;
@@ -3765,8 +3769,9 @@ export class EngineCore {
       this.lastPtrY = e.clientY;
       if (this.overheadMapMode) {
         const panScale = this.mapZoomY * 0.0014;
-        this.mapPanX = Math.max(-1000, Math.min(1000, this.mapPanX + dx * panScale));
-        this.mapPanZ = Math.max(-1000, Math.min(1000, this.mapPanZ + dy * panScale));
+        const panLimit = this.activeMapId === SNOW_MAP_ID ? 2600 : 1000;
+        this.mapPanX = Math.max(-panLimit, Math.min(panLimit, this.mapPanX + dx * panScale));
+        this.mapPanZ = Math.max(-panLimit, Math.min(panLimit, this.mapPanZ + dy * panScale));
         this.renderDirty = true;
         return;
       }
@@ -3796,7 +3801,8 @@ export class EngineCore {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       if (this.overheadMapMode) {
-        this.mapZoomY = Math.max(140, Math.min(3800, this.mapZoomY + e.deltaY * 1.1));
+        const maxZoom = this.activeMapId === SNOW_MAP_ID ? 7600 : 3800;
+        this.mapZoomY = Math.max(140, Math.min(maxZoom, this.mapZoomY + e.deltaY * 1.1));
         this.renderDirty = true;
         return;
       }

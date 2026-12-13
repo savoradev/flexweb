@@ -32,10 +32,7 @@ import { BOX_STRIDE, GroundSample } from './SoftBodySolver';
 import { SpatialBoundsItem, SpatialHashGrid } from './SpatialHashGrid';
 import type { ArenaMapZone } from './CrashArena';
 import type { LoadedModMap } from './ModMapLoader';
-import {
-  getWeatheredAsphaltTextures,
-  isSharedTextureFactoryTexture,
-} from './TextureFactory';
+import { isSharedTextureFactoryTexture } from './TextureFactory';
 
 /**
  * SnowMountainArena ("Alpine Snow Valley")
@@ -81,7 +78,7 @@ const ASPHALT_SEGMENTS: ReadonlyArray<readonly [number, number, number, number, 
   [940, -780, 940, -460, 4.6],
   [620, -740, 940, -740, 4.2],
   [620, -500, 940, -500, 4.2],
-  [-420, 430, -745, 640, 5.0], // frozen-lake access road
+  [0, 430, -745, 640, 5.0], // frozen-lake access road (junction on central highway)
 ];
 
 // Packed-snow trails (mu ~0.68) linking every point of interest.
@@ -89,9 +86,11 @@ const PACKED_SEGMENTS: ReadonlyArray<readonly [number, number, number, number, n
   [0, -102, -480, -330, 3.4], // plaza -> powder field / west forest
   [-480, -330, -820, -520, 3.4],
   [-820, -520, -1150, -180, 3.2], // powder -> west pass
+  [-1150, -180, -1100, 119, 3.2], // ...reaching the east-west pass
   [-745, 640, -880, 735, 3.6], // lake shore
   [0, 620, 210, 800, 3.4], // highway -> snow ramp approach
-  [210, 800, 345, 905, 3.4],
+  [210, 800, 345, 845, 3.4],
+  [345, 845, 350, 960, 3.4], // straight packed run up the ramp face
   [345, 1010, 520, 1180, 3.2], // ramp landing -> north-east
   [780, -460, 1020, -60, 3.4], // village -> east forest
   [1020, -60, 1180, 520, 3.4],
@@ -99,8 +98,8 @@ const PACKED_SEGMENTS: ReadonlyArray<readonly [number, number, number, number, n
   [0, 1350, 620, 1280, 3.4], // north highway -> glacier
   [620, 1280, 1080, 1120, 3.4],
   [1080, 1120, 1245, 1030, 3.4],
-  [1380, -260, 1010, -560, 3.4], // ring east -> village
-  [-1380, 260, -1080, 560, 3.4], // ring west -> lake north shore
+  [1439, -271, 1010, -560, 3.4], // ring east (on the true ring axis) -> village
+  [-1449, 273, -1080, 560, 3.4], // ring west (on the true ring axis) -> lake north shore
   [-1080, 560, -960, 700, 3.4],
 ];
 
@@ -135,35 +134,46 @@ function alpineLoopDist(x: number, z: number): number {
   return Math.abs((rad - 1.0) * approxScale);
 }
 
-/** Distance to a segment, with a cheap AABB reject (groundAt runs per physics node). */
-function segDist(
-  x: number, z: number,
-  x1: number, z1: number, x2: number, z2: number,
-): number {
-  if (x < Math.min(x1, x2) - 14 || x > Math.max(x1, x2) + 14 ||
-      z < Math.min(z1, z2) - 14 || z > Math.max(z1, z2) + 14) return 99;
-  const dx = x2 - x1;
-  const dz = z2 - z1;
-  const len2 = dx * dx + dz * dz || 1;
-  let t = ((x - x1) * dx + (z - z1) * dz) / len2;
-  t = t < 0 ? 0 : t > 1 ? 1 : t;
-  const px = x1 + dx * t - x;
-  const pz = z1 + dz * t - z;
-  return Math.sqrt(px * px + pz * pz);
+const ROAD_PROFILE_SPAWN_LOW =
+  Math.sin(-102 * 0.0026) * 9.0 + Math.cos(102 * 0.0042) * 5.5;
+
+/** Longitudinal road profile: height varies along the road, never across it. */
+function roadProfileHeight(x: number, z: number): number {
+  const low =
+    Math.sin(x * 0.0035 + z * 0.0026) * 9.0 +
+    Math.cos(x * 0.0055 - z * 0.0042) * 5.5;
+  // Referenced to the spawn plaza so the plaza stays at ~0 m.
+  return (low - ROAD_PROFILE_SPAWN_LOW) * 0.34;
 }
 
-function segmentMask(
+let segBestX = 0;
+let segBestZ = 0;
+let segBestDist = 99;
+/** Mask of the closest segment; projection point left in segBestX/segBestZ. */
+function segmentBestMask(
   x: number, z: number,
   segs: ReadonlyArray<readonly [number, number, number, number, number]>,
 ): number {
   let w = 0;
+  segBestDist = 99;
   for (let i = 0; i < segs.length; i++) {
-    const s = segs[i];
-    const d = segDist(x, z, s[0], s[1], s[2], s[3]);
-    if (d < s[4] + 2.4) {
-      const m = 1 - smoothstep(s[4] - 0.6, s[4] + 1.8, d);
-      if (m > w) w = m;
-      if (w >= 0.999) break;
+    const sg = segs[i];
+    // Cheap AABB reject (groundAt runs per physics node); 32 m covers the
+    // widest corridor blend that consumes segBestDist.
+    if (x < Math.min(sg[0], sg[2]) - 32 || x > Math.max(sg[0], sg[2]) + 32 ||
+        z < Math.min(sg[1], sg[3]) - 32 || z > Math.max(sg[1], sg[3]) + 32) continue;
+    const dx = sg[2] - sg[0];
+    const dz = sg[3] - sg[1];
+    const len2 = dx * dx + dz * dz || 1;
+    let t = ((x - sg[0]) * dx + (z - sg[1]) * dz) / len2;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const px = sg[0] + dx * t;
+    const pz = sg[1] + dz * t;
+    const d = Math.hypot(px - x, pz - z);
+    if (d < segBestDist) { segBestDist = d; if (w === 0) { segBestX = px; segBestZ = pz; } }
+    if (d < sg[4] + 1.4) {
+      const m = 1 - smoothstep(sg[4] - 0.4, sg[4] + 0.9, d);
+      if (m > w) { w = m; segBestX = px; segBestZ = pz; }
     }
   }
   return w;
@@ -184,30 +194,40 @@ function ellipseMask(x: number, z: number, cx: number, cz: number, rx: number, r
 function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
   // 1. Central Valley Highway (x in [-6.5, 6.5], z in [-1700, 1700])
   const mainRoadDist = Math.max(Math.abs(x) - 6.2, Math.abs(z) - 1700);
-  const wMainRoad = 1 - smoothstep(0.0, 2.4, mainRoadDist);
+  const wMainRoad = 1 - smoothstep(0.0, 1.2, mainRoadDist);
 
   // 2. Winding East-West Mountain Pass (z = sin(x * 0.0042) * 120, x in [-1650, 1650])
   const ewCenterZ = Math.sin(x * 0.0042) * 120;
   const ewRoadDist = Math.max(Math.abs(z - ewCenterZ) - 5.4, Math.abs(x) - 1650);
-  const wEwRoad = 1 - smoothstep(0.0, 2.4, ewRoadDist);
+  const wEwRoad = 1 - smoothstep(0.0, 1.2, ewRoadDist);
 
   // 3. Giant Scenic Alpine Ring Road (width ~11.5 m, ~9.5 km loop)
   const loopD = alpineLoopDist(x, z);
-  const wLoopRoad = 1 - smoothstep(5.4, 7.8, loopD);
+  const wLoopRoad = 1 - smoothstep(5.4, 6.6, loopD);
 
   // 4. Flat Scenic Overlook / Start Plaza (x in [-24, 24], z in [-126, -78])
   const plazaDist = Math.max(Math.abs(x) - 22, Math.abs(z + 102) - 22);
-  const wPlaza = 1 - smoothstep(0.0, 3.0, plazaDist);
+  const wPlaza = 1 - smoothstep(0.0, 1.5, plazaDist);
 
-  const wAsphaltSeg = segmentMask(x, z, ASPHALT_SEGMENTS);
+  const wAsphaltSeg = segmentBestMask(x, z, ASPHALT_SEGMENTS);
+  const asphaltSegX = segBestX;
+  const asphaltSegZ = segBestZ;
+  const asphaltSegDist = segBestDist;
   const wRoad = clamp01(Math.max(wMainRoad, wEwRoad, wLoopRoad, wPlaza, wAsphaltSeg));
-  const wPacked = segmentMask(x, z, PACKED_SEGMENTS) * (1 - wRoad);
 
   // 5. Frozen Lake (blue ice) + smaller glacier ice sheet
   const wIce = clamp01(Math.max(
     ellipseMask(x, z, -950, 780, 350, 225, 0.10),
     ellipseMask(x, z, 1260, 1080, 190, 130, 0.16),
   )) * (1 - wRoad);
+
+  const wPackedRaw = segmentBestMask(x, z, PACKED_SEGMENTS);
+  const packedSegX = segBestX;
+  const packedSegZ = segBestZ;
+  const packedSegDist = segBestDist;
+  // Packed trails never override blue ice: where a trail reaches the lake /
+  // glacier sheet the surface IS ice (mu 0.13), not packed snow (mu 0.68).
+  const wPacked = wPackedRaw * (1 - wRoad) * (1 - wIce);
 
   // 6. Deep-powder fields (west bowl + north-west meadow)
   const wPowder = clamp01(Math.max(
@@ -228,13 +248,62 @@ function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
   const gradeW = clamp01(wRoad + wPacked * 0.8);
   valleyH = valleyH * (1 - gradeW * 0.88) + rollingLow * 0.34 * gradeW * 0.88;
 
-  // Village terrace: gently flattened so houses/streets sit level
-  const wVillage = ellipseMask(x, z, 780, -620, 300, 260, 0.45);
+  // Village terrace: gently flattened so houses/streets sit level; the strip
+  // along the avenue is terraced too so avenue houses don't sit in a hollow.
+  const wVillage = Math.max(
+    ellipseMask(x, z, 780, -620, 300, 260, 0.45),
+    ellipseMask(x, z, 380, -620, 420, 95, 0.5),
+  );
   valleyH = valleyH * (1 - wVillage * 0.75) + rollingLow * 0.30 * wVillage * 0.75;
 
+  // Powder fields: gently terraced so deep snow is a playable bowl, not a
+  // steep hillside that tips the car over at the teleport point.
+  const wPowderField = Math.max(
+    ellipseMask(x, z, -820, -520, 360, 270, 0.5),
+    ellipseMask(x, z, -520, 1150, 330, 240, 0.5),
+  );
+  valleyH = valleyH * (1 - wPowderField * 0.8) + rollingLow * 0.30 * wPowderField * 0.8;
+
+  // Road/trail cross-slope removal: blend the corridor height toward the
+  // longitudinal centreline profile so a car on a straight road feels no
+  // lateral camber pulling it sideways (was up to ~3% cross-slope).
+  {
+    // Corridor weights extend ~30 m past the asphalt so shoulders grade
+    // smoothly into the snow instead of forming an embankment cliff, while
+    // the road surface itself is fully flattened across its width.
+    const corrMain = Math.abs(z) < 1750 ? 1 - smoothstep(7, 42, Math.abs(x)) : 0;
+    const corrEw = Math.abs(x) < 1700 ? 1 - smoothstep(6.5, 40, Math.abs(z - ewCenterZ)) : 0;
+    const corrLoop = 1 - smoothstep(6.5, 40, loopD);
+    const corrPlaza = 1 - smoothstep(24, 48, Math.hypot(x, z + 102));
+    const corrSeg = 1 - smoothstep(6, 36, asphaltSegDist);
+    let wSum = 0;
+    let hSum = 0;
+    let corrMax = 0;
+    if (corrMain > 0.01) { const ww = corrMain * corrMain; wSum += ww; hSum += ww * roadProfileHeight(0, z); corrMax = Math.max(corrMax, corrMain); }
+    if (corrEw > 0.01) { const ww = corrEw * corrEw; wSum += ww; hSum += ww * roadProfileHeight(x, ewCenterZ); corrMax = Math.max(corrMax, corrEw); }
+    if (corrLoop > 0.01) {
+      const angL = Math.atan2(z, x);
+      const rxL = 1420 + Math.sin(angL * 3 + 0.5) * 110 + Math.cos(angL * 2 - 0.3) * 60;
+      const rzL = 1550 + Math.cos(angL * 3 - 0.6) * 90;
+      const radL = Math.hypot(x / rxL, z / rzL) || 1e-4;
+      const ww = corrLoop * corrLoop; wSum += ww; hSum += ww * roadProfileHeight(x / radL, z / radL); corrMax = Math.max(corrMax, corrLoop);
+    }
+    if (corrPlaza > 0.01) { const ww = corrPlaza * corrPlaza; wSum += ww; hSum += ww * roadProfileHeight(0, -102); corrMax = Math.max(corrMax, corrPlaza); }
+    if (corrSeg > 0.01) { const ww = corrSeg * corrSeg; wSum += ww; hSum += ww * roadProfileHeight(asphaltSegX, asphaltSegZ); corrMax = Math.max(corrMax, corrSeg); }
+    if (wSum > 0) {
+      const blend = corrMax * 0.97;
+      valleyH = valleyH * (1 - blend) + (hSum / wSum) * blend;
+    } else if (wPacked > 0.01 || packedSegDist < 16) {
+      const corrTrail = (1 - smoothstep(4, 16, packedSegDist)) * (1 - wRoad);
+      if (corrTrail > 0.01) {
+        const trailH = roadProfileHeight(packedSegX, packedSegZ);
+        valleyH = valleyH * (1 - corrTrail * 0.8) + trailH * corrTrail * 0.8;
+      }
+    }
+  }
   // Frozen lake basin: flat ice sheet slightly below the shore, wide shore blend
   const lakeH = -3.2;
-  const wShore = ellipseMask(x, z, -950, 780, 470, 330, 0.45);
+  const wShore = ellipseMask(x, z, -950, 780, 470, 330, 0.35);
   valleyH = valleyH * (1 - wShore * 0.55) + lakeH * wShore * 0.55;
   valleyH = valleyH * (1 - wIce) + lakeH * wIce;
 
@@ -274,10 +343,12 @@ function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
   mu = mu * (1 - wIce) + 0.13 * wIce;
   mu = mu * (1 - wPacked) + 0.68 * wPacked;
   mu = mu * (1 - wRoad) + 0.96 * wRoad;
-  let sink = 0.20 * (1 - wRock * 0.85);
-  sink = sink * (1 - wPowder) + 0.36 * wPowder;
+  // Snow blanket depth: enough to sink tires visually, shallow enough that the
+  // blanket never acts as a hard floor under the bodywork (see groundAt support).
+  let sink = 0.12 * (1 - wRock * 0.85);
+  sink = sink * (1 - wPowder) + 0.22 * wPowder;
   sink = sink * (1 - wIce) + 0.0 * wIce;
-  sink = sink * (1 - wPacked) + 0.06 * wPacked;
+  sink = sink * (1 - wPacked) + 0.035 * wPacked;
   sink = sink * (1 - wRoad) + 0.0 * wRoad;
 
   out.h = h;
@@ -293,7 +364,7 @@ function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
 /** GLSL twin of the analytic surface masks (sharp roads/trails/ice at any distance). */
 function buildSnowMaskGLSL(): string {
   const seg = (s: readonly [number, number, number, number, number]) =>
-    `w = max(w, 1.0 - smoothstep(${(s[4] - 0.6).toFixed(1)}, ${(s[4] + 1.8).toFixed(1)}, segDistSnow(wp, vec2(${s[0].toFixed(1)}, ${s[1].toFixed(1)}), vec2(${s[2].toFixed(1)}, ${s[3].toFixed(1)}))));`;
+    `w = max(w, 1.0 - smoothstep(${(s[4] - 0.4).toFixed(1)}, ${(s[4] + 0.9).toFixed(1)}, segDistSnow(wp, vec2(${s[0].toFixed(1)}, ${s[1].toFixed(1)}), vec2(${s[2].toFixed(1)}, ${s[3].toFixed(1)}))));`;
   return `
            float segDistSnow(vec2 p, vec2 a, vec2 b) {
              vec2 pa = p - a;
@@ -301,33 +372,34 @@ function buildSnowMaskGLSL(): string {
              float t = clamp(dot(pa, ba) / max(1.0, dot(ba, ba)), 0.0, 1.0);
              return length(pa - ba * t);
            }
+           float exactIceMask(vec2 wp) {
+             float q1 = length(vec2((wp.x + 950.0) / 350.0, (wp.y - 780.0) / 225.0));
+             float q2 = length(vec2((wp.x - 1260.0) / 190.0, (wp.y - 1080.0) / 130.0));
+             float m = max(1.0 - smoothstep(0.90, 1.04, q1), 1.0 - smoothstep(0.84, 1.06, q2));
+             return clamp(m, 0.0, 1.0);
+           }
            // Returns (asphalt, packedSnow) exact masks per pixel.
            vec2 exactSnowMasks(vec2 wp) {
              float mainD = max(abs(wp.x) - 6.2, abs(wp.y) - 1700.0);
-             float w = 1.0 - smoothstep(0.0, 1.8, mainD);
+             float w = 1.0 - smoothstep(0.0, 1.2, mainD);
              float ewZ = sin(wp.x * 0.0042) * 120.0;
              float ewD = max(abs(wp.y - ewZ) - 5.4, abs(wp.x) - 1650.0);
-             w = max(w, 1.0 - smoothstep(0.0, 1.8, ewD));
+             w = max(w, 1.0 - smoothstep(0.0, 1.2, ewD));
              float ang = atan(wp.y, wp.x);
              float rx = 1420.0 + sin(ang * 3.0 + 0.5) * 110.0 + cos(ang * 2.0 - 0.3) * 60.0;
              float rz = 1550.0 + cos(ang * 3.0 - 0.6) * 90.0;
              float rad = max(0.0001, length(vec2(wp.x / rx, wp.y / rz)));
              float approxScale = length(vec2(rx * cos(ang), rz * sin(ang)));
              float loopD = abs((rad - 1.0) * approxScale);
-             w = max(w, 1.0 - smoothstep(5.4, 7.2, loopD));
+             w = max(w, 1.0 - smoothstep(5.4, 6.6, loopD));
              float plazaD = max(abs(wp.x) - 22.0, abs(wp.y + 102.0) - 22.0);
-             w = max(w, 1.0 - smoothstep(0.0, 2.2, plazaD));
+             w = max(w, 1.0 - smoothstep(0.0, 1.5, plazaD));
              ${ASPHALT_SEGMENTS.map(seg).join('\n             ')}
              float wAsphalt = clamp(w, 0.0, 1.0);
              w = 0.0;
              ${PACKED_SEGMENTS.map(seg).join('\n             ')}
-             return vec2(wAsphalt, clamp(w, 0.0, 1.0) * (1.0 - wAsphalt));
-           }
-           float exactIceMask(vec2 wp) {
-             float q1 = length(vec2((wp.x + 950.0) / 350.0, (wp.y - 780.0) / 225.0));
-             float q2 = length(vec2((wp.x - 1260.0) / 190.0, (wp.y - 1080.0) / 130.0));
-             float m = max(1.0 - smoothstep(0.90, 1.04, q1), 1.0 - smoothstep(0.84, 1.06, q2));
-             return clamp(m, 0.0, 1.0);
+             // Packed trails never paint over blue ice (matches CPU mu priority).
+             return vec2(wAsphalt, clamp(w, 0.0, 1.0) * (1.0 - wAsphalt) * (1.0 - exactIceMask(wp)));
            }`;
 }
 
@@ -543,7 +615,6 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
   const snowPack = buildSnowTextures(lowSpec);
   trackTex(snowPack.map);
   trackTex(snowPack.normalMap);
-  const asphaltPack = getWeatheredAsphaltTextures(lowSpec);
   const rockPack = buildAlpineGraniteTextures(lowSpec);
   trackTex(rockPack.map);
   trackTex(rockPack.normalMap);
@@ -587,8 +658,6 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
     uSnowMask: { value: snowMaskTex },
     uMaskOrigin: { value: new Vector2(maskOriginX, maskOriginZ) },
     uMaskSpan: { value: MASK_WORLD_SPAN },
-    uAsphaltMap: { value: asphaltPack.map },
-    uAsphaltNormal: { value: asphaltPack.normalMap },
     uRockMap: { value: rockPack.map },
     uPuddleWet: { value: 0 },
   };
@@ -612,8 +681,6 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
       shader.uniforms.uSnowMask = snowUniforms.uSnowMask;
       shader.uniforms.uMaskOrigin = snowUniforms.uMaskOrigin;
       shader.uniforms.uMaskSpan = snowUniforms.uMaskSpan;
-      shader.uniforms.uAsphaltMap = snowUniforms.uAsphaltMap;
-      shader.uniforms.uAsphaltNormal = snowUniforms.uAsphaltNormal;
       shader.uniforms.uRockMap = snowUniforms.uRockMap;
       shader.uniforms.uPuddleWet = snowUniforms.uPuddleWet;
 
@@ -637,9 +704,11 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
                ? `vec2 mUvV = (wp0.xz - uMaskOrigin) / uMaskSpan + 0.5;
                   if (mUvV.x > 0.01 && mUvV.x < 0.99 && mUvV.y > 0.01 && mUvV.y < 0.99) {
                     vec2 mSample = texture2D(uSnowMask, vec2(mUvV.x, 1.0 - mUvV.y)).rg;
-                    // Snow blanket depth by surface (color.r: asphalt=1, packed~0.7, snow=0; color.b: ice)
-                    float snowLayer = (1.0 - color.r) * (1.0 - color.g * 0.85) * (1.0 - color.b);
-                    transformed.y += snowLayer * (0.20 - mSample.r * 0.24 + mSample.g * 0.075 * (1.0 - mSample.r));
+                    // color.r = snow blanket depth / 0.24 (asphalt & ice = 0, so
+                    // roads never displace or rut); ruts carve into the blanket only.
+                    float blanket = color.r * 0.24;
+                    transformed.y += blanket - mSample.r * blanket * 1.12
+                      + mSample.g * 0.05 * color.r * (1.0 - mSample.r);
                   }`
                : ''
            }
@@ -653,12 +722,14 @@ export function buildSnowMountainArena(lowSpec: boolean): LoadedModMap {
            uniform sampler2D uSnowMask;
            uniform vec2 uMaskOrigin;
            uniform float uMaskSpan;
-           uniform sampler2D uAsphaltMap;
-           uniform sampler2D uAsphaltNormal;
            uniform sampler2D uRockMap;
            uniform float uPuddleWet;
            varying vec3 vSnowWorldPos;
            varying vec2 vRoadRockW;
+           // Surface masks computed once in map_fragment, reused by the
+           // normal/roughness chunks (was 3x exactSnowMasks per fragment).
+           vec2 gSnowMasks;
+           float gIceMask;
            // Exact analytical surface masks per pixel (sharp at every distance)
 ${buildSnowMaskGLSL()}`,
         )
@@ -666,10 +737,12 @@ ${buildSnowMaskGLSL()}`,
           '#include <map_fragment>',
           `
            vec2 uvS = vSnowWorldPos.xz * 0.14;
-           vec2 surfMasks = exactSnowMasks(vSnowWorldPos.xz);
+           gSnowMasks = exactSnowMasks(vSnowWorldPos.xz);
+           vec2 surfMasks = gSnowMasks;
            float wRoad = surfMasks.x;
            float wPacked = surfMasks.y;
-           float wIce = exactIceMask(vSnowWorldPos.xz) * (1.0 - wRoad);
+           gIceMask = exactIceMask(vSnowWorldPos.xz) * (1.0 - wRoad);
+           float wIce = gIceMask;
            float wRock = clamp(vRoadRockW.x, 0.0, 1.0);
 
            // Sample dynamic tire snow-clearing mask (R = snow removed/rutted, G = side snow berm)
@@ -683,15 +756,28 @@ ${buildSnowMaskGLSL()}`,
            vec3 cSnow = texture2D(map, uvS).rgb;
            cSnow = mix(cSnow, vec3(0.95, 0.97, 1.0), berm * 0.35);
 
-           // Clean weathered dark alpine asphalt roads with crisp yellow dashed centerline & white edge stripes
-           vec3 cAsph = texture2D(uAsphaltMap, uvS * 1.25).rgb * 0.68;
+           // Clean winter asphalt: smooth dark tarmac, fine aggregate only —
+           // NO desert tar cracks (the shared weathered-asphalt pack is desert-only).
+           float agg = texture2D(map, vSnowWorldPos.xz * 0.85).g;
+           float agg2 = texture2D(map, vSnowWorldPos.xz * 0.13).r;
+           vec3 cAsph = vec3(0.145, 0.155, 0.175) * (0.86 + 0.28 * agg) * (0.92 + 0.16 * agg2);
+           // Wind-blown snow dust patches, heavier toward the road edges
+           float dust = smoothstep(0.62, 0.92, texture2D(map, vSnowWorldPos.xz * 0.021).b);
+           cAsph = mix(cAsph, vec3(0.82, 0.87, 0.93), dust * 0.30);
            if (wRoad > 0.45) {
              float ax = abs(vSnowWorldPos.x);
              float dash = step(0.45, fract(vSnowWorldPos.z * 0.075));
+             // No centre/edge lines painted across the plaza or junctions
+             // (EW pass z~0, village avenue, lake road, ring crossings).
+             float markFade = smoothstep(26.0, 36.0, abs(vSnowWorldPos.z + 102.0))
+               * smoothstep(13.0, 21.0, abs(vSnowWorldPos.z))
+               * smoothstep(13.0, 21.0, abs(vSnowWorldPos.z + 620.0))
+               * smoothstep(13.0, 21.0, abs(vSnowWorldPos.z - 430.0))
+               * smoothstep(13.0, 21.0, abs(abs(vSnowWorldPos.z) - 1500.0));
              if (ax < 0.14 && abs(vSnowWorldPos.z) < 1692.0 && dash > 0.5) {
-               cAsph = mix(cAsph, vec3(0.88, 0.68, 0.18), 0.86);
+               cAsph = mix(cAsph, vec3(0.88, 0.68, 0.18), 0.86 * markFade);
              } else if (ax > 5.35 && ax < 5.65 && abs(vSnowWorldPos.z) < 1692.0) {
-               cAsph = mix(cAsph, vec3(0.88, 0.89, 0.90), 0.78);
+               cAsph = mix(cAsph, vec3(0.88, 0.89, 0.90), 0.78 * markFade);
              }
            }
 
@@ -717,7 +803,7 @@ ${buildSnowMaskGLSL()}`,
 
            // Off-road: tires carve shaded icy-blue 3D ruts into snow; on asphalt: faint wet tire polish
            vec3 rutTint = mix(cRutPacked, cAsph * 0.86, roadCore);
-           float snowRutMask = smoothstep(0.10, 0.75, cleared) * (1.0 - roadCore * 0.82) * (1.0 - wIce * 0.9);
+           float snowRutMask = smoothstep(0.10, 0.75, cleared) * (1.0 - roadCore) * (1.0 - smoothstep(0.25, 0.8, wIce));
            float rutAO = 1.0 - snowRutMask * 0.28;
            diffuseColor.rgb = mix(baseSurface, rutTint, snowRutMask) * rutAO;`,
         )
@@ -726,9 +812,10 @@ ${buildSnowMaskGLSL()}`,
           '#include <normal_fragment_maps>',
           `#ifdef USE_NORMALMAP_TANGENTSPACE
            vec2 nUvS = vSnowWorldPos.xz * 0.14;
-           float nRoad = smoothstep(0.28, 0.72, exactSnowMasks(vSnowWorldPos.xz).x);
+           float nRoad = smoothstep(0.28, 0.72, gSnowMasks.x);
            vec3 nSnow = texture2D(normalMap, nUvS).xyz * 2.0 - 1.0;
-           vec3 nAsph = texture2D(uAsphaltNormal, nUvS * 1.25).xyz * 2.0 - 1.0;
+           // Winter asphalt is smooth: faint aggregate normal only, no crack relief.
+           vec3 nAsph = vec3(nSnow.xy * 0.18, 1.0);
            vec3 mapN = mix(nSnow, nAsph, nRoad);
            mapN.xy *= normalScale;
            // Compute crisp 3D rut wall normals from uSnowMask finite differences so carved ruts look genuinely deep!
@@ -744,7 +831,7 @@ ${buildSnowMaskGLSL()}`,
              float hR = -sR.r * 1.0 + sR.g * 0.32;
              float hD = -sD.r * 1.0 + sD.g * 0.32;
              float hU = -sU.r * 1.0 + sU.g * 0.32;
-             float rutStrength = 2.6 * (1.0 - nRoad);
+             float rutStrength = 2.6 * (1.0 - smoothstep(0.05, 0.6, nRoad));
              mapN.x += (hL - hR) * rutStrength;
              mapN.y += (hD - hU) * rutStrength;
            }
@@ -757,13 +844,13 @@ ${buildSnowMaskGLSL()}`,
            vec2 mUvR = (vSnowWorldPos.xz - uMaskOrigin) / uMaskSpan + 0.5;
            float inR = step(0.01, mUvR.x) * step(mUvR.x, 0.99) * step(0.01, mUvR.y) * step(mUvR.y, 0.99);
            float clrR = inR > 0.5 ? texture2D(uSnowMask, vec2(mUvR.x, 1.0 - mUvR.y)).r : 0.0;
-           vec2 rMasks = exactSnowMasks(vSnowWorldPos.xz);
+           vec2 rMasks = gSnowMasks;
            float rRoad = smoothstep(0.28, 0.72, rMasks.x);
-           float rIce = exactIceMask(vSnowWorldPos.xz) * (1.0 - rRoad);
+           float rIce = gIceMask * (1.0 - rRoad);
            float snowRough = mix(0.84, 0.34, smoothstep(0.1, 0.75, clrR));
            snowRough = mix(snowRough, 0.52, smoothstep(0.25, 0.75, rMasks.y));
            snowRough = mix(snowRough, 0.10, smoothstep(0.25, 0.8, rIce));
-           float roadRough = mix(0.76, 0.45, clrR * 0.5);
+           float roadRough = 0.72;
            float baseR = mix(snowRough, roadRough, rRoad);
            roughnessFactor = mix(baseR, 0.035, uPuddleWet * clamp(rRoad * 0.85 + clrR * 0.4, 0.0, 1.0));`,
         );
@@ -782,20 +869,36 @@ ${buildSnowMaskGLSL()}`,
   // 3A. Immense 5,200 m x 5,200 m open world + exact height array for 1:1 physics triangle queries.
   // One draw call; the sliding detail patch below provides near-field resolution.
   const WORLD_SIZE = SNOW_WORLD_SIZE;
-  const worldSegs = lowSpec ? 256 : 448;
-  const worldStep = WORLD_SIZE / worldSegs;
+  // Corridors get dedicated analytic ribbons (3C), so the coarse world mesh
+  // only carries open terrain and can stay light.
+  const worldSegs = lowSpec ? 256 : 384;
   const worldGeo = trackGeo(new PlaneGeometry(WORLD_SIZE, WORLD_SIZE, worldSegs, worldSegs));
   worldGeo.rotateX(-Math.PI / 2);
   const wPos = worldGeo.getAttribute('position');
-  const wHeights = new Float32Array(wPos.count);
   const wCol = new Float32Array(wPos.count * 3);
   for (let i = 0; i < wPos.count; i++) {
     const vx = wPos.getX(i), vz = wPos.getZ(i);
     sampleSnowTerrain(vx, vz, tmpInfo);
-    const wy = tmpInfo.h - 0.16;
+    // Depress the coarse mesh under road/trail corridors: at 13.5-20 m vertex
+    // spacing it cannot represent 7-12 m corridors and used to poke metres
+    // above/below the analytic surface beyond the detail patch. The analytic
+    // ribbons (3C) cover the trench; shoulders grade back up outside them.
+    // Distance-based (not just mask-based) so lowSpec vertices beside a
+    // corridor are pulled down too.
+    let corrDist = Math.min(
+      Math.abs(vz) < 1720 ? Math.abs(vx) : 999,
+      Math.abs(vx) < 1670 ? Math.abs(vz - Math.sin(vx * 0.0042) * 120) : 999,
+      alpineLoopDist(vx, vz),
+      Math.max(Math.abs(vx) - 22, Math.abs(vz + 102) - 22),
+    );
+    segmentBestMask(vx, vz, ASPHALT_SEGMENTS);
+    corrDist = Math.min(corrDist, segBestDist);
+    segmentBestMask(vx, vz, PACKED_SEGMENTS);
+    corrDist = Math.min(corrDist, segBestDist);
+    const corridorDrop = 4.5 * (1 - smoothstep(7, 16, corrDist));
+    const wy = tmpInfo.h - 0.04 - corridorDrop;
     wPos.setY(i, wy);
-    wHeights[i] = wy;
-    wCol[i * 3] = Math.min(1, tmpInfo.wRoad + tmpInfo.wPacked * 0.7);
+    wCol[i * 3] = Math.min(1, tmpInfo.sink / 0.24);
     wCol[i * 3 + 1] = tmpInfo.wRock;
     wCol[i * 3 + 2] = tmpInfo.wIce;
   }
@@ -807,7 +910,7 @@ ${buildSnowMaskGLSL()}`,
   group.add(worldMesh);
 
   // 3B. Sliding 56m x 56m Ultra-Dense Interactive Snow Mesh + exact height array synced 1:1 with groundAt()
-  const detailSegs = lowSpec ? 96 : 128;
+  const detailSegs = 128; // aligned 1:1 with PHYS_GRID for incremental slides
   const detailStep = MASK_WORLD_SPAN / detailSegs;
   const detailGeo = trackGeo(new PlaneGeometry(MASK_WORLD_SPAN, MASK_WORLD_SPAN, detailSegs, detailSegs));
   detailGeo.rotateX(-Math.PI / 2);
@@ -817,21 +920,90 @@ ${buildSnowMaskGLSL()}`,
   const dColAttr = new Float32BufferAttribute(dColArr, 3);
   detailGeo.setAttribute('color', dColAttr);
 
-  const rebuildDetailPatchHeights = (cx: number, cz: number): void => {
-    for (let i = 0; i < dPos.count; i++) {
-      const lx = dPos.getX(i);
-      const lz = dPos.getZ(i);
-      sampleSnowTerrain(cx + lx, cz + lz, tmpInfo);
-      const dy = tmpInfo.h + 0.01;
-      dPos.setY(i, dy);
-      dHeights[i] = dy;
-      dColArr[i * 3] = Math.min(1, tmpInfo.wRoad + tmpInfo.wPacked * 0.7);
-      dColArr[i * 3 + 1] = tmpInfo.wRock;
-      dColArr[i * 3 + 2] = tmpInfo.wIce;
+  // Grid index map so a slide can reuse the overlapping vertices verbatim
+  // (heights/colors/normals are world-anchored) and only resample the newly
+  // exposed band — a full rebuild was a ~28 ms hitch every ~10 m of travel.
+  const dGridN = detailSegs + 1;
+  const dIndexGrid = new Int32Array(dGridN * dGridN);
+  for (let i = 0; i < dPos.count; i++) {
+    const col = Math.round((dPos.getX(i) + MASK_WORLD_SPAN * 0.5) / detailStep);
+    const row = Math.round((dPos.getZ(i) + MASK_WORLD_SPAN * 0.5) / detailStep);
+    dIndexGrid[row * dGridN + col] = i;
+  }
+  const dPosArr = dPos.array as Float32Array;
+  const dTmpHeights = new Float32Array(dPos.count);
+  const dTmpCol = new Float32Array(dPos.count * 3);
+  const dTmpNor = new Float32Array(dPos.count * 3);
+  const dRecomputed = new Uint8Array(dGridN * dGridN);
+
+  const rebuildDetailPatchHeights = (cx: number, cz: number, shiftCols = 0, shiftRows = 0): void => {
+    const incremental =
+      (shiftCols !== 0 || shiftRows !== 0) &&
+      Math.abs(shiftCols) < dGridN && Math.abs(shiftRows) < dGridN;
+    const dNorAttr = detailGeo.getAttribute('normal') as BufferAttribute;
+    const dNorArr = dNorAttr.array as Float32Array;
+    if (incremental) {
+      dTmpHeights.set(dHeights);
+      dTmpCol.set(dColArr);
+      dTmpNor.set(dNorArr);
+    }
+    dRecomputed.fill(0);
+    for (let row = 0; row < dGridN; row++) {
+      for (let col = 0; col < dGridN; col++) {
+        const gi = row * dGridN + col;
+        const i = dIndexGrid[gi];
+        const srcCol = col + shiftCols;
+        const srcRow = row + shiftRows;
+        if (incremental && srcCol >= 0 && srcCol < dGridN && srcRow >= 0 && srcRow < dGridN) {
+          const si = dIndexGrid[srcRow * dGridN + srcCol];
+          dHeights[i] = dTmpHeights[si];
+          dPosArr[i * 3 + 1] = dTmpHeights[si];
+          dColArr[i * 3] = dTmpCol[si * 3];
+          dColArr[i * 3 + 1] = dTmpCol[si * 3 + 1];
+          dColArr[i * 3 + 2] = dTmpCol[si * 3 + 2];
+          dNorArr[i * 3] = dTmpNor[si * 3];
+          dNorArr[i * 3 + 1] = dTmpNor[si * 3 + 1];
+          dNorArr[i * 3 + 2] = dTmpNor[si * 3 + 2];
+        } else {
+          const lx = -MASK_WORLD_SPAN * 0.5 + col * detailStep;
+          const lz = -MASK_WORLD_SPAN * 0.5 + row * detailStep;
+          sampleSnowTerrain(cx + lx, cz + lz, tmpInfo);
+          const dy = tmpInfo.h + 0.005;
+          dPosArr[i * 3 + 1] = dy;
+          dHeights[i] = dy;
+          dColArr[i * 3] = Math.min(1, tmpInfo.sink / 0.24);
+          dColArr[i * 3 + 1] = tmpInfo.wRock;
+          dColArr[i * 3 + 2] = tmpInfo.wIce;
+          dRecomputed[gi] = 1;
+        }
+      }
+    }
+    // Normals for resampled vertices (and their border ring) from the height
+    // grid; reused vertices keep their still-valid world-anchored normals.
+    for (let row = 0; row < dGridN; row++) {
+      for (let col = 0; col < dGridN; col++) {
+        const gi = row * dGridN + col;
+        if (!dRecomputed[gi] &&
+            !(col > 0 && dRecomputed[gi - 1]) && !(col < dGridN - 1 && dRecomputed[gi + 1]) &&
+            !(row > 0 && dRecomputed[gi - dGridN]) && !(row < dGridN - 1 && dRecomputed[gi + dGridN])) continue;
+        const cL = Math.max(0, col - 1);
+        const cR = Math.min(dGridN - 1, col + 1);
+        const rD = Math.max(0, row - 1);
+        const rU = Math.min(dGridN - 1, row + 1);
+        const dhdx = (dHeights[dIndexGrid[row * dGridN + cR]] - dHeights[dIndexGrid[row * dGridN + cL]]) /
+          ((cR - cL) * detailStep);
+        const dhdz = (dHeights[dIndexGrid[rU * dGridN + col]] - dHeights[dIndexGrid[rD * dGridN + col]]) /
+          ((rU - rD) * detailStep);
+        const invN = 1 / Math.sqrt(dhdx * dhdx + 1 + dhdz * dhdz);
+        const i = dIndexGrid[gi];
+        dNorArr[i * 3] = -dhdx * invN;
+        dNorArr[i * 3 + 1] = invN;
+        dNorArr[i * 3 + 2] = -dhdz * invN;
+      }
     }
     dPos.needsUpdate = true;
     dColAttr.needsUpdate = true;
-    detailGeo.computeVertexNormals();
+    dNorAttr.needsUpdate = true;
   };
   rebuildDetailPatchHeights(maskOriginX, maskOriginZ);
 
@@ -841,6 +1013,107 @@ ${buildSnowMaskGLSL()}`,
   detailMesh.receiveShadow = true;
   detailMesh.name = 'SnowInteractivePatch';
   group.add(detailMesh);
+
+  // 3C. Analytic corridor ribbons: every road/trail gets a ribbon following
+  // the exact terrain height, so corridors stay crisp and at the right height
+  // at any distance (the coarse world mesh is depressed underneath, 3A).
+  // Cross-section: snow skirt (dropped) / shoulder / centre / shoulder / skirt.
+  // Ribbon sits 3 cm below the detail patch, which covers the near field.
+  {
+    const rPos: number[] = [];
+    const rCol: number[] = [];
+    const rIdx: number[] = [];
+    const pushVert = (x: number, z: number, drop: number): void => {
+      sampleSnowTerrain(x, z, tmpInfo);
+      rPos.push(x, tmpInfo.h - 0.03 - drop, z);
+      rCol.push(Math.min(1, tmpInfo.sink / 0.24), tmpInfo.wRock, tmpInfo.wIce);
+    };
+    const addRibbon = (pts: Array<[number, number]>, halfW: number, closed: boolean): void => {
+      const base = rPos.length / 3;
+      const n = pts.length;
+      for (let i = 0; i < n; i++) {
+        const p = pts[i];
+        const pPrev = pts[closed ? (i - 1 + n) % n : Math.max(0, i - 1)];
+        const pNext = pts[closed ? (i + 1) % n : Math.min(n - 1, i + 1)];
+        let tx = pNext[0] - pPrev[0];
+        let tz = pNext[1] - pPrev[1];
+        const tl = Math.hypot(tx, tz) || 1;
+        tx /= tl; tz /= tl;
+        const nx = -tz;
+        const nz = tx;
+        pushVert(p[0] - nx * (halfW + 4.5), p[1] - nz * (halfW + 4.5), 1.7);
+        pushVert(p[0] - nx * halfW, p[1] - nz * halfW, 0);
+        pushVert(p[0], p[1], 0);
+        pushVert(p[0] + nx * halfW, p[1] + nz * halfW, 0);
+        pushVert(p[0] + nx * (halfW + 4.5), p[1] + nz * (halfW + 4.5), 1.7);
+      }
+      const quads = closed ? n : n - 1;
+      for (let i = 0; i < quads; i++) {
+        const a = base + i * 5;
+        const b = base + ((i + 1) % n) * 5;
+        for (let k = 0; k < 4; k++) {
+          rIdx.push(a + k, a + k + 1, b + k, b + k, a + k + 1, b + k + 1);
+        }
+      }
+    };
+    // Central highway + east-west pass
+    const hwPts: Array<[number, number]> = [];
+    for (let z = -1700; z <= 1700; z += 12.5) hwPts.push([0, z]);
+    addRibbon(hwPts, 9.2, false);
+    const ewPts: Array<[number, number]> = [];
+    for (let x = -1650; x <= 1650; x += 12.5) ewPts.push([x, Math.sin(x * 0.0042) * 120]);
+    addRibbon(ewPts, 8.4, false);
+    // Ring on its true axis r(theta) = 1/sqrt((cos/rx)^2 + (sin/rz)^2)
+    const ringPts: Array<[number, number]> = [];
+    for (let a = 0; a < Math.PI * 2; a += 0.005) {
+      const rx = 1420 + Math.sin(a * 3 + 0.5) * 110 + Math.cos(a * 2 - 0.3) * 60;
+      const rz = 1550 + Math.cos(a * 3 - 0.6) * 90;
+      const r = 1 / Math.sqrt((Math.cos(a) / rx) ** 2 + (Math.sin(a) / rz) ** 2);
+      ringPts.push([Math.cos(a) * r, Math.sin(a) * r]);
+    }
+    addRibbon(ringPts, 9.0, true);
+    // Asphalt + packed segments
+    const segRibbon = (s: readonly [number, number, number, number, number], extra: number): void => {
+      const len = Math.hypot(s[2] - s[0], s[3] - s[1]);
+      const steps = Math.max(2, Math.ceil(len / 10));
+      const pts: Array<[number, number]> = [];
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        pts.push([s[0] + (s[2] - s[0]) * t, s[1] + (s[3] - s[1]) * t]);
+      }
+      addRibbon(pts, s[4] + extra, false);
+    };
+    for (const s of ASPHALT_SEGMENTS) segRibbon(s, 3.0);
+    for (const s of PACKED_SEGMENTS) segRibbon(s, 3.2);
+    // Plaza apron grid with dropped outer ring
+    {
+      const base = rPos.length / 3;
+      const GX = 9;
+      for (let j = 0; j < GX; j++) {
+        for (let i = 0; i < GX; i++) {
+          const x = -30 + i * 7.5;
+          const z = -132 + j * 7.5;
+          const edge = i === 0 || j === 0 || i === GX - 1 || j === GX - 1;
+          pushVert(x, z, edge ? 1.7 : 0);
+        }
+      }
+      for (let j = 0; j < GX - 1; j++) {
+        for (let i = 0; i < GX - 1; i++) {
+          const a = base + j * GX + i;
+          rIdx.push(a, a + GX, a + 1, a + 1, a + GX, a + GX + 1);
+        }
+      }
+    }
+    const ribbonGeo = trackGeo(new BufferGeometry());
+    ribbonGeo.setAttribute('position', new Float32BufferAttribute(rPos, 3));
+    ribbonGeo.setAttribute('color', new Float32BufferAttribute(rCol, 3));
+    ribbonGeo.setIndex(rIdx);
+    ribbonGeo.computeVertexNormals();
+    const ribbonMesh = new Mesh(ribbonGeo, baseTerrainMat);
+    ribbonMesh.receiveShadow = true;
+    ribbonMesh.name = 'SnowCorridorRibbons';
+    group.add(ribbonMesh);
+  }
 
   // ------------------------------------------------------------------ 4. Open-World Props (chunked InstancedMesh, frustum-culled per 850 m cell)
   const rand = mulberry32(202612);
@@ -955,6 +1228,23 @@ ${buildSnowMaskGLSL()}`,
     return out;
   };
 
+  // House spots decided first so trees/boulders can keep clear of them
+  // (a pine used to spawn inside an avenue house).
+  const houseSpots: Array<[number, number, number]> = [];
+  for (const hx of [665, 735, 825, 895]) {
+    for (const hz of [-705, -665, -585, -545, -462]) {
+      if (rand() < 0.22) continue;
+      if (hx === 735 && hz === -665) continue; // church tower spot
+      houseSpots.push([hx + (rand() - 0.5) * 8, hz + (rand() - 0.5) * 6, hz < -620 ? 0 : Math.PI]);
+    }
+  }
+  for (let hx = 190; hx <= 560; hx += 74) {
+    if (rand() < 0.25) continue;
+    houseSpots.push([hx, -648, 0]);
+    if (rand() < 0.4) houseSpots.push([hx + 34, -592, Math.PI]);
+  }
+  houseSpots.push([-772, 612, -0.7]); // frozen-lake hut
+
   const clearOfRoutes = (x: number, z: number, margin: number): boolean => {
     sampleSnowTerrain(x, z, tmpInfo);
     if (tmpInfo.wRoad > 0.01 || tmpInfo.wPacked > 0.01 || tmpInfo.wIce > 0.02) return false;
@@ -962,6 +1252,11 @@ ${buildSnowMaskGLSL()}`,
     if (Math.abs(z - Math.sin(x * 0.0042) * 120) < 9 + margin && Math.abs(x) < 1670) return false;
     if (alpineLoopDist(x, z) < 12 + margin) return false;
     if (Math.hypot(x, z + 102) < 42 + margin) return false;
+    for (let i = 0; i < houseSpots.length; i++) {
+      const dx = x - houseSpots[i][0];
+      const dz = z - houseSpots[i][1];
+      if (dx * dx + dz * dz < 256) return false;
+    }
     return true;
   };
 
@@ -1035,7 +1330,7 @@ ${buildSnowMaskGLSL()}`,
   };
   for (let z = -1680; z <= 1680; z += 24) {
     if (z > -150 && z < -54) continue;
-    if (Math.abs(z) < 20 || Math.abs(z + 620) < 20) continue;
+    if (Math.abs(z) < 20 || Math.abs(z + 620) < 20 || Math.abs(z - 430) < 20) continue;
     addBank(-8.6, z + rand() * 6, 0);
     addBank(8.6, z + rand() * 6, 0);
   }
@@ -1047,10 +1342,13 @@ ${buildSnowMaskGLSL()}`,
     addBank(x, cz + 8.0, Math.PI / 2 - yaw);
   }
   for (let a = 0; a < Math.PI * 2; a += 26 / 1500) {
+    // Banks on the TRUE ring axis (the parametric ellipse point drifts up to
+    // 13.5 m off-axis, which put banks on the road or far from it).
     const rx = 1420 + Math.sin(a * 3 + 0.5) * 110 + Math.cos(a * 2 - 0.3) * 60;
     const rz = 1550 + Math.cos(a * 3 - 0.6) * 90;
-    const px = Math.cos(a) * rx;
-    const pz = Math.sin(a) * rz;
+    const rAxis = 1 / Math.sqrt((Math.cos(a) / rx) ** 2 + (Math.sin(a) / rz) ** 2);
+    const px = Math.cos(a) * rAxis;
+    const pz = Math.sin(a) * rAxis;
     if (Math.abs(px) < 26 || Math.abs(pz - Math.sin(px * 0.0042) * 120) < 26) continue;
     const inv = 1 / Math.max(1, Math.hypot(px, pz));
     addBank(px + px * inv * 8.2, pz + pz * inv * 8.2, -a);
@@ -1080,7 +1378,8 @@ ${buildSnowMaskGLSL()}`,
     const sc = 1.4 + rand() * 3.4;
     const yaw = rand() * Math.PI * 2;
     boulderMatrices.push(makeMatrix(bx, tmpInfo.h + sc * 0.25, bz, yaw, sc * 1.1, sc * 0.72, sc));
-    addBox(bx, tmpInfo.h + sc * 0.3, bz, sc * 0.75, sc * 0.55, sc * 0.72, yaw, 0.8);
+    // Collider close to the visual silhouette (was ~1.4 m inside big rocks).
+    addBox(bx, tmpInfo.h + sc * 0.3, bz, sc * 0.92, sc * 0.55, sc * 0.88, yaw, 0.8);
   }
   addChunkedInstanced(boulderGeo, boulderMat, boulderMatrices, false);
 
@@ -1096,19 +1395,6 @@ ${buildSnowMaskGLSL()}`,
   const houseTints: Color[] = [];
   const windowMats: Matrix4[] = [];
   const windowColors: Color[] = [];
-  const houseSpots: Array<[number, number, number]> = [];
-  for (const hx of [665, 735, 825, 895]) {
-    for (const hz of [-705, -665, -585, -545, -462]) {
-      if (rand() < 0.22) continue;
-      houseSpots.push([hx + (rand() - 0.5) * 8, hz + (rand() - 0.5) * 6, hz < -620 ? 0 : Math.PI]);
-    }
-  }
-  for (let hx = 190; hx <= 560; hx += 74) {
-    if (rand() < 0.25) continue;
-    houseSpots.push([hx, -672, 0]);
-    if (rand() < 0.4) houseSpots.push([hx + 34, -568, Math.PI]);
-  }
-  houseSpots.push([-772, 612, -0.7]); // frozen-lake hut
   for (const [hx, hz, yaw] of houseSpots) {
     sampleSnowTerrain(hx, hz, tmpInfo);
     const sc = 0.85 + rand() * 0.45;
@@ -1158,10 +1444,16 @@ ${buildSnowMaskGLSL()}`,
     sampleSnowTerrain(x, z, tmpInfo);
     lampMats.push(makeMatrix(x, tmpInfo.h - 0.05, z, 0, 1, 1, 1));
     lampHeadMats.push(makeMatrix(x, tmpInfo.h + 5.65, z, 0, 1, 1, 1));
+    addBox(x, tmpInfo.h + 2.8, z, 0.14, 2.8, 0.14, 0, 0.6);
   };
   for (let x = 60; x <= 920; x += 86) { addLamp(x, -611); addLamp(x + 43, -629); }
-  for (const sx of [620, 780, 940]) for (let z = -760; z <= -480; z += 70) addLamp(sx + 6, z);
-  for (let a = 0; a < Math.PI * 2; a += Math.PI / 5) addLamp(Math.cos(a) * 20, -102 + Math.sin(a) * 20);
+  for (const sx of [620, 780, 940]) {
+    for (let z = -760; z <= -480; z += 70) {
+      if (Math.abs(z + 620) < 14) continue; // not in the avenue junction
+      addLamp(sx + 7.5, z);
+    }
+  }
+  for (let a = 0; a < Math.PI * 2; a += Math.PI / 5) addLamp(Math.cos(a) * 30, -102 + Math.sin(a) * 30);
   addChunkedInstanced(lampPoleGeo, lampPoleMat, lampMats, false);
   addChunkedInstanced(lampHeadGeo, lampHeadMat, lampHeadMats, false);
 
@@ -1179,6 +1471,7 @@ ${buildSnowMaskGLSL()}`,
   dock.rotation.y = -0.65;
   dock.receiveShadow = true;
   group.add(dock);
+  addBox(-800, tmpInfo.h + 0.3, 655, 1.3, 0.35, 13, -0.65, 0.6);
 
   // 4F. Ice tunnel over the central highway (north), icicles + side colliders only
   const tunnelGeo = trackGeo(
@@ -1191,18 +1484,23 @@ ${buildSnowMaskGLSL()}`,
     transparent: true, opacity: 0.62, side: 2, // DoubleSide
   }));
   sampleSnowTerrain(0, 1280, tmpInfo);
+  const tunnelBaseY = tmpInfo.h - 1.2; // feet buried both sides (terrain differs at +-11.5 m)
   const tunnel = new Mesh(tunnelGeo, tunnelMat);
-  tunnel.position.set(0, tmpInfo.h - 0.4, 1280);
+  tunnel.position.set(0, tunnelBaseY, 1280);
   group.add(tunnel);
   const ribGeo = trackGeo(new TorusGeometry(11.5, 0.38, 6, 28, Math.PI));
   const ribMat = trackMat(new MeshStandardMaterial({ color: 0xd8f0fa, roughness: 0.3, metalness: 0.05 }));
   for (const dz of [-26, -13, 0, 13, 26]) {
     const rib = new Mesh(ribGeo, ribMat);
-    rib.position.set(0, tmpInfo.h - 0.4, 1280 + dz);
+    rib.position.set(0, tunnelBaseY, 1280 + dz);
     group.add(rib);
   }
-  addBox(-11.9, tmpInfo.h + 5, 1280, 1.1, 6, 27, 0, 0.4);
-  addBox(11.9, tmpInfo.h + 5, 1280, 1.1, 6, 27, 0, 0.4);
+  // Stepped side colliders following the arch (no invisible wall in the air).
+  for (const side of [-1, 1]) {
+    addBox(side * 11.8, tmpInfo.h + 1.25, 1280, 0.8, 1.25, 27, 0, 0.4);
+    addBox(side * 11.0, tmpInfo.h + 3.75, 1280, 0.8, 1.25, 27, 0, 0.4);
+    addBox(side * 9.4, tmpInfo.h + 6.5, 1280, 0.8, 1.5, 27, 0, 0.4);
+  }
   const icicleGeo = trackGeo(new ConeGeometry(0.22, 1.7, 6).rotateX(Math.PI));
   const icicleMats: Matrix4[] = [];
   for (let z = 1256; z <= 1304; z += 6) {
@@ -1223,7 +1521,11 @@ ${buildSnowMaskGLSL()}`,
   for (let i = 0; i < (lowSpec ? 26 : 52); i++) {
     const bx = 1260 + (rand() - 0.5) * 560;
     const bz = 1080 + (rand() - 0.5) * 440;
-    if (!clearOfRoutes(bx, bz, 6)) continue;
+    // Ice blocks belong ON the glacier sheet: only keep them off roads/trails
+    // (clearOfRoutes also rejects ice, which banished them to the periphery).
+    sampleSnowTerrain(bx, bz, tmpInfo);
+    if (tmpInfo.wRoad > 0.01 || tmpInfo.wPacked > 0.01) continue;
+    if (alpineLoopDist(bx, bz) < 18) continue;
     const sc = 1.6 + rand() * 4.2;
     const yaw = rand() * Math.PI * 2;
     iceBlockMats.push(makeMatrix(bx, tmpInfo.h + sc * 0.28, bz, yaw, sc, sc * 0.75, sc * 0.85));
@@ -1280,6 +1582,8 @@ ${buildSnowMaskGLSL()}`,
     const pz = -Math.sin(yaw) * 1.9;
     signPostMats.push(makeMatrix(sx - px, tmpInfo.h - 0.05, sz - pz, 0, 1.9, 1.9, 1.9));
     signPostMats.push(makeMatrix(sx + px, tmpInfo.h - 0.05, sz + pz, 0, 1.9, 1.9, 1.9));
+    addBox(sx - px, tmpInfo.h + 1.4, sz - pz, 0.12, 1.4, 0.12, 0, 0.6);
+    addBox(sx + px, tmpInfo.h + 1.4, sz + pz, 0.12, 1.4, 0.12, 0, 0.6);
   }
   addChunkedInstanced(poleGeo, lampPoleMat, signPostMats, false);
 
@@ -1420,12 +1724,19 @@ ${buildSnowMaskGLSL()}`,
         maskOriginZ += shiftPhysZ / PHYS_PPM;
         snowUniforms.uMaskOrigin.value.set(maskOriginX, maskOriginZ);
         detailMesh.position.set(maskOriginX, 0, maskOriginZ);
-        rebuildDetailPatchHeights(maskOriginX, maskOriginZ);
+        // Incremental band rebuild only when detail vertices align 1:1 with
+        // physics-grid cells (desktop); lowSpec falls back to a full rebuild.
+        rebuildDetailPatchHeights(
+          maskOriginX, maskOriginZ,
+          detailSegs === PHYS_GRID ? shiftPhysX : 0,
+          detailSegs === PHYS_GRID ? shiftPhysZ : 0,
+        );
         snowMaskTex.needsUpdate = true;
       }
     }
 
-    // 2. Stamp all 4 grounded tires to clear snow & carve 3D ruts in real time
+    // 2. Stamp grounded tires to carve 3D ruts — ONLY in snow. Asphalt and
+    // ice never receive ruts/berms/physical depth (roads stay firm and clean).
     let maskDirty = false;
     for (let w = 0; w < 4; w++) {
       if (!wheelGrounded[w]) {
@@ -1434,6 +1745,13 @@ ${buildSnowMaskGLSL()}`,
       }
       const wx = wheelPos[w * 3];
       const wz = wheelPos[w * 3 + 2];
+      sampleSnowTerrain(wx, wz, sprayInfo);
+      if (sprayInfo.wRoad > 0.35 || sprayInfo.wIce > 0.35 || sprayInfo.sink < 0.025) {
+        prevWheelX[w] = wx;
+        prevWheelZ[w] = wz;
+        prevWheelValid[w] = 1;
+        continue;
+      }
       if (!prevWheelValid[w]) {
         stampWheelTrack(wx, wz, wx + 0.01, wz + 0.01);
         prevWheelX[w] = wx;
@@ -1465,13 +1783,13 @@ ${buildSnowMaskGLSL()}`,
       const speed = Math.hypot(velX, velZ);
       if (speed > 5 && speed < 90) {
         sampleSnowTerrain(chassisX, chassisZ, sprayInfo);
-        const loose = sprayInfo.wRoad < 0.5 ? 1 : 0.25;
+        const loose = sprayInfo.wRoad > 0.35 || sprayInfo.sink < 0.025 ? 0 : sprayInfo.wIce > 0.35 ? 0.25 : 1;
         sprayAcc += dt * Math.min(240, speed * 7) * loose;
         let emit = Math.floor(sprayAcc);
         sprayAcc -= emit;
         while (emit > 0) {
           emit--;
-          const w = emit & 3;
+          const w = sprayCursor & 3;
           if (!wheelGrounded[w]) continue;
           const i = sprayCursor;
           sprayCursor = (sprayCursor + 1) % SPRAY_COUNT;
@@ -1505,9 +1823,11 @@ ${buildSnowMaskGLSL()}`,
     }
     sprayPosAttr.needsUpdate = true;
 
-    // 4. Gently drift snowfall flakes around the active vehicle
+    // 4. Gently drift snowfall flakes around the active vehicle (anchored to
+    // terrain height so flakes aren't underground on the glacier/village)
     snowTime += dt;
-    snowPoints.position.set(chassisX, 0, chassisZ);
+    sampleSnowTerrain(chassisX, chassisZ, sprayInfo);
+    snowPoints.position.set(chassisX, sprayInfo.h, chassisZ);
     const windX = Math.sin(snowTime * 0.45) * 0.85 * dt;
     const windZ = Math.cos(snowTime * 0.32) * 0.65 * dt;
     for (let i = 0; i < FLAKE_COUNT; i++) {
@@ -1578,6 +1898,7 @@ ${buildSnowMaskGLSL()}`,
     out.nz = -dhdz * invN;
   };
 
+  const sN: SnowSurfaceInfo = { h: 0, mu: 0.6, wRoad: 0, wPacked: 0, wIce: 0, wPowder: 0, wRock: 0, sink: 0.2 };
   const groundAt = (x: number, z: number, out: GroundSample): void => {
     sampleSnowTerrain(x, z, s0);
     const halfSpan = MASK_WORLD_SPAN * 0.5;
@@ -1586,10 +1907,24 @@ ${buildSnowMaskGLSL()}`,
     if (x >= dMinX && x <= maskOriginX + halfSpan && z >= dMinZ && z <= maskOriginZ + halfSpan) {
       sampleTriHeight(dHeights, detailSegs, detailStep, dMinX, dMinZ, x, z, out);
     } else {
-      sampleTriHeight(wHeights, worldSegs, worldStep, -WORLD_SIZE * 0.5, -WORLD_SIZE * 0.5, x, z, out);
+      // Outside the detail patch (every teleport/spawn, far cars): analytic
+      // normal by finite differences. The coarse world-mesh triangle normal
+      // could be tilted ~26 deg on a flat road and shove the car sideways.
+      const e = 1.5;
+      sampleSnowTerrain(x + e, z, sN);
+      const dhdx = (sN.h - s0.h) / e;
+      sampleSnowTerrain(x, z + e, sN);
+      const dhdz = (sN.h - s0.h) / e;
+      const invN = 1 / Math.sqrt(dhdx * dhdx + 1 + dhdz * dhdz);
+      out.nx = -dhdx * invN;
+      out.ny = invN;
+      out.nz = -dhdz * invN;
     }
-    // Snow blanket depth by surface (powder .36 / fresh .20 / packed .06 / ice+asphalt 0);
-    // tires physically sink down into the carved ruts, deeper in powder.
+    // Analytic height (no detail-patch/world-mesh step under the car), plus a
+    // SOFT snow support: the blanket top is visual, but snow compresses, so
+    // physics support sits at 45% of blanket depth. Tires sink into the snow
+    // instead of the blanket acting as a hard floor that bends bodywork.
+    // Asphalt/ice sink = 0, so roads and lake stay perfectly firm.
     let rutSink = 0;
     if (s0.sink > 0.02) {
       const gx = Math.round((x - maskOriginX) * PHYS_PPM + PHYS_GRID * 0.5);
@@ -1598,7 +1933,7 @@ ${buildSnowMaskGLSL()}`,
         rutSink = snowPhysDepth[gz * PHYS_GRID + gx];
       }
     }
-    out.h += s0.sink * (1 - rutSink * 1.08);
+    out.h = s0.h + s0.sink * 0.45 * (1 - rutSink * 0.55);
     out.mu = s0.mu;
   };
 
@@ -1606,14 +1941,14 @@ ${buildSnowMaskGLSL()}`,
   const mapZones: ArenaMapZone[] = [
     { num: 1, id: 'snow-plaza', label: '1. Valley Overlook Plaza (Spawn)', markerX: 0, markerZ: -102, spawnX: 0, spawnZ: -102, teleportX: 0, teleportZ: -102, yaw: 0, defaultSpeedKmh: 0, category: 'suspension' },
     { num: 2, id: 'snow-highway-north', label: '2. Central Snow Highway (North)', markerX: 0, markerZ: 900, spawnX: 0, spawnZ: 860, teleportX: 0, teleportZ: 880, yaw: 0, defaultSpeedKmh: 0, category: 'suspension' },
-    { num: 3, id: 'snow-pass-west', label: '3. Winding Mountain Pass (West)', markerX: -1100, markerZ: 119, spawnX: -1080, spawnZ: 118, teleportX: -1095, teleportZ: 119, yaw: -1.4, defaultSpeedKmh: 0, category: 'suspension' },
-    { num: 4, id: 'snow-forest-east', label: '4. Pine Forest Curves (East)', markerX: 1100, markerZ: -119, spawnX: 1080, spawnZ: -118, teleportX: 1095, teleportZ: -119, yaw: 1.5, defaultSpeedKmh: 0, category: 'suspension' },
-    { num: 5, id: 'snow-ring-north', label: '5. Scenic Alpine Ring (North)', markerX: 0, markerZ: 1500, spawnX: -60, spawnZ: 1500, teleportX: -30, teleportZ: 1500, yaw: 1.55, defaultSpeedKmh: 0, category: 'suspension' },
+    { num: 3, id: 'snow-pass-west', label: '3. Winding Mountain Pass (West)', markerX: -1100, markerZ: 119, spawnX: -1080, spawnZ: 118, teleportX: -1095, teleportZ: 119, yaw: -1.514, defaultSpeedKmh: 0, category: 'suspension' },
+    { num: 4, id: 'snow-forest-east', label: '4. Pine Forest Curves (East)', markerX: 1100, markerZ: -119, spawnX: 1080, spawnZ: -118, teleportX: 1095, teleportZ: -119, yaw: 1.628, defaultSpeedKmh: 0, category: 'suspension' },
+    { num: 5, id: 'snow-ring-north', label: '5. Scenic Alpine Ring (North)', markerX: 0, markerZ: 1505, spawnX: -90, spawnZ: 1510, teleportX: -30, teleportZ: 1502, yaw: 1.55, defaultSpeedKmh: 0, category: 'suspension' },
     { num: 6, id: 'snow-frozen-lake', label: '6. Frozen Lake (Blue Ice)', markerX: -950, markerZ: 780, spawnX: -760, spawnZ: 650, teleportX: -790, teleportZ: 675, yaw: -0.85, defaultSpeedKmh: 0, category: 'suspension' },
     { num: 7, id: 'snow-village', label: '7. Alpine Village', markerX: 780, markerZ: -620, spawnX: 700, spawnZ: -620, teleportX: 730, teleportZ: -620, yaw: 1.57, defaultSpeedKmh: 0, category: 'suspension' },
     { num: 8, id: 'snow-glacier', label: '8. Glacier Pass Plateau', markerX: 1260, markerZ: 1080, spawnX: 1245, spawnZ: 980, teleportX: 1250, teleportZ: 1010, yaw: 0, defaultSpeedKmh: 0, category: 'suspension' },
-    { num: 9, id: 'snow-ramp', label: '9. Snow Ramp Jump', markerX: 350, markerZ: 970, spawnX: 345, spawnZ: 880, teleportX: 348, teleportZ: 905, yaw: 0, defaultSpeedKmh: 0, category: 'suspension' },
-    { num: 10, id: 'snow-powder', label: '10. Deep Powder Bowl (West)', markerX: -820, markerZ: -520, spawnX: -760, spawnZ: -470, teleportX: -790, teleportZ: -495, yaw: -0.5, defaultSpeedKmh: 0, category: 'suspension' },
+    { num: 9, id: 'snow-ramp', label: '9. Snow Ramp Jump', markerX: 350, markerZ: 970, spawnX: 347, spawnZ: 844, teleportX: 348, teleportZ: 852, yaw: 0, defaultSpeedKmh: 0, category: 'suspension' },
+    { num: 10, id: 'snow-powder', label: '10. Deep Powder Bowl (West)', markerX: -820, markerZ: -520, spawnX: -760, spawnZ: -470, teleportX: -790, teleportZ: -495, yaw: -2.1, defaultSpeedKmh: 0, category: 'suspension' },
     { num: 11, id: 'snow-ice-tunnel', label: '11. Ice Tunnel (North Highway)', markerX: 0, markerZ: 1280, spawnX: 0, spawnZ: 1160, teleportX: 0, teleportZ: 1190, yaw: 0, defaultSpeedKmh: 0, category: 'suspension' },
     { num: 12, id: 'snow-highway-south', label: '12. Central Snow Highway (South)', markerX: 0, markerZ: -1500, spawnX: 0, spawnZ: -1460, teleportX: 0, teleportZ: -1480, yaw: 0, defaultSpeedKmh: 0, category: 'suspension' },
   ];
@@ -1646,6 +1981,8 @@ ${buildSnowMaskGLSL()}`,
       for (let i = 0; i < disposablesMat.length; i++) disposablesMat[i].dispose();
       for (let i = 0; i < disposablesTex.length; i++) disposablesTex[i].dispose();
       group.traverse((obj: Object3D) => {
+        const inst = obj as InstancedMesh;
+        if (inst.isInstancedMesh) inst.dispose();
         const m = obj as Mesh;
         if (!m.isMesh) return;
         const mats = Array.isArray(m.material) ? m.material : [m.material];
