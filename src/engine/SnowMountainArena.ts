@@ -514,7 +514,7 @@ function buildSnowTextures(lowSpec: boolean): { map: CanvasTexture; normalMap: C
   return { map, normalMap };
 }
 
-/** Builds a cold grey-slate alpine granite texture pack (zero desert orange/red tones). */
+/** Builds a cold grey-slate alpine granite texture pack (cold tones only). */
 function buildAlpineGraniteTextures(lowSpec: boolean): { map: CanvasTexture; normalMap: CanvasTexture } {
   const size = lowSpec ? 128 : 256;
   const rand = mulberry32(77315);
@@ -798,7 +798,7 @@ ${buildSnowMaskGLSL()}`,
            cSnow = mix(cSnow, vec3(0.95, 0.97, 1.0), berm * 0.35);
 
            // Clean winter asphalt: smooth dark tarmac, fine aggregate only —
-           // NO desert tar cracks (the shared weathered-asphalt pack is desert-only).
+           // Clean winter tarmac: no tar cracks on snow roads.
            float agg = texture2D(map, vSnowWorldPos.xz * 0.85).g;
            vec3 cAsph = vec3(0.145, 0.155, 0.175) * (0.86 + 0.28 * agg) * (0.92 + 0.16 * cSnow.r);
            // Wind-blown snow dust patches (shared low-freq sample with ice dust)

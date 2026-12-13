@@ -13,7 +13,6 @@ interface MainMenuProps {
   onOpenSettings: () => void;
   onBackHome: () => void;
   onLaunchArena: () => void;
-  onLaunchDesert: () => void;
   onLaunchSnow: () => void;
   onLaunchModMap: (map: SavedMapMetadata) => void;
 }
@@ -30,7 +29,6 @@ export function MainMenu({
   onOpenSettings,
   onBackHome,
   onLaunchArena,
-  onLaunchDesert,
   onLaunchSnow,
   onLaunchModMap,
 }: MainMenuProps): React.ReactElement {
@@ -194,44 +192,7 @@ export function MainMenu({
                 </div>
               </article>
 
-              {/* Map 2: Desert Proving Grounds (Playable Off-Road Desert) */}
-              <article className="bng-map-card playable">
-                <div className="bng-map-thumb">
-                  <div
-                    className="bng-map-placeholder"
-                    style={{
-                      background: 'linear-gradient(180deg, #2d6ec4 0%, #86b6e0 38%, #e2c89f 55%, #b86f42 78%, #6d3d22 100%)',
-                      color: '#fff8ee',
-                      textShadow: '0 2px 10px rgba(0,0,0,0.55)',
-                      fontWeight: 800,
-                      letterSpacing: '0.09em',
-                    }}
-                  >
-                    DESERT PROVING GROUNDS · OFF-ROAD
-                  </div>
-                  <span className="bng-map-tag ready">NEW · OFF-ROAD</span>
-                </div>
-                <div className="bng-map-body">
-                  <h3>Desert Proving Grounds</h3>
-                  <p>
-                    Johnson Valley-inspired Mojave desert: rippled sand dunes, banked red-ochre dirt rally loop,
-                    weathered asphalt airstrip, corrugated washboard, rock-crawl articulation humps, and canyon mesas.
-                  </p>
-                  <div className="bng-map-meta">
-                    <span>Vehicle: <strong>{activeCarName}</strong></span>
-                  </div>
-                  <button
-                    id="launch-desert-btn"
-                    type="button"
-                    className="bng-cta-btn"
-                    onClick={onLaunchDesert}
-                  >
-                    Start on Desert Proving Grounds →
-                  </button>
-                </div>
-              </article>
-
-              {/* Map 3: Alpine Snow Valley (Giant Open-World Snowy Roads with Dynamic Tire Clearing) */}
+              {/* Map 2: Alpine Snow Valley (Giant Open-World Snowy Roads with Dynamic Tire Clearing) */}
               <article className="bng-map-card playable">
                 <div className="bng-map-thumb">
                   <div
@@ -295,7 +256,7 @@ export function MainMenu({
                 </article>
               ))}
 
-              {/* Map 2: City (Locked — Coming Soon) */}
+              {/* Map 3: City (Locked — Coming Soon) */}
               <article className="bng-map-card locked" aria-disabled="true">
                 <div className="bng-map-thumb">
                   <div className="bng-map-placeholder city">

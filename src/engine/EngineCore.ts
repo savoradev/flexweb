@@ -7,7 +7,6 @@ import {
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { getSharedGltfLoader } from './SharedGltfLoader';
 import { CrashArena, CrashTestPreset, SKY_COLOR, STUDIO_SHOWROOM_Y } from './CrashArena';
-import { buildDesertProvingGrounds, DESERT_MAP_ID } from './DesertArena';
 import { buildSnowMountainArena, SNOW_MAP_ID } from './SnowMountainArena';
 import { clearOldAssetCaches, getCachedAssetBytes, putCachedAssetBytes, withModelCacheVersion } from './AssetCache';
 import { RainWeatherSystem, WeatherMode } from './RainWeatherSystem';
@@ -207,13 +206,8 @@ export class EngineCore {
   private readonly tmpFogCol = new Color();
   private readonly shadowFrustumHalf = 7.5;
   private readonly pmrem: PMREMGenerator;
-  private readonly desertSunCol = new Color(0xffeacc);
-  private readonly desertHemiSky = new Color(0xd6e9ff);
-  private readonly desertHemiGround = new Color(0x7c5a3c);
-  private readonly desertSkyCol = new Color(0xdcc7a8);
   private readonly studioEnvRT: WebGLRenderTarget;
   private readonly dayEnvRT: WebGLRenderTarget;
-  private readonly desertEnvRT: WebGLRenderTarget;
   private readonly nightEnvRT: WebGLRenderTarget;
   private readonly cubeRT: WebGLCubeRenderTarget;
   private readonly cubeCamera: CubeCamera;
@@ -544,7 +538,6 @@ export class EngineCore {
     this.pmrem.compileCubemapShader();
     this.studioEnvRT = this.pmrem.fromScene(new RoomEnvironment(), 0.04);
     this.dayEnvRT = this.bakeLightingEnv('day');
-    this.desertEnvRT = this.bakeLightingEnv('desert');
     this.nightEnvRT = this.bakeLightingEnv('night');
     this.scene.environment = this.dayEnvRT.texture;
     this.scene.environmentIntensity = 1.05;
@@ -664,18 +657,6 @@ export class EngineCore {
     this.renderDirty = true;
   }
 
-  /** Loads the built-in "Desert Proving Grounds" off-road map and applies sunlit Mojave desert lighting/PMREM. */
-  loadDesertProvingGrounds(): void {
-    const lowSpec = this.isMobilePhone || this.constrained;
-    let desertMap = this.builtinMapCache.get(DESERT_MAP_ID);
-    if (!desertMap) {
-      desertMap = buildDesertProvingGrounds(lowSpec);
-      if (!lowSpec) this.builtinMapCache.set(DESERT_MAP_ID, desertMap);
-    }
-    this.activateModMap(desertMap);
-    this.applyLightingMood(this.rain.intensity);
-  }
-
   /** Loads the built-in giant "Alpine Snow Valley" map with roads & real-time dynamic snow clearing under tires. */
   loadSnowValley(): void {
     const lowSpec = this.isMobilePhone || this.constrained;
@@ -715,9 +696,9 @@ export class EngineCore {
 
   /**
    * Pre-bakes a lightweight procedural PMREM environment map once at startup (zero per-frame allocations)
-   * so metallic paint, glass, and chrome reflect authentic outdoor Daylight, Mojave Desert, or Night lightformers.
+   * so metallic paint, glass, and chrome reflect authentic outdoor Daylight or Night lightformers.
    */
-  private bakeLightingEnv(mode: 'day' | 'desert' | 'night'): WebGLRenderTarget {
+  private bakeLightingEnv(mode: 'day' | 'night'): WebGLRenderTarget {
     const envScene = new Scene();
     const disposables: { dispose: () => void }[] = [];
     const track = <T extends { dispose: () => void }>(item: T): T => {
@@ -726,16 +707,15 @@ export class EngineCore {
     };
 
     const isNight = mode === 'night';
-    const isDesert = mode === 'desert';
     const domeGeo = track(new SphereGeometry(24, 24, 16));
     const domeMat = track(
       new ShaderMaterial({
         side: BackSide,
         depthWrite: false,
         uniforms: {
-          uTop: { value: new Color(isNight ? 0x162652 : isDesert ? 0x2f6ec4 : 0x26549c) },
-          uHorizon: { value: new Color(isNight ? 0x2c4478 : isDesert ? 0xe6d3b3 : 0xf0d8be) },
-          uGround: { value: new Color(isNight ? 0x1e2840 : isDesert ? 0x7c5736 : 0x2d3238) },
+          uTop: { value: new Color(isNight ? 0x162652 : 0x26549c) },
+          uHorizon: { value: new Color(isNight ? 0x2c4478 : 0xf0d8be) },
+          uGround: { value: new Color(isNight ? 0x1e2840 : 0x2d3238) },
         },
         vertexShader: `
           varying vec3 vPos;
@@ -836,7 +816,7 @@ export class EngineCore {
       const horizGeo = track(new PlaneGeometry(9.5, 0.9));
       const horizMat = track(
         new MeshBasicMaterial({
-          color: new Color(isDesert ? 0xffe6c4 : 0xfff3e2).multiplyScalar(1.9),
+          color: new Color(0xfff3e2).multiplyScalar(1.9),
           side: BackSide,
           toneMapped: false,
         }),
@@ -859,7 +839,7 @@ export class EngineCore {
 
   private getActiveFallbackEnv(): WebGLRenderTarget {
     if (this.nightFactor >= 0.5) return this.nightEnvRT;
-    return this.activeMapId === DESERT_MAP_ID ? this.desertEnvRT : this.dayEnvRT;
+    return this.dayEnvRT;
   }
 
   /** Switch between Day and Night Mode (smoothly transitions sky, lighting, PMREM env & fog; auto-enables headlights). */
@@ -881,7 +861,7 @@ export class EngineCore {
       } else if (this.reflectionQuality === 'low' && this.envRT) {
         this.scene.environment = this.envRT.texture;
       } else {
-        this.scene.environment = (night ? this.nightEnvRT : (this.activeMapId === DESERT_MAP_ID ? this.desertEnvRT : this.dayEnvRT)).texture;
+        this.scene.environment = (night ? this.nightEnvRT : this.dayEnvRT).texture;
       }
     }
     this.renderDirty = true;
@@ -907,11 +887,10 @@ export class EngineCore {
     return this.headlightsOn;
   }
 
-  /** Unified zero-GC Day / Desert / Night / Rain / Fog / Lightning lighting, PMREM env & fog mood controller. */
+  /** Unified zero-GC Day / Night / Rain / Fog / Lightning lighting, PMREM env & fog mood controller. */
   private applyLightingMood(r: number): void {
     const n = this.nightFactor;
     const fRaw = this.fogFactor;
-    const isDesert = this.activeMapId === DESERT_MAP_ID;
     const isSnow = this.activeMapId === SNOW_MAP_ID;
     // Cubic smoothstep easing for cinematic, non-linear fog roll-in & roll-out
     const f = fRaw * fRaw * (3 - 2 * fRaw);
@@ -924,25 +903,25 @@ export class EngineCore {
     this.vehicle.nightFactor = n;
     this.arena.setNightFactor(n);
 
-    // Calibrated crisp Day sun (2.1 / 2.0 Mojave Desert) vs cobalt-blue Night moonlight (0.42)
-    const dayDirI = Math.max(0.45, (isDesert ? 2.0 : 2.1) - r * 1.1 - f * 1.1);
+    // Calibrated crisp Day sun (2.1) vs cobalt-blue Night moonlight (0.42)
+    const dayDirI = Math.max(0.45, 2.1 - r * 1.1 - f * 1.1);
     const nightDirI = Math.max(0.18, 0.42 - r * 0.10 - f * 0.10);
     this.dirLight.intensity = dayDirI + (nightDirI - dayDirI) * n + flash * (1.75 - n * 0.2);
 
-    this.tmpLightCol.copy(isDesert ? this.desertSunCol : this.drySunCol).lerp(this.wetSunCol, Math.min(1, r + f * 0.80)).lerp(this.nightMoonCol, n);
+    this.tmpLightCol.copy(this.drySunCol).lerp(this.wetSunCol, Math.min(1, r + f * 0.80)).lerp(this.nightMoonCol, n);
     this.dirLight.color.copy(this.tmpLightCol);
 
-    // Hemisphere sky-to-ground fill: low (0.34 / 0.38 desert) so undersides & cast shadows stay genuinely dark
-    const dayHemiI = (isDesert ? 0.38 : 0.34) - r * 0.06 + f * 0.10;
+    // Hemisphere sky-to-ground fill: low (0.34) so undersides & cast shadows stay genuinely dark
+    const dayHemiI = 0.34 - r * 0.06 + f * 0.10;
     const nightHemiI = 0.56 - r * 0.08 + f * 0.05;
     this.hemiLight.intensity = dayHemiI + (nightHemiI - dayHemiI) * n + flash * (0.48 - n * 0.1);
 
-    this.tmpLightCol.copy(isDesert ? this.desertHemiSky : this.dryHemiSky).lerp(this.wetHemiSky, Math.min(1, r + f * 0.72)).lerp(this.nightHemiSky, n);
+    this.tmpLightCol.copy(this.dryHemiSky).lerp(this.wetHemiSky, Math.min(1, r + f * 0.72)).lerp(this.nightHemiSky, n);
     this.hemiLight.color.copy(this.tmpLightCol);
-    this.hemiLight.groundColor.copy(isDesert ? this.desertHemiGround : this.dryHemiGround).lerp(this.nightHemiGround, n);
+    this.hemiLight.groundColor.copy(this.dryHemiGround).lerp(this.nightHemiGround, n);
 
-    // ACESFilmic exposure 0.80 daylight (0.85 desert) for deep contrast, no glare; rich cobalt-blue night
-    this.renderer.toneMappingExposure = ((isDesert ? 0.85 : 0.80) - r * 0.06 - f * 0.04) * (1 - n) + (0.94 - f * 0.04) * n;
+    // ACESFilmic exposure 0.80 daylight for deep contrast, no glare; rich cobalt-blue night
+    this.renderer.toneMappingExposure = (0.80 - r * 0.06 - f * 0.04) * (1 - n) + (0.94 - f * 0.04) * n;
 
     // Scale environment reflection strength: 'off' = truly OFF (no envMap), 'high' = crisp 512 studio/sky PMREM, 'low' = live CubeCamera PMREM
     if (!this.showroomMode) {
@@ -961,7 +940,7 @@ export class EngineCore {
       }
     }
 
-    const baseSky = r > 0.001 ? this.rain.outSkyColor : (isDesert ? this.desertSkyCol : SKY_COLOR);
+    const baseSky = r > 0.001 ? this.rain.outSkyColor : SKY_COLOR;
     this.tmpSkyBg.copy(baseSky).lerp(this.nightSkyCol, n);
     if (f > 0.001) {
       this.tmpFogCol.copy(this.fogSkyCol).lerp(this.nightFogSkyCol, n);
@@ -973,9 +952,9 @@ export class EngineCore {
     }
     if (this.scene.fog instanceof FogExp2) {
       this.scene.fog.color.copy(this.tmpSkyBg);
-      // Distance haze: desert warmth, alpine snow valley depth cueing over the 5.2 km
+      // Distance haze: alpine snow valley depth cueing over the 5.2 km
       // open world (also hides far-plane pop), dense fog when Weather=Fog
-      const dayFog = (isDesert ? 0.00048 : isSnow ? 0.00030 : 0.000038) + r * 0.00055 + f * 0.026;
+      const dayFog = (isSnow ? 0.00030 : 0.000038) + r * 0.00055 + f * 0.026;
       const nightFog = (isSnow ? 0.00045 : 0.00058) + r * 0.00065 + f * 0.032;
       this.scene.fog.density = dayFog + (nightFog - dayFog) * n;
     }
@@ -1333,10 +1312,7 @@ export class EngineCore {
     this.arena.updateRadarDisplay(FNow[0], FNow[2], liveTel.speedKmh);
     // Determine active surface under car for surface-aware tire screech vs gravel/sand/snow roll (zero-GC)
     let audioSurface: AudioSurfaceType = 'asphalt';
-    if (this.activeMapId === DESERT_MAP_ID) {
-      this.arena.groundAt(FNow[0], FNow[2], this.audioGroundSample);
-      audioSurface = this.audioGroundSample.mu >= 0.92 ? 'asphalt' : this.audioGroundSample.mu <= 0.64 ? 'sand' : 'dirt';
-    } else if (this.activeMapId === SNOW_MAP_ID) {
+    if (this.activeMapId === SNOW_MAP_ID) {
       this.arena.groundAt(FNow[0], FNow[2], this.audioGroundSample);
       audioSurface = this.audioGroundSample.mu >= 0.85 ? 'asphalt' : 'snow';
     }
@@ -4289,7 +4265,6 @@ export class EngineCore {
     this.cubeRT.dispose();
     this.studioEnvRT.dispose();
     this.dayEnvRT.dispose();
-    this.desertEnvRT.dispose();
     this.nightEnvRT.dispose();
     this.envRT?.dispose();
     this.pmrem.dispose();

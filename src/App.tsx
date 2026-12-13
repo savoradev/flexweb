@@ -43,7 +43,6 @@ import {
 } from './components/MetalTouchControls';
 import { abortThumbnailCapture } from './engine/VehicleThumbnailCapturer';
 import type { ArenaMapZone } from './engine/CrashArena';
-import { DESERT_MAP_ID } from './engine/DesertArena';
 import { SNOW_MAP_ID } from './engine/SnowMountainArena';
 import {
   DEFAULT_SETTINGS,
@@ -1180,30 +1179,6 @@ export function App(): React.ReactElement {
     setScreen('playing');
   };
 
-  const launchDesertPlay = async (explicitCar?: CarOption) => {
-    const eng = engineRef.current;
-    const targetCar =
-      explicitCar ??
-      carOptions.find((c) => c.id === chosenCarId) ??
-      GITHUB_CAR_OPTIONS[0];
-    if (eng && targetCar && eng.activeCarId !== targetCar.id) {
-      await handleSelectCar(targetCar);
-    }
-    if (eng) {
-      eng.unlockAudio();
-      if (eng.activeMapId !== DESERT_MAP_ID) {
-        eng.loadDesertProvingGrounds();
-        setActiveMapId(DESERT_MAP_ID);
-      }
-      eng.setShowroomMode(false);
-      eng.setMenuDemoMode(false);
-      eng.setOverheadMapMode(false);
-      eng.loop.paused = false;
-      eng.loop.timeScale = 1.0;
-    }
-    setScreen('playing');
-  };
-
   const launchSnowPlay = async (explicitCar?: CarOption) => {
     const eng = engineRef.current;
     const targetCar =
@@ -1338,7 +1313,6 @@ export function App(): React.ReactElement {
           onOpenSettings={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('settings'); }}
           onBackHome={() => setScreen('menu')}
           onLaunchArena={() => { void launchArenaPlay(undefined, true); }}
-          onLaunchDesert={() => { void launchDesertPlay(); }}
           onLaunchSnow={() => { void launchSnowPlay(); }}
           onLaunchModMap={(m) => { void launchModMapPlay(m); }}
         />
