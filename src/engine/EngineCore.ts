@@ -25,7 +25,7 @@ import { loadSavedCarBuffer, saveUploadedCarGLB, setLastSelectedCarId } from './
 import type { SkinningWorkerPartInput, SkinningWorkerRequest, SkinningWorkerResponse } from './skinningWorker';
 import { BEAM_BROKEN } from './SoftBodySolver';
 import type { SimulatorSettings } from '../types/settings';
-import { getDefaultPaintHex, loadVehicleCustomization, type VehicleCustomization } from '../types/customization';
+import { getDefaultPaintHex, loadVehicleCustomization, migrateLegacyPaintHex, type VehicleCustomization } from '../types/customization';
 import { AudioSurfaceType, SoundEngine } from './SoundEngine';
 import { ReplayRecorder, type ReplayUIState } from './ReplayRecorder';
 export type { ReplayUIState };
@@ -647,6 +647,8 @@ export class EngineCore {
     this.scene.add(nextMap.group);
     this.replay.clear();
     this.vehicle.spawn(nextMap.spawnX, nextMap.spawnZ, 0, 0, false);
+    this.snapChaseCamToVehicle();
+    this.anchorFreeCamToVehicle();
     this.mobileReflBaked = false;
     this.renderDirty = true;
   }
@@ -679,6 +681,8 @@ export class EngineCore {
     this.arena.setCustomMap(null);
     this.replay.clear();
     this.vehicle.spawn(0, -20, 0, 0, false);
+    this.snapChaseCamToVehicle();
+    this.anchorFreeCamToVehicle();
     this.mobileReflBaked = false;
     this.applyLightingMood(this.rain.intensity);
     this.renderDirty = true;
@@ -1344,6 +1348,24 @@ export class EngineCore {
    * built underneath the map (`y = STUDIO_SHOWROOM_Y = -90`), returning a crisp 520×300 JPEG data URL.
    */
   captureStudioPortrait(quality = 0.80): string {
+    const root = this.vehicle.root;
+    const prevRootMat = new Matrix4().copy(root.matrix);
+    const prevRootVis = root.visible;
+    const prevCamPos = this.camera.position.clone();
+    const prevCamQuat = this.camera.quaternion.clone();
+    const prevCamUp = this.camera.up.clone();
+    const prevFov = this.camera.fov;
+    const prevAspect = this.camera.aspect;
+    const prevFog = this.scene.fog;
+    const prevBg = this.scene.background;
+    const prevEnv = this.scene.environment;
+    const prevSkyVis = this.skyDome.visible;
+    const prevFluidsVis = this.vehicle.fluids.group.visible;
+    const prevLatVis = this.latticeLines ? this.latticeLines.visible : false;
+    const prevLightPos = this.dirLight.position.clone();
+    const prevLightTarget = this.dirLight.target.position.clone();
+    const prevBodyOpacity = this.bodyOpacity;
+    let hadImpact = false;
     try {
       const W = 480;
       const H = 270;
@@ -1353,24 +1375,13 @@ export class EngineCore {
         this.studioCanvas.height = H;
       }
 
-      const root = this.vehicle.root;
-      const prevRootMat = new Matrix4().copy(root.matrix);
-      const prevCamPos = this.camera.position.clone();
-      const prevCamQuat = this.camera.quaternion.clone();
-      const prevCamUp = this.camera.up.clone();
-      const prevFov = this.camera.fov;
-      const prevAspect = this.camera.aspect;
-      const prevFog = this.scene.fog;
-      const prevBg = this.scene.background;
-      const prevEnv = this.scene.environment;
-      const prevSkyVis = this.skyDome.visible;
-      const prevFluidsVis = this.vehicle.fluids.group.visible;
-      const prevLatVis = this.latticeLines ? this.latticeLines.visible : false;
-      const prevLightPos = this.dirLight.position.clone();
-      const prevLightTarget = this.dirLight.target.position.clone();
+      // Thumbnails are always captured clean: never in X-Ray (transparent
+      // body) and never with the lattice overlay, whatever the live state.
+      if (prevBodyOpacity < 0.99) this.vehicle.setBodyOpacity(1.0);
+      root.visible = true;
 
       // Ensure pristine undeformed showroom body & straight wheels even if car was mid-crash in background demo
-      const hadImpact = this.vehicle.solver.peakImpact > 0.05;
+      hadImpact = this.vehicle.solver.peakImpact > 0.05;
       if (hadImpact) {
         this.vehicle.deformer.restore(this.vehicle.restLocal);
       }
@@ -1412,13 +1423,20 @@ export class EngineCore {
       } else {
         dataUrl = this.renderer.domElement.toDataURL('image/jpeg', quality);
       }
-
-      // Restore exact live arena state & re-render immediately so zero frames ever flash
+      return dataUrl;
+    } catch {
+      return '';
+    } finally {
+      // Restore exact live arena state even if the capture threw, so the
+      // car can never be left parked under the map or the scene left in
+      // studio lighting. Re-render immediately so zero frames ever flash.
       root.matrix.copy(prevRootMat);
       root.matrixWorldNeedsUpdate = true;
+      root.visible = prevRootVis;
       if (hadImpact) {
         this.vehicle.render(1, 0);
       }
+      if (prevBodyOpacity < 0.99) this.vehicle.setBodyOpacity(prevBodyOpacity);
       this.scene.fog = prevFog;
       this.scene.background = prevBg;
       this.scene.environment = prevEnv;
@@ -1436,10 +1454,6 @@ export class EngineCore {
       this.camera.quaternion.copy(prevCamQuat);
       this.camera.updateProjectionMatrix();
       this.renderer.render(this.scene, this.camera);
-
-      return dataUrl;
-    } catch {
-      return '';
     }
   }
 
@@ -1451,14 +1465,20 @@ export class EngineCore {
     if (!this.showroomMode) {
       return this.captureStudioPortrait(quality);
     }
+    const prevCamPos = this.camera.position.clone();
+    const prevCamQuat = this.camera.quaternion.clone();
+    const prevCamUp = this.camera.up.clone();
+    const prevFov = this.camera.fov;
+    const prevAspect = this.camera.aspect;
+    const prevBodyOpacity = this.bodyOpacity;
+    const prevLatVis = this.latticeLines ? this.latticeLines.visible : false;
     try {
       const W = 320;
       const H = 180;
-      const prevCamPos = this.camera.position.clone();
-      const prevCamQuat = this.camera.quaternion.clone();
-      const prevCamUp = this.camera.up.clone();
-      const prevFov = this.camera.fov;
-      const prevAspect = this.camera.aspect;
+
+      // Clean capture state: no X-Ray body, no lattice (restored below).
+      if (prevBodyOpacity < 0.99) this.vehicle.setBodyOpacity(1.0);
+      if (this.latticeLines) this.latticeLines.visible = false;
 
       // Place camera at a clean front-3/4 hero angle relative to current turntable yaw
       const yaw = this.showroomTurntableYaw;
@@ -1491,7 +1511,12 @@ export class EngineCore {
           dataUrl = thumbCanvas.toDataURL('image/jpeg', quality);
         }
       }
-
+      return dataUrl;
+    } catch {
+      return '';
+    } finally {
+      if (prevBodyOpacity < 0.99) this.vehicle.setBodyOpacity(prevBodyOpacity);
+      if (this.latticeLines) this.latticeLines.visible = prevLatVis;
       // Restore live showroom camera immediately so no frame ever flashes
       this.camera.fov = prevFov;
       this.camera.aspect = prevAspect;
@@ -1500,17 +1525,34 @@ export class EngineCore {
       this.camera.quaternion.copy(prevCamQuat);
       this.camera.updateProjectionMatrix();
       this.renderer.render(this.scene, this.camera);
-
-      return dataUrl;
-    } catch {
-      return '';
     }
   }
 
   setMenuDemoMode(active: boolean): void {
+    const wasActive = this.menuDemoMode;
     this.menuDemoMode = active;
+    if (active && !wasActive) {
+      // Returning to the main menu must always show the active car: make
+      // sure its model is in the scene and visible, and snap the menu
+      // camera behind it. (Previously, coming back in Free Cam left the
+      // camera frozen at the gameplay spot while the demo car drove away,
+      // so the menu track looked empty.)
+      if (!this.vehicle.root.parent) this.scene.add(this.vehicle.root);
+      if (!this.vehicle.glass.mesh.parent) this.scene.add(this.vehicle.glass.mesh);
+      this.vehicle.root.visible = true;
+      this.vehicle.glass.mesh.visible = true;
+      this.snapChaseCamToVehicle();
+      this.anchorFreeCamToVehicle();
+      this.renderDirty = true;
+    }
     if (!active) {
       this.userDragTimer = 0;
+      if (wasActive) {
+        // Resuming play from the menu: re-anchor the Free Cam on the car
+        // instead of wherever it was left before the menu.
+        this.anchorFreeCamToVehicle();
+        this.renderDirty = true;
+      }
     }
   }
 
@@ -1996,8 +2038,10 @@ export class EngineCore {
     let cfg = this.customizationByCar[carId];
     if (!cfg) {
       const legacyHex = this.paintByCar[carId] ?? fallbackPaintHex;
-      const fallbackStr =
-        legacyHex !== undefined ? `#${legacyHex.toString(16).padStart(6, '0')}` : getDefaultPaintHex(carId);
+      const fallbackStr = migrateLegacyPaintHex(
+        carId,
+        legacyHex !== undefined ? `#${legacyHex.toString(16).padStart(6, '0')}` : getDefaultPaintHex(carId),
+      );
       cfg = loadVehicleCustomization(carId, fallbackStr);
       this.customizationByCar[carId] = cfg;
     }
@@ -2196,6 +2240,13 @@ export class EngineCore {
       this.applyReplayPartsBound,
     );
     this.vehicle.replayBrakeOverride = -1;
+    // Keep the recording available after EXIT (same held state as after
+    // Repair/Respawn): it is only dropped once the car actually drives off
+    // (> 1.5 m from here or > 5 km/h, see step()).
+    this.replay.hold();
+    const F = this.vehicle.getFrame();
+    this.replayHoldAnchorX = F[0];
+    this.replayHoldAnchorZ = F[2];
     S.snapshotStepStart();
     this.vehicle.render(1, 0);
     this.renderDirty = true;
@@ -2294,7 +2345,13 @@ export class EngineCore {
       return;
     }
 
-    if (this.cameraMode === 'freecam') {
+    // The menu demo always frames the car with the chase camera, whatever
+    // mode gameplay was left in (Free Cam / interior / ...): the demo car
+    // must stay visible behind the main menu. The gameplay mode itself is
+    // untouched and resumes when leaving the menu.
+    const effectiveMode: CameraMode = this.menuDemoMode ? 'chase' : this.cameraMode;
+
+    if (effectiveMode === 'freecam') {
       const safeDt = Math.min(0.05, Math.max(0.001, dt));
       const cosP = Math.cos(this.freeCamPitch);
       const sinP = Math.sin(this.freeCamPitch);
@@ -2334,7 +2391,7 @@ export class EngineCore {
 
     if (this.userDragTimer > 0) this.userDragTimer = Math.max(0, this.userDragTimer - dt);
 
-    if (this.cameraMode === 'interior') {
+    if (effectiveMode === 'interior') {
       const P = this.vehicle.profile;
       const Xx = F[3], Xy = F[4], Xz = F[5];
       // Left-hand driver seat eye position inside cabin looking forward over dash & steering wheel.
@@ -2361,7 +2418,7 @@ export class EngineCore {
       return;
     }
 
-    if (this.cameraMode === 'hood') {
+    if (effectiveMode === 'hood') {
       const cz = this.vehicle.profile.cowlZ - 0.12;
       const cy = this.vehicle.profile.topY(cz) + 0.16;
       this.camera.position.set(
@@ -2378,7 +2435,7 @@ export class EngineCore {
       return;
     }
 
-    if (this.cameraMode === 'bumper') {
+    if (effectiveMode === 'bumper') {
       const bz = this.vehicle.profile.halfL + 0.06;
       const by = 0.48;
       this.camera.position.set(
@@ -2398,7 +2455,7 @@ export class EngineCore {
     this.camera.up.set(0, 1, 0);
     const targetLook = Scratch.v0.set(ox + Zx * 0.6, oy + 0.85, oz + Zz * 0.6);
 
-    if (this.cameraMode === 'orbit' || this.userDragTimer > 0) {
+    if (effectiveMode === 'orbit' || (!this.menuDemoMode && this.userDragTimer > 0)) {
       const cp = Math.cos(this.orbitPitch), sp = Math.sin(this.orbitPitch);
       const cy = Math.cos(this.orbitYaw), sy = Math.sin(this.orbitYaw);
       const desired = Scratch.v1.set(
@@ -2658,6 +2715,51 @@ export class EngineCore {
     (this.latticeLines.geometry.getAttribute('color') as BufferAttribute).needsUpdate = true;
   }
 
+  /**
+   * Re-anchors the Free Cam behind/above the car, looking at it, with zero
+   * velocity/input. Called on every teleport-style transition (Respawn,
+   * map/station teleport, car change, menu return/resume) so the Free Cam
+   * never stays frozen at the previous location — possibly inside a wall —
+   * while the car spawns elsewhere. Free flight afterwards is unchanged.
+   */
+  private anchorFreeCamToVehicle(): void {
+    const F = this.vehicle.getFrame();
+    this.freeCamPos.set(F[0] - F[9] * 6.2, F[1] + 2.1, F[2] - F[11] * 6.2);
+    const dx = F[0] - this.freeCamPos.x;
+    const dy = F[1] + 0.85 - this.freeCamPos.y;
+    const dz = F[2] - this.freeCamPos.z;
+    this.freeCamYaw = Math.atan2(dx, dz);
+    this.freeCamPitch = Math.atan2(dy, Math.hypot(dx, dz));
+    this.freeCamVel.set(0, 0, 0);
+    this.freeCamFwd = 0;
+    this.freeCamRight = 0;
+    this.freeCamUp = 0;
+    this.freeCamFast = false;
+  }
+
+  /** Snaps the chase camera behind the car (menu entry / map change). */
+  private snapChaseCamToVehicle(): void {
+    const F = this.vehicle.getFrame();
+    this.camPos.set(F[0] - F[9] * 6.2, F[1] + 2.1, F[2] - F[11] * 6.2);
+    this.camLook.set(F[0], F[1] + 0.85, F[2]);
+    this.camVel.set(0, 0, 0);
+    this.anchorFreeCamToVehicle();
+  }
+
+  /**
+   * X-Ray is a per-car inspection state: changing car resets body opacity
+   * to fully opaque so the next car (and its garage thumbnail) never
+   * inherits a transparent X-Ray body.
+   */
+  private resetXRayForCarChange(): void {
+    this.bodyOpacity = 1.0;
+    this.vehicle.setBodyOpacity(1.0);
+    for (let i = 0; i < this.extraVehicles.length; i++) {
+      this.extraVehicles[i].vehicle.setBodyOpacity(1.0);
+    }
+    writePersistedSettings({ bodyOpacity: 1.0 });
+  }
+
   setFreeCamInput(forward: number, right: number, up: number, fast: boolean): void {
     this.freeCamFwd = forward;
     this.freeCamRight = right;
@@ -2673,13 +2775,7 @@ export class EngineCore {
         // Starting from an on-car eye point would leave the Free Cam inside the
         // bodywork with an identical image: pull it outside, behind/above the
         // car, looking at it, so the viewpoint visibly changes.
-        const F = this.vehicle.getFrame();
-        this.freeCamPos.set(F[0] - F[9] * 6.2, F[1] + 2.1, F[2] - F[11] * 6.2);
-        const dx = F[0] - this.freeCamPos.x;
-        const dy = F[1] + 0.85 - this.freeCamPos.y;
-        const dz = F[2] - this.freeCamPos.z;
-        this.freeCamYaw = Math.atan2(dx, dz);
-        this.freeCamPitch = Math.atan2(dy, Math.hypot(dx, dz));
+        this.anchorFreeCamToVehicle();
       } else {
         this.freeCamPos.copy(this.camera.position);
         const dir = Scratch.v0;
@@ -2836,6 +2932,7 @@ export class EngineCore {
 
     this.vehicle.headlightsOn = this.headlightsOn;
     this.vehicle.spawn(safeX, safeZ, yaw, 0, false);
+    this.anchorFreeCamToVehicle();
     this.replayHoldAnchorX = safeX;
     this.replayHoldAnchorZ = safeZ;
     this.lastShadowX = Number.NaN;
@@ -2870,9 +2967,14 @@ export class EngineCore {
         if (!mesh.isMesh) return;
         const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
         for (const m of mats) {
-          const sm = m as { name?: string; color?: Color; needsUpdate?: boolean } | null;
-          if (sm?.color && sm.name && /^(Car_?paint|Car_?Paint_?\.?\d*|CARS|carpaint_second|ARm4_main)$/i.test(sm.name)) {
+          const sm = m as { name?: string; color?: Color; needsUpdate?: boolean; userData?: Record<string, unknown> } | null;
+          if (sm?.color && sm.name && /^(Car_?paint|Car_?Paint_?\.?\d*|CARS|carpaint_second|ARm4_main|[A-Za-z0-9_]+_paint)$/i.test(sm.name)) {
             sm.color.copy(c);
+            // Keep the X-Ray restore colour in sync so exiting X-Ray does
+            // not resurrect the previous paint.
+            if (sm.userData && sm.userData.__baseTransparent !== undefined) {
+              sm.userData.__baseColor = hex;
+            }
             sm.needsUpdate = true;
           }
         }
@@ -2905,6 +3007,7 @@ export class EngineCore {
    *  4. Cached TypedArray hydration (<200ms) OR Web Worker O(V) skinning + adjacency (zero-copy Transferables)
    */
   async selectCar(option: CarOption, onProgress?: LoadProgressCallback): Promise<void> {
+    if (option.id !== this.activeCarId) this.resetXRayForCarChange();
     const gen = ++this.loadGeneration;
     // Immediately abort any previous in-flight .glb network stream so bandwidth is never wasted
     if (this.activeFetchAbort) {
@@ -2992,7 +3095,8 @@ export class EngineCore {
       this.activeCarId = option.id;
       setLastSelectedCarId(option.id);
       this.applySavedCustomizationForCar(option.id, this.paintByCar[option.id] ?? option.paint);
-      if (this.bodyOpacity < 0.99) this.vehicle.setBodyOpacity(this.bodyOpacity);
+      // A cached vehicle may have been parked while X-Ray was on.
+      this.vehicle.setBodyOpacity(1.0);
       this.scene.add(this.vehicle.root);
       this.scene.add(this.vehicle.glass.mesh);
       this.scene.add(this.vehicle.fluids.group);
@@ -3106,6 +3210,7 @@ export class EngineCore {
    * parses and fits its soft-body lattice via safe skinning + cache, and makes it the single active car in RAM.
    */
   async loadCustomGLBFile(file: File, onProgress?: LoadProgressCallback): Promise<CarOption> {
+    this.resetXRayForCarChange();
     const gen = ++this.loadGeneration;
     const totalTag = `[FlexWeb Load] Total (${file.name})`;
     console.time(totalTag);
@@ -3154,6 +3259,7 @@ export class EngineCore {
     buffer: ArrayBuffer,
     onProgress?: LoadProgressCallback,
   ): Promise<void> {
+    if (option.id !== this.activeCarId) this.resetXRayForCarChange();
     const gen = ++this.loadGeneration;
     const totalTag = `[FlexWeb Load] Total (${option.name})`;
     console.time(totalTag);
@@ -3318,7 +3424,7 @@ export class EngineCore {
       showLattice: this.showLattice,
       bodyOpacity: this.bodyOpacity,
     });
-    if (this.bodyOpacity < 0.99) this.vehicle.setBodyOpacity(this.bodyOpacity);
+    this.vehicle.setBodyOpacity(1.0);
     this.scene.add(this.vehicle.root);
     this.scene.add(this.vehicle.glass.mesh);
     this.scene.add(this.vehicle.fluids.group);
@@ -3480,7 +3586,7 @@ export class EngineCore {
     }
     this.sound.setProfileFromCarName(this.vehicle.name);
     this.applySavedCustomizationForCar(this.activeCarId, this.paintByCar[this.activeCarId] ?? fallbackPaint);
-    if (this.bodyOpacity < 0.99) this.vehicle.setBodyOpacity(this.bodyOpacity);
+    this.vehicle.setBodyOpacity(1.0);
     this.scene.add(this.vehicle.root);
     this.scene.add(this.vehicle.glass.mesh);
     this.scene.add(this.vehicle.fluids.group);

@@ -10,6 +10,7 @@ import {
   deleteNamedPreset,
   getActivePresetId,
   getDefaultPaintHex,
+  getPaintPresetName,
   listSavedPresets,
   loadVehicleCustomization,
   PAINT_PRESETS,
@@ -23,6 +24,7 @@ import {
 const PAINT_SWATCHES = PAINT_PRESETS.slice(0, 9).map((p) => ({
   name: p.name,
   hex: parseInt(p.hex.slice(1), 16),
+  hexStr: p.hex.toUpperCase(),
   finish: p.finish.charAt(0).toUpperCase() + p.finish.slice(1),
 }));
 
@@ -304,6 +306,14 @@ export function CarSelectorModal({
             {(() => {
               const activePreset = pickedPresets.find((p) => p.id === activePresetId) ?? null;
               const previewImg = activePreset?.thumbnail || getThumb(pickedCar);
+              // The preview image is a static render, so tint it with the
+              // currently picked paint (blend-mode: color keeps the shading)
+              // and label it with the exact preset name + hex. Clicking a
+              // swatch therefore changes the preview immediately, in sync
+              // with the mesh colour applied in game.
+              const pickedHex = pickedHexByCar[pickedCar.id];
+              const pickedHexStr =
+                pickedHex !== undefined ? `#${pickedHex.toString(16).padStart(6, '0')}` : null;
               return (
                 <div className="fx-paint-popup-preview">
                   {previewImg ? (
@@ -316,10 +326,31 @@ export function CarSelectorModal({
                       </strong>
                     </div>
                   )}
+                  {previewImg && pickedHexStr && (
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        background: pickedHexStr,
+                        mixBlendMode: 'color',
+                        opacity: 0.55,
+                        pointerEvents: 'none',
+                      }}
+                    />
+                  )}
                   <div className="fx-car-media-vignette" aria-hidden="true" />
                   <span className="fx-preview-config-badge">
                     {activePreset ? activePreset.name : 'STOCK'}
                   </span>
+                  {pickedHexStr && (
+                    <span
+                      className="fx-preview-config-badge"
+                      style={{ left: 'auto', right: 10 }}
+                    >
+                      {getPaintPresetName(pickedHexStr)} {pickedHexStr.toUpperCase()}
+                    </span>
+                  )}
                 </div>
               );
             })()}
@@ -439,7 +470,11 @@ export function CarSelectorModal({
             </div>
 
             <div className="bng-detail-paint">
-              <span className="popover-label">Body Paint (Real-Time)</span>
+              <span className="popover-label">
+                Body Paint (Real-Time)
+                {pickedHexByCar[pickedCar.id] !== undefined &&
+                  ` — ${getPaintPresetName(`#${pickedHexByCar[pickedCar.id].toString(16).padStart(6, '0')}`)} #${pickedHexByCar[pickedCar.id].toString(16).padStart(6, '0').toUpperCase()}`}
+              </span>
               <div className="bng-swatch-grid">
                 {PAINT_SWATCHES.map((sw) => {
                   const isPicked = pickedHexByCar[pickedCar.id] === sw.hex;
@@ -449,7 +484,7 @@ export function CarSelectorModal({
                       type="button"
                       className={`bng-swatch-btn ${isPicked ? 'active' : ''}`}
                       style={isPicked ? { borderColor: '#f59e0b', boxShadow: '0 0 0 1px rgba(245,158,11,0.55)' } : undefined}
-                      title={`${sw.name} (${sw.finish})`}
+                      title={`${sw.name} ${sw.hexStr} (${sw.finish})`}
                       onClick={() => {
                         setPickedHexByCar((prev) => ({ ...prev, [pickedCar.id]: sw.hex }));
                         onPickPaint(pickedCar, sw.hex);

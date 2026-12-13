@@ -1713,7 +1713,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (let i = 0; i < mats.length; i++) {
         const sm = mats[i] as MeshStandardMaterial;
-        if (sm?.name && /^(Car_?paint|Car_?Paint_?\.?\d*|CARS|carpaint_second|ARm4_main)$/i.test(sm.name)) {
+        if (sm?.name && /^(Car_?paint|Car_?Paint_?\.?\d*|CARS|carpaint_second|ARm4_main|[A-Za-z0-9_]+_paint)$/i.test(sm.name)) {
           addMat(sm);
         }
       }
@@ -1776,6 +1776,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       } else {
         sm.map = (sm.userData.__origMap as CanvasTexture | null) ?? null;
         sm.color.set(paint.colorHex);
+      }
+      // If X-Ray is active, its saved base colour must follow the new paint
+      // so exiting X-Ray does not resurrect the previous colour.
+      if (sm.userData.__baseTransparent !== undefined) {
+        sm.userData.__baseColor = hasLivery && liveryTex ? 0xffffff : parseInt(paint.colorHex.replace('#', ''), 16);
       }
 
       const phys = sm as MeshPhysicalMaterial;
@@ -6077,6 +6082,14 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       if (sm.color && typeof sm.userData.__baseColor === 'number') sm.color.setHex(sm.userData.__baseColor);
       if (sm.emissive && typeof sm.userData.__baseEmissive === 'number') sm.emissive.setHex(sm.userData.__baseEmissive);
       if (typeof sm.userData.__baseEmissiveInt === 'number') sm.emissiveIntensity = sm.userData.__baseEmissiveInt;
+      // Clear the saved base state: the next X-Ray entry must snapshot the
+      // then-current paint/opacity, not restore this stale one again.
+      delete sm.userData.__baseTransparent;
+      delete sm.userData.__baseOpacity;
+      delete sm.userData.__baseDepthWrite;
+      delete sm.userData.__baseColor;
+      delete sm.userData.__baseEmissive;
+      delete sm.userData.__baseEmissiveInt;
     };
 
     const applyGhost = (m: Material | null | undefined, targetOpacity: number): void => {
@@ -6974,6 +6987,12 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   const seenMats = new Set<Material>();
   const replacedMats = new Map<Material, Material>();
   const rearTaillightClones = new Map<Material, MeshStandardMaterial>();
+  // BMW M4 Competition 2024: the wide rear trunk panel ships with the
+  // generic black material (M4_2024_trunk_..._Black, ~1.22 m wide) while the
+  // rest of the body uses M4_2024_paint, so the hatch looked matte black on
+  // a silver car. That one panel is repainted with the body paint; genuine
+  // black trim (diffuser, light frames, trunk interior) is left alone.
+  let m4TrunkPaintMat: MeshPhysicalMaterial | null = null;
   const rearReverseClones = new Map<Material, MeshStandardMaterial>();
   const frontHeadlightClones = new Map<Material, MeshStandardMaterial>();
   const frontDrlClones = new Map<Material, MeshStandardMaterial>();
@@ -7052,6 +7071,24 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     for (let mi = 0; mi < list.length; mi++) {
       const m = list[mi];
       if (!m) continue;
+      if (/M4_2024_trunk\/[^/]*_Black_\d+$/i.test(e.path)) {
+        if (!m4TrunkPaintMat) {
+          m4TrunkPaintMat = new MeshPhysicalMaterial({
+            name: 'M4_2024_paint',
+            color: overridePaint ?? defaultPaint,
+            metalness: 0.72,
+            roughness: 0.16,
+            clearcoat: 1.0,
+            clearcoatRoughness: 0.03,
+            reflectivity: 1.0,
+            envMapIntensity: 1.45,
+            side: DoubleSide,
+          });
+          paintMaterials.push(m4TrunkPaintMat);
+        }
+        list[mi] = m4TrunkPaintMat;
+        continue;
+      }
       const existing = replacedMats.get(m);
       if (existing) {
         list[mi] = existing;
@@ -7150,7 +7187,13 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
       const isRearTaillightTube =
         isRearZone &&
         !/brakepedal|brakedisc|caliper|reflector_bumper|common_black|signal|rev/i.test(matName) &&
+        !/_Black$/i.test(matName) &&
         (/ARm4_taillight_alt|ARm4_chmsl|taillight|tail_?light|rear_?light|red_?light|brake_?light|redglass/i.test(matName) ||
+          // BMW M4 Competition 2024: the actual LED tubes use the generic
+          // black M4_2024_LS8 material and are only identifiable by node
+          // name (..._taillight_2025_0 / ..._LS5_0 / ..._RS3_0). Without
+          // this they stayed black under the smoked cover: pale taillights.
+          /(?:taillight_2025|_LS5|_RS3)_\d+$/i.test(pathStr) ||
           (isDodgeDemon && /^GLSS$/i.test(matName) && e.box.max.z < -profile.halfL * 0.55));
       if (isRearTaillightTube && sm.isMeshStandardMaterial) {
         let tlMat = rearTaillightClones.get(m);
@@ -7242,7 +7285,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
         sm.roughness = Math.min(sm.roughness ?? 0.08, 0.06);
         sm.envMapIntensity = 1.9;
       }
-      if (/^(Car_?paint|Car_?Paint_?\.?\d*|CARS|carpaint_second|ARm4_main)$/i.test(sm.name)) {
+      if (/^(Car_?paint|Car_?Paint_?\.?\d*|CARS|carpaint_second|ARm4_main|[A-Za-z0-9_]+_paint)$/i.test(sm.name)) {
         const phys = new MeshPhysicalMaterial({
           name: sm.name,
           color: sm.color.clone(),

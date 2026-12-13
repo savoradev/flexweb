@@ -110,12 +110,15 @@ export const MotorsportCluster = forwardRef<MotorsportClusterHandle, MotorsportC
 
         const c = lastText.current;
 
-        const rpmStr = String(Math.round(tel.rpm));
+        // Digital readouts use the same smoothed values as the needles:
+        // one displayed source, so digits and needle can no longer disagree
+        // by several km/h during hard acceleration/braking.
+        const rpmStr = String(Math.round(smoothRpm.current));
         if (rpmDigitsRef.current && c.rpm !== rpmStr) {
           c.rpm = rpmStr;
           rpmDigitsRef.current.textContent = rpmStr;
         }
-        const spdStr = rawSpeed.toFixed(1);
+        const spdStr = smoothSpd.current.toFixed(1);
         if (spdDigitsRef.current && c.spd !== spdStr) {
           c.spd = spdStr;
           spdDigitsRef.current.textContent = spdStr;

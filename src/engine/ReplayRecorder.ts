@@ -296,7 +296,9 @@ export class ReplayRecorder {
       progress: this.count > 1 ? this.playFrame / maxIdx : 0,
       currentSec,
       durationSec,
-      canReplay: this.count >= 15,
+      // Same threshold as enter(): if a recording exists, the button must
+      // be usable (previously greyed out below 15 frames with no reason).
+      canReplay: this.count >= 2,
     };
   }
 }

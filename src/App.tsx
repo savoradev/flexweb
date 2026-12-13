@@ -1660,7 +1660,13 @@ export function App(): React.ReactElement {
                   <button
                     type="button"
                     className={`fx-hud-pill ${stats?.replay?.active ? 'active' : ''}`}
-                    title="Instant Crash Replay (slow-motion timeline)"
+                    title={
+                      stats?.replay?.active
+                        ? 'Return to live driving'
+                        : stats?.replay?.canReplay
+                          ? 'Instant Crash Replay (slow-motion timeline)'
+                          : 'Replay unavailable — drive or crash first to record one (changing car clears the previous recording)'
+                    }
                     disabled={!stats?.replay?.active && !stats?.replay?.canReplay}
                     onClick={() => {
                       const eng = engineRef.current;
