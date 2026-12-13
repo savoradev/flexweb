@@ -614,6 +614,31 @@ export function App(): React.ReactElement {
   const [camDrawerOpen, setCamDrawerOpen] = useState(false);
   const [cameraToast, setCameraToast] = useState<string | null>(null);
   const cameraToastTimerRef = useRef<number | null>(null);
+  // Detachable-part HUD notifications: queue drained one at a time so a
+  // multi-part crash shows each message briefly instead of spamming.
+  const [partToast, setPartToast] = useState<string | null>(null);
+  const partToastQueueRef = useRef<string[]>([]);
+  const partToastSeqRef = useRef(0);
+  const partToastTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    const tel = stats?.telemetry;
+    if (!tel || tel.partEventSeq === partToastSeqRef.current) return;
+    const from = Math.max(partToastSeqRef.current, tel.partEventSeq - 4);
+    for (let seq = from; seq < tel.partEventSeq; seq++) {
+      const msg = tel.partEventRing[seq % 4];
+      if (msg) partToastQueueRef.current.push(msg);
+    }
+    partToastSeqRef.current = tel.partEventSeq;
+    if (partToastTimerRef.current === null) {
+      const showNext = () => {
+        const next = partToastQueueRef.current.shift();
+        if (!next) { setPartToast(null); partToastTimerRef.current = null; return; }
+        setPartToast(next);
+        partToastTimerRef.current = window.setTimeout(showNext, 1600);
+      };
+      showNext();
+    }
+  }, [stats]);
 
   // Single entry point for camera changes (KeyC, Shift+C, CAM drawer):
   // applies the mode, syncs HUD stats immediately and shows the camera
@@ -1698,6 +1723,12 @@ export function App(): React.ReactElement {
           {cameraToast && (
             <div className="fx-camera-toast" role="status" aria-live="polite">
               {cameraToast}
+            </div>
+          )}
+
+          {partToast && (
+            <div className="fx-part-toast" role="status" aria-live="polite">
+              {partToast}
             </div>
           )}
 

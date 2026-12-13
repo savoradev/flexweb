@@ -255,6 +255,10 @@ export interface PartState {
   leftBeams?: number[];
   rightBeams?: number[];
   state: 'attached' | 'unlatched' | 'detached';
+  /** Plastic strain on latch beams that pops the latch (stage 1). */
+  latchBreakStrain: number;
+  /** Plastic strain on hinge/mount beams that tears the part off (stage 2). */
+  breakThreshold: number;
 }
 
 export type TransmissionMode = 'auto' | 'semi' | 'manual';
@@ -308,6 +312,12 @@ export interface VehicleTelemetry {
   mech: VehicleMechanicalState;
   midRearEngine: boolean;
   parts: { label: string; state: string }[];
+  /** Latest detachable-part event for the HUD toast ('' = none yet). */
+  partEvent: string;
+  /** Monotonic counter bumped on every part event; HUD watches for changes. */
+  partEventSeq: number;
+  /** Ring of the last 4 part-event messages, indexed by (seq - 1) % 4. */
+  partEventRing: string[];
   nodes: number;
   beams: number;
   skinnedVerts: number;
@@ -332,6 +342,7 @@ interface WheelState {
   detX: number; detY: number; detZ: number;
   detVx: number; detVy: number; detVz: number;
   detYaw: number;
+  detSleeping: boolean; detSleepTimer: number; bentNotified: boolean;
   knuckle: Object3D; spinner: Object3D;
   // Vehicle Fundamentals tire & wheel-spin state
   longitudinalGrip: number;
@@ -1172,7 +1183,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const isCoreBody = (i: number) => nodes[i].group === NODE_BODY;
 
     // 1. Hood: hinged at LEFT & RIGHT cowl corners (unbreakable hinges), front latches pop open on medium crashes
-    const hood: PartState = { name: 'hood', label: 'Hood', group: DeformGroup.Hood, beams: [], hingeBeams: [], latchBeams: [], state: 'attached' };
+    const hood: PartState = { name: 'hood', label: 'Hood', group: DeformGroup.Hood, beams: [], hingeBeams: [], latchBeams: [], state: 'attached', latchBreakStrain: 0.10, breakThreshold: 0.34 };
     attach(hood, hoodGrid[0][0], 3, Zone.Hinge, 'hinge', BEAM_UNBREAKABLE, 1.55, 1.8, 2.2, isCoreBody, 3.0);
     attach(hood, hoodGrid[0][hoodCols - 1], 3, Zone.Hinge, 'hinge', BEAM_UNBREAKABLE, 1.55, 1.8, 2.2, isCoreBody, 3.0);
     for (let c = 0; c < hoodCols; c++) {
@@ -1184,7 +1195,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
 
     // 2. Trunk: hinged at front deck (Zone.Hinge), latched at rear tail (Zone.Latch)
-    const trunk: PartState = { name: 'trunk', label: 'Trunk', group: DeformGroup.Trunk, beams: [], hingeBeams: [], latchBeams: [], state: 'attached' };
+    const trunk: PartState = { name: 'trunk', label: 'Trunk', group: DeformGroup.Trunk, beams: [], hingeBeams: [], latchBeams: [], state: 'attached', latchBreakStrain: 0.14, breakThreshold: 0.42 };
     for (let c = 0; c < 3; c++) {
       attach(trunk, trunkGrid[0][c], 3, Zone.Hinge, 'hinge', 0, 1.5, 2.2, 2.2, isCoreBody, 3.20);
     }
@@ -1197,7 +1208,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     // 3. Front Bumper: left (i=0,1), center (i=2), and right (i=3,4) mounts — crumples with nose before tearing
     const bf: PartState = {
       name: 'bumperF', label: 'Front bumper', group: DeformGroup.BumperF,
-      beams: [], hingeBeams: [], latchBeams: [], leftBeams: [], rightBeams: [], state: 'attached',
+      beams: [], hingeBeams: [], latchBeams: [], leftBeams: [], rightBeams: [], state: 'attached', latchBreakStrain: 0.22, breakThreshold: 0.32,
     };
     {
       const F0 = stations[0];
@@ -1224,7 +1235,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     // 4. Rear Bumper: isolated on head-on, crumples & hangs before full rear tear-off
     const br: PartState = {
       name: 'bumperR', label: 'Rear bumper', group: DeformGroup.BumperR,
-      beams: [], hingeBeams: [], latchBeams: [], leftBeams: [], rightBeams: [], state: 'attached',
+      beams: [], hingeBeams: [], latchBeams: [], leftBeams: [], rightBeams: [], state: 'attached', latchBreakStrain: 0.22, breakThreshold: 0.32,
     };
     for (let i = 0; i < bumperR.length; i++) {
       const isCenter = i === 2;
@@ -1253,9 +1264,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         attach(part, door.low[c], 2, Zone.Latch, 'latch', 0, 0.42, 1.5, 0.90, isInnerCabinFloor, 1.20);
       }
     };
-    const dl: PartState = { name: 'doorL', label: 'Left door', group: DeformGroup.DoorL, beams: [], hingeBeams: [], latchBeams: [], state: 'attached' };
+    const dl: PartState = { name: 'doorL', label: 'Left door', group: DeformGroup.DoorL, beams: [], hingeBeams: [], latchBeams: [], state: 'attached', latchBreakStrain: 0.08, breakThreshold: 0.42 };
     wireDoorAttachments(dl, doorL, DeformGroup.SideL, 1);
-    const dr: PartState = { name: 'doorR', label: 'Right door', group: DeformGroup.DoorR, beams: [], hingeBeams: [], latchBeams: [], state: 'attached' };
+    const dr: PartState = { name: 'doorR', label: 'Right door', group: DeformGroup.DoorR, beams: [], hingeBeams: [], latchBeams: [], state: 'attached', latchBreakStrain: 0.08, breakThreshold: 0.42 };
     wireDoorAttachments(dr, doorR, DeformGroup.SideR, -1);
     this.parts.push(hood, trunk, bf, br, dl, dr);
 
@@ -1411,7 +1422,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         prevSkidX: 0, prevSkidZ: 0, hasPrevSkid: false,
         bentCamber: 0, bentToe: 0, detached: false,
         tyreFlat: 0, tyreLeaking: 0,
-        detX: 0, detY: 0, detZ: 0, detVx: 0, detVy: 0, detVz: 0, detYaw: 0,
+        detX: 0, detY: 0, detZ: 0, detVx: 0, detVy: 0, detVz: 0, detYaw: 0, detSleeping: false, detSleepTimer: 0, bentNotified: false,
         knuckle, spinner,
         longitudinalGrip: 0,
         lateralGrip: 0,
@@ -1576,6 +1587,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       },
       midRearEngine: isMidRear,
       parts: this.parts.map((p) => ({ label: p.label, state: p.state })),
+      partEvent: '', partEventSeq: 0, partEventRing: ['', '', '', ''],
       nodes: n, beams: beams.length, skinnedVerts: 0,
       simBytes: this.solver.pool.totalBytes + this.deformer.bytes + this.baseline.bytes,
     };
@@ -2380,7 +2392,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       w.slip = 0; w.slipRatio = 0; w.combinedSlip = 0; w.camberDyn = 0; w.hasPrevSkid = false;
       w.bentCamber = 0; w.bentToe = 0; w.detached = false;
       w.tyreFlat = 0; w.tyreLeaking = 0;
-      w.detX = 0; w.detY = 0; w.detZ = 0; w.detVx = 0; w.detVy = 0; w.detVz = 0; w.detYaw = 0;
+      w.detX = 0; w.detY = 0; w.detZ = 0; w.detVx = 0; w.detVy = 0; w.detVz = 0; w.detYaw = 0; w.detSleeping = false; w.detSleepTimer = 0; w.bentNotified = false;
       w.longitudinalGrip = 0;
       w.lateralGrip = 0;
       w.isRolling = true;
@@ -2855,6 +2867,21 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     for (let w = 0; w < 4; w++) {
       const W = this.wheels[w];
       if (W.detached) {
+        // Sleeping detached wheel: zero cost until the car drives into it.
+        if (W.detSleeping) {
+          const dxW = W.detX - F[0], dzW = W.detZ - F[2];
+          const carSpdW = Math.abs(this.speed);
+          if (carSpdW > 1.2 && dxW * dxW + dzW * dzW < 6.25 && Math.abs(W.detY - F[1]) < 1.35) {
+            W.detSleeping = false; W.detSleepTimer = 0;
+            const dW = Math.hypot(dxW, dzW) || 1;
+            W.detVx = (dxW / dW) * Math.min(6, carSpdW * 0.5);
+            W.detVy = Math.min(2.4, 0.7 + carSpdW * 0.1);
+            W.detVz = (dzW / dW) * Math.min(6, carSpdW * 0.5);
+          } else {
+            W.contact = false; W.load = 0;
+            continue;
+          }
+        }
         // Lightweight rigid-wheel rolling, ground bounce & barrier bounce in world space (zero allocations)
         if (!Number.isFinite(W.detX) || !Number.isFinite(W.detY) || !Number.isFinite(W.detZ)) {
           W.detX = F[0]; W.detY = Math.max(0.5, F[1]); W.detZ = F[2];
@@ -2914,6 +2941,45 @@ export class SoftBodyVehicle implements SubstepForceProvider {
                 W.detYaw = Math.atan2(W.detVx, W.detVz);
               }
             }
+          }
+        }
+        if (S.world) {
+          const wr2 = W.radius;
+          const cFound = S.world.queryCyls
+            ? S.world.queryCyls(W.detX - wr2, W.detZ - wr2, W.detX + wr2, W.detZ + wr2, this.debrisQueryIds, 8)
+            : 0;
+          const C = S.world.cyls;
+          for (let ci = 0; ci < cFound; ci++) {
+            const o = this.debrisQueryIds[ci] * CYL_STRIDE;
+            if (W.detY + wr2 < C[o + 3] || W.detY - wr2 > C[o + 4]) continue;
+            const dx = W.detX - C[o], dz = W.detZ - C[o + 1];
+            const rr = C[o + 2] + wr2;
+            const d2 = dx * dx + dz * dz;
+            if (d2 < rr * rr && d2 > 1e-8) {
+              const d = Math.sqrt(d2);
+              const nx = dx / d, nz = dz / d;
+              W.detX = C[o] + nx * rr;
+              W.detZ = C[o + 1] + nz * rr;
+              const vn = W.detVx * nx + W.detVz * nz;
+              if (vn < 0) {
+                W.detVx -= 1.32 * vn * nx;
+                W.detVz -= 1.32 * vn * nz;
+                W.detYaw = Math.atan2(W.detVx, W.detVz);
+              }
+            }
+          }
+          // Sleep once settled on the ground to save CPU.
+          S.world.groundAt(W.detX, W.detZ, gs, W.detY);
+          const onGroundW = W.detY <= gs.h + W.radius * 0.95;
+          const spd2W = W.detVx * W.detVx + W.detVy * W.detVy + W.detVz * W.detVz;
+          if (onGroundW && spd2W < 0.04) {
+            W.detSleepTimer += h;
+            if (W.detSleepTimer > 0.4) {
+              W.detVx = 0; W.detVy = 0; W.detVz = 0; W.omega = 0;
+              W.detSleeping = true;
+            }
+          } else {
+            W.detSleepTimer = 0;
           }
         }
         W.contact = false;
@@ -4785,6 +4851,32 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.glass.spawnBurst(wx, wy, wz, bvx * 0.25, bvy * 0.25, bvz * 0.25, wnx, wny, wnz, count);
   }
 
+  /**
+   * Detachable-part feedback: HUD toast via telemetry + pooled spark burst at
+   * the tear point. Called only on state transitions (never per frame), so
+   * the single string write is not a hot-loop allocation.
+   */
+  private emitPartEvent(message: string, x: number, y: number, z: number, intensity: number): void {
+    this.telemetry.partEvent = message;
+    this.telemetry.partEventRing[this.telemetry.partEventSeq % 4] = message;
+    this.telemetry.partEventSeq++;
+    this.fluids.emitImpactBurst(x, y, z, intensity);
+  }
+
+  /** Centroid of a part's solver nodes, written into pre-allocated scratch. */
+  private readonly partCentroid = new Float32Array(3);
+  private computePartCentroid(group: DeformGroup): Float32Array {
+    const S = this.solver;
+    let cx = 0, cy = 0, cz = 0, n = 0;
+    for (let i = 0; i < S.nodeCount; i++) {
+      if (S.group[i] !== group) continue;
+      cx += S.px[i]; cy += S.py[i]; cz += S.pz[i]; n++;
+    }
+    const inv = n > 0 ? 1 / n : 0;
+    this.partCentroid[0] = cx * inv; this.partCentroid[1] = cy * inv; this.partCentroid[2] = cz * inv;
+    return this.partCentroid;
+  }
+
   private updateParts(): void {
     const S = this.solver;
     const flags = S.flags;
@@ -4801,7 +4893,14 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       for (let k = 0; k < sb.length; k++) {
         if (flags[sb[k]] & BEAM_BROKEN) brokenSusp++;
       }
-      if (brokenSusp >= 5 || (S.cObstacle[W.hubNode] && S.lastImpact > 38.0 && brokenSusp >= 3)) {
+      // Pre-compute bend so a violent corner hit can tear the wheel off in
+      // the same frame the spindle folds (full bend update runs below).
+      if (sb.length >= 6) {
+        const st = (idx: number) => { const bb = sb[idx]; const r0 = rest0[bb] || 1; return (rest[bb] - r0) / r0; };
+        W.bentCamber = Math.max(-0.42, Math.min(0.42, (((st(2) + st(3)) - (st(0) + st(1))) * 0.5) * 4.5));
+        W.bentToe = Math.max(-0.32, Math.min(0.32, (((st(0) + st(4)) - (st(1) + st(5))) * 0.5) * 3.8 * (W.left ? 1 : -1)));
+      }
+      if (brokenSusp >= 4 || (S.peakImpact > 22.0 && (brokenSusp >= 3 || Math.abs(W.bentCamber) > 0.18 || Math.abs(W.bentToe) > 0.22))) {
         for (let k = 0; k < sb.length; k++) flags[sb[k]] |= BEAM_BROKEN;
         W.detached = true;
         const hn = W.hubNode;
@@ -4813,6 +4912,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         W.detVy = Math.max(1.8, S.vy[hn] + 2.2);
         W.detVz = S.vz[hn];
         W.detYaw = Math.atan2(F[9], F[11]) + W.steer;
+        W.detSleeping = false; W.detSleepTimer = 0;
+        this.emitPartEvent(`${W.front ? 'F' : 'R'}${W.left ? 'L' : 'R'} Wheel Detached`, W.detX, W.detY, W.detZ, 1.1);
         continue;
       }
       if (sb.length >= 6) {
@@ -4827,6 +4928,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const rearStrain = (strain(1) + strain(5)) * 0.5;
         W.bentCamber = Math.max(-0.42, Math.min(0.42, (upperStrain - lowerStrain) * 4.5));
         W.bentToe = Math.max(-0.32, Math.min(0.32, (frontStrain - rearStrain) * 3.8 * (W.left ? 1 : -1)));
+        if (!W.bentNotified && (Math.abs(W.bentCamber) > 0.10 || Math.abs(W.bentToe) > 0.10)) {
+          W.bentNotified = true;
+          this.emitPartEvent(`${W.front ? 'F' : 'R'}${W.left ? 'L' : 'R'} Wheel Bent`, S.px[W.hubNode], S.py[W.hubNode], S.pz[W.hubNode], 0.55);
+        }
         // Wheel-hub impact or bent suspension strain punctures / blows out the tire
         const suspStrain = Math.abs(lowerStrain) + Math.abs(upperStrain);
         if ((S.cObstacle[W.hubNode] && S.lastImpact > 8.5) || suspStrain > 0.065 || this.axleDmg[w] > 0.22) {
@@ -4844,10 +4949,28 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const p = this.parts[pIdx];
       if (p.state === 'detached') continue;
 
-      // Hood: V-folds and pops front latches to lift/crumple on frontal impacts, staying hinged at the cowl (never detaches)
+      // Hood: stage 1 pops the front latches (flaps on cowl hinges); stage 2
+      // tears the hinges off when their plastic strain passes breakThreshold
+      // on a violent frontal hit, and the hood becomes free debris.
       if (p.group === DeformGroup.Hood) {
-        if (!this.frontImpacted) {
-          p.state = 'attached';
+        if (p.state === 'unlatched' && this.frontImpacted) {
+          let hingeStrain = 0;
+          for (let k = 0; k < p.hingeBeams.length; k++) {
+            const b = p.hingeBeams[k];
+            const r0 = rest0[b] || 1;
+            const st = Math.abs(rest[b] - r0) / r0;
+            if (st > hingeStrain) hingeStrain = st;
+          }
+          if (hingeStrain > p.breakThreshold || (this.frontContactNow && S.peakImpact > 28.0 && S.zoneDamageRatio(Zone.Hood) > 0.45)) {
+            for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
+            p.state = 'detached';
+            const c = this.computePartCentroid(p.group);
+            this.emitPartEvent('Hood Detached', c[0], c[1], c[2], 1.2);
+            this.detachPartToPool(pIdx);
+            continue;
+          }
+        }
+        if (!this.frontImpacted && p.state === 'attached') {
           continue;
         }
         let latchBroken = 0;
@@ -4858,6 +4981,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
           p.state = 'unlatched';
           if (wasAttached) {
+            const c = this.computePartCentroid(p.group);
+            this.emitPartEvent('Hood Latch Broken', c[0], c[1], c[2], 0.7);
             const Yx = F[6], Yy = F[7], Yz = F[8];
             for (let c = 0; c < this.hoodColumns.length; c++) {
               const col = this.hoodColumns[c];
@@ -4879,11 +5004,24 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       if (p.group === DeformGroup.DoorL || p.group === DeformGroup.DoorR) {
         const isLeft = p.group === DeformGroup.DoorL;
         const dSide = isLeft ? 0 : 1;
-        if (p.state === 'unlatched' && this.doorAngle[dSide] >= 1.50) {
-          for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
-          p.state = 'detached';
-          this.detachPartToPool(pIdx);
-          continue;
+        if (p.state === 'unlatched') {
+          let hingeStrain = 0;
+          for (let k = 0; k < p.hingeBeams.length; k++) {
+            const b = p.hingeBeams[k];
+            const r0 = rest0[b] || 1;
+            const st = Math.abs(rest[b] - r0) / r0;
+            if (st > hingeStrain) hingeStrain = st;
+          }
+          const sideHitNow = isLeft ? this.leftImpacted : this.rightImpacted;
+          if (this.doorAngle[dSide] >= 1.50 || hingeStrain > p.breakThreshold ||
+              (sideHitNow && S.lastImpact > 27.0 && hingeStrain > p.breakThreshold * 0.55) || (S.peakImpact > 30.0 && hingeStrain > p.breakThreshold)) {
+            for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
+            p.state = 'detached';
+            const c = this.computePartCentroid(p.group);
+            this.emitPartEvent(`${isLeft ? 'Left' : 'Right'} Door Detached`, c[0], c[1], c[2], 1.1);
+            this.detachPartToPool(pIdx);
+            continue;
+          }
         }
         const sideHit = isLeft ? this.leftImpacted : this.rightImpacted;
         if (!sideHit && !this.frontImpacted && p.state === 'attached') {
@@ -4904,7 +5042,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             latchBroken++;
           } else {
             const r0 = rest0[b] || 1;
-            if (Math.abs(rest[b] - r0) / r0 > 0.08) {
+            if (Math.abs(rest[b] - r0) / r0 > p.latchBreakStrain) {
               flags[b] |= BEAM_BROKEN;
               latchBroken++;
             }
@@ -4918,6 +5056,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
           p.state = 'unlatched';
           if (wasAttached) {
+            const c = this.computePartCentroid(p.group);
+            this.emitPartEvent(`${isLeft ? 'Left' : 'Right'} Door Latch Broken`, c[0], c[1], c[2], 0.65);
             this.doorAngVel[dSide] = Math.max(this.doorAngVel[dSide], this.frontImpacted && !directDoorHit ? 0.14 : 0.18);
           }
         }
@@ -4944,7 +5084,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             hingeBroken++;
           } else if (directTrunkHit) {
             const r0 = rest0[b] || 1;
-            if (Math.abs(rest[b] - r0) / r0 > 0.42) {
+            if (Math.abs(rest[b] - r0) / r0 > p.breakThreshold) {
               flags[b] |= BEAM_BROKEN;
               hingeBroken++;
             }
@@ -4957,7 +5097,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             latchBroken++;
           } else {
             const r0 = rest0[b] || 1;
-            if (Math.abs(rest[b] - r0) / r0 > 0.14) {
+            if (Math.abs(rest[b] - r0) / r0 > p.latchBreakStrain) {
               flags[b] |= BEAM_BROKEN;
               latchBroken++;
             }
@@ -4966,14 +5106,21 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const trunkDmg = S.zoneDamageRatio(Zone.Trunk);
         if (
           directTrunkHit &&
-          ((p.hingeBeams.length > 0 && hingeBroken >= p.hingeBeams.length && trunkDmg > 0.35) || (S.lastImpact > 44.0 && trunkDmg > 0.30))
+          ((p.hingeBeams.length > 0 && hingeBroken >= p.hingeBeams.length && trunkDmg > 0.35) || (S.peakImpact > 30.0 && trunkDmg > 0.30))
         ) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
+          const c = this.computePartCentroid(p.group);
+          this.emitPartEvent('Trunk Detached', c[0], c[1], c[2], 1.1);
           this.detachPartToPool(pIdx);
         } else if (latchBroken >= 3 || (p.state === 'attached' && directTrunkHit && S.lastImpact > 19.5)) {
+          const wasAttached = p.state === 'attached';
           for (let k = 0; k < p.latchBeams.length; k++) flags[p.latchBeams[k]] |= BEAM_BROKEN;
           p.state = 'unlatched';
+          if (wasAttached) {
+            const c = this.computePartCentroid(p.group);
+            this.emitPartEvent('Trunk Latch Broken', c[0], c[1], c[2], 0.65);
+          }
         }
         continue;
       }
@@ -4997,7 +5144,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           if (flags[b] & BEAM_BROKEN) continue;
           const r0 = rest0[b] || 1;
           const pDef = Math.abs(rest[b] - r0) / r0;
-          const shearLimit = this.isLatchBeam[b] ? 0.30 : 0.44;
+          const shearLimit = this.isLatchBeam[b] ? p.latchBreakStrain : p.breakThreshold;
           if (pDef > shearLimit) flags[b] |= BEAM_BROKEN;
         }
         let intact = 0, leftIntact = 0, rightIntact = 0;
@@ -5013,10 +5160,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         if (
           intact === 0 ||
           (leftIntact === 0 && rightIntact === 0 && intact <= 2) ||
-          (directHit && S.lastImpact > 28.0 && bumperZoneDmg > 0.30 && intact <= Math.floor(p.beams.length * 0.45))
+          (directHit && S.peakImpact > 26.0 && bumperZoneDmg > 0.20)
         ) {
           for (let k = 0; k < p.beams.length; k++) flags[p.beams[k]] |= BEAM_BROKEN;
           p.state = 'detached';
+          const c = this.computePartCentroid(p.group);
+          this.emitPartEvent(p.group === DeformGroup.BumperF ? 'Front Bumper Detached' : 'Rear Bumper Detached', c[0], c[1], c[2], 1.15);
           this.detachPartToPool(pIdx);
         } else if (anyCornerBroken || intact <= Math.floor(p.beams.length * 0.68)) {
           p.state = 'unlatched';
