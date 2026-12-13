@@ -2244,17 +2244,78 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const vz = lateral ? -s * safeSpeed : c * safeSpeed;
     const R = this.restLocal;
     let groundY = 0;
+    // Basis vectors (right / up / forward). Flat by default; for a stopped
+    // spawn (Repair / Respawn / teleport) they are aligned to the terrain
+    // plane under the car. Placing the car flat at the centre height used
+    // to bury the uphill nodes in any slope: the first physics steps then
+    // plastically re-crushed the freshly repaired bodywork (measured:
+    // 28 % bumper damage and 4 broken beams just settling on an 8 % grade,
+    // 80 % fender damage on 15 %). A moving launch keeps the legacy flat
+    // placement its presets were tuned with.
+    let rX = c, rY = 0, rZ = -s;
+    let uX = 0, uY = 1, uZ = 0;
+    let fX = s, fY = 0, fZ = c;
     if (S.world) {
       S.world.groundAt(safeX, safeZ, this.ground);
       groundY = Number.isFinite(this.ground.h) ? this.ground.h : 0;
+      if (safeSpeed === 0) {
+        // Fit the terrain plane from the four wheel contact patches so a
+        // rut, kerb or snow bank under one corner cannot tilt the car.
+        const hw = 0.8, hl = 1.4;
+        const sampleH = (lx: number, lz: number): number => {
+          S.world!.groundAt(safeX + lx * c + lz * s, safeZ - lx * s + lz * c, this.ground);
+          return Number.isFinite(this.ground.h) ? this.ground.h : groundY;
+        };
+        const hFL = sampleH(-hw, hl), hFR = sampleH(hw, hl);
+        const hRL = sampleH(-hw, -hl), hRR = sampleH(hw, -hl);
+        // Gradient in car-local axes, capped so a cliff face cannot stand
+        // the car on its nose (the clearance lift below covers the rest).
+        let gRight = ((hFR + hRR) - (hFL + hRL)) / (4 * hw);
+        let gFwd = ((hFL + hFR) - (hRL + hRR)) / (4 * hl);
+        const gMag = Math.hypot(gRight, gFwd);
+        const gCap = 0.65;
+        if (gMag > gCap) { gRight *= gCap / gMag; gFwd *= gCap / gMag; }
+        groundY = (hFL + hFR + hRL + hRR) * 0.25;
+        // Forward/right lifted onto the plane, then orthonormalised.
+        fX = s; fY = gFwd; fZ = c;
+        const fInv = 1 / Math.hypot(fX, fY, fZ);
+        fX *= fInv; fY *= fInv; fZ *= fInv;
+        rX = c; rY = gRight; rZ = -s;
+        const rDotF = rX * fX + rY * fY + rZ * fZ;
+        rX -= rDotF * fX; rY -= rDotF * fY; rZ -= rDotF * fZ;
+        const rInv = 1 / Math.max(1e-6, Math.hypot(rX, rY, rZ));
+        rX *= rInv; rY *= rInv; rZ *= rInv;
+        // up = forward x right
+        uX = fY * rZ - fZ * rY;
+        uY = fZ * rX - fX * rZ;
+        uZ = fX * rY - fY * rX;
+      }
     }
     for (let i = 0; i < S.nodeCount; i++) {
       const lx = R[i * 3], ly = R[i * 3 + 1], lz = R[i * 3 + 2];
-      S.px[i] = safeX + lx * c + lz * s;
-      S.py[i] = groundY + ly + 0.01;
-      S.pz[i] = safeZ - lx * s + lz * c;
+      S.px[i] = safeX + lx * rX + ly * uX + lz * fX;
+      S.py[i] = groundY + 0.01 + lx * rY + ly * uY + lz * fY;
+      S.pz[i] = safeZ + lx * rZ + ly * uZ + lz * fZ;
       S.vx[i] = vx; S.vy[i] = 0; S.vz[i] = vz;
       S.fx[i] = 0; S.fy[i] = 0; S.fz[i] = 0;
+    }
+    if (S.world && safeSpeed === 0) {
+      // Clearance pass: on broken ground (bank, rut edge, rock) the fitted
+      // plane can still leave a low node buried. Lift the whole car just
+      // enough that no low node starts in penetration; the suspension
+      // absorbs the small drop instead of the bodywork absorbing a crush.
+      let lift = 0;
+      for (let i = 0; i < S.nodeCount; i++) {
+        if (R[i * 3 + 1] > 0.65) continue;
+        S.world.groundAt(S.px[i], S.pz[i], this.ground);
+        if (!Number.isFinite(this.ground.h)) continue;
+        const need = this.ground.h + S.radius[i] * 0.92 - S.py[i];
+        if (need > lift) lift = need;
+      }
+      if (lift > 0) {
+        const capped = Math.min(lift, 0.6);
+        for (let i = 0; i < S.nodeCount; i++) S.py[i] += capped;
+      }
     }
     S.qx.set(S.px); S.qy.set(S.py); S.qz.set(S.pz);
     S.snapshotStepStart();
@@ -5887,7 +5948,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         ? 0
         : Math.max(0, Math.min(1, (this.sMax - this.wheels[w].s) / travel));
     }
-    if (S.brokenThisStep > 0 || S.lastImpact > 0.1) {
+    // Recount every frame: beams can also break while settling after a
+    // Repair/Respawn (no impact flag), and the HUD must never show a
+    // stale count in either direction.
+    {
       let broken = 0;
       for (let j = 0; j < S.beamCount; j++) if (S.flags[j] & BEAM_BROKEN) broken++;
       this.maxBroken = Math.max(this.maxBroken, broken);

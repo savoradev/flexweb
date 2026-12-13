@@ -796,7 +796,7 @@ export function App(): React.ReactElement {
           e.preventDefault();
           k.space = true; syncVehicleInputs(); break;
         case 'KeyR':
-          engine.reset(0, 0, 0, 0, false, true); break;
+          engine.respawn(); break;
         case 'KeyL':
           setHeadlightsOn(engine.toggleHeadlights()); break;
         case 'KeyN':
@@ -1623,7 +1623,7 @@ export function App(): React.ReactElement {
                     type="button"
                     className="fx-alu-btn"
                     title="Respawn Vehicle (R)"
-                    onClick={() => engineRef.current?.reset(0, 0, 0, 0, false, true)}
+                    onClick={() => engineRef.current?.respawn()}
                   >
                     <svg viewBox="0 0 16 16" className="fx-alu-ico" aria-hidden="true">
                       <path d="M13 8a5 5 0 1 1-1.4-3.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />

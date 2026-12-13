@@ -2857,6 +2857,26 @@ export class EngineCore {
 
   // ================================================================ actions
 
+  /** Spawn point of the active map (mod/built-in map, else stock arena). */
+  private mapSpawn(): { x: number; z: number } {
+    return this.activeModMap
+      ? { x: this.activeModMap.spawnX, z: this.activeModMap.spawnZ }
+      : { x: 0, z: -20 };
+  }
+
+  /**
+   * Respawn button / R key: full repair at the active map's spawn point.
+   * This used to hard-code (0, 0), which on the snow valley is a random
+   * stretch of highway and on other maps could sit on a slope or inside
+   * scenery, so the freshly repaired car sometimes re-crushed itself
+   * while settling.
+   */
+  respawn(): void {
+    const s = this.mapSpawn();
+    this.reset(s.x, s.z, 0, 0, false, true);
+    this.anchorFreeCamToVehicle();
+  }
+
   /** Fast < 2 ms reset using pre-cached baseline typed arrays. */
   reset(x = 0, z = 0, yaw = 0, speedKmh = 0, lateral = false, keepReplay = false): void {
     const t0 = performance.now();
@@ -2950,7 +2970,7 @@ export class EngineCore {
       }
       // Next try a clean radial ring around the car (left, right, forward, diagonals)
       if (!found) {
-        const rings = [4.0, 6.5, 9.5, 13.0];
+        const rings = [4.0, 6.5, 9.5, 13.0, 18.0, 25.0];
         for (let ri = 0; ri < rings.length && !found; ri++) {
           const dist = rings[ri];
           for (let a = 0; a < 8; a++) {
@@ -2963,6 +2983,14 @@ export class EngineCore {
             }
           }
         }
+      }
+      // Boxed in on every side (corner, press, tunnel): never re-spawn
+      // inside the obstacle that just crushed the car — that was one way
+      // a Repair could come back "a bit broken". Fall back to the map
+      // spawn, which is guaranteed clear.
+      if (!found) {
+        const s = this.mapSpawn();
+        safeX = s.x; safeZ = s.z;
       }
     }
 
