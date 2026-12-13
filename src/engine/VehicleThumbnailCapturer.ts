@@ -21,9 +21,17 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type { CarOption } from './EngineCore';
 import { loadSavedCarBuffer } from './SavedCarsDB';
+import { parseGltfFromZipBytes } from './ZipGltfLoader';
+import { getDefaultPaintHex, loadVehicleCustomization } from '../types/customization';
 
 const SESSION_CACHE_KEY = 'flexweb_vehicle_thumbs_v3';
+// Hard cap per car: a thumbnail must never sit on "RENDERING 3D…" for
+// minutes. On timeout/failure a clean placeholder is shown instead.
+const CAPTURE_TIMEOUT_MS = 20000;
 const memCache = new Map<string, string>();
+// Placeholder fallbacks live in memory only (never persisted as if they were
+// real renders), so a later session retries the actual 3D capture.
+const fallbackIds = new Set<string>();
 let sessionHydrated = false;
 let aborted = false;
 
@@ -111,6 +119,150 @@ async function resolveModelSourceUrl(car: CarOption): Promise<{ url: string; rev
     }
   }
   return null;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => reject(new Error(`Thumbnail capture timed out (${label})`)), ms);
+    promise.then(
+      (v) => { window.clearTimeout(timer); resolve(v); },
+      (e) => { window.clearTimeout(timer); reject(e); },
+    );
+  });
+}
+
+/** Clean placeholder shown instead of an endless "RENDERING 3D…" pill. */
+function makePlaceholderThumb(car: CarOption): string {
+  try {
+    const paintHex = loadVehicleCustomization(car.id, getDefaultPaintHex(car)).paint.colorHex;
+    const cv = document.createElement('canvas');
+    cv.width = 640;
+    cv.height = 360;
+    const ctx = cv.getContext('2d');
+    if (!ctx) return '';
+    const grad = ctx.createRadialGradient(320, 140, 40, 320, 180, 420);
+    grad.addColorStop(0, '#232936');
+    grad.addColorStop(1, '#0b0d12');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 640, 360);
+    ctx.fillStyle = paintHex;
+    ctx.fillRect(0, 318, 640, 6);
+    const cleanTitle = car.name.replace(/\s*\((public\/|Saved)\)$/i, '');
+    ctx.fillStyle = '#f4f4f5';
+    ctx.font = '800 34px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(cleanTitle.toUpperCase(), 320, 178, 580);
+    ctx.fillStyle = 'rgba(226,232,240,0.65)';
+    ctx.font = '600 17px system-ui, sans-serif';
+    ctx.fillText('3D PREVIEW UNAVAILABLE', 320, 212);
+    return cv.toDataURL('image/jpeg', 0.86);
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Loads a car model for thumbnailing. The M4 Competition and Chiron ship as
+ * .zip archives: feeding the zip URL straight to GLTFLoader (the previous
+ * behaviour) could never succeed, which is why their tiles stayed on
+ * "RENDERING 3D…". Bytes are fetched once, zip archives go through the same
+ * in-memory extractor as the game, plain GLB/GLTF is parsed directly.
+ */
+async function loadModelScene(car: CarOption, srcUrl: string, loader: GLTFLoader): Promise<Object3D> {
+  const res = await fetch(srcUrl);
+  if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${srcUrl}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.byteLength < 12) throw new Error(`Empty model response for ${car.name}`);
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b) {
+    return parseGltfFromZipBytes(bytes);
+  }
+  const basePath = srcUrl.startsWith('blob:') ? '/' : srcUrl.substring(0, srcUrl.lastIndexOf('/') + 1) || '/';
+  const ab = bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? bytes.buffer
+    : bytes.slice().buffer;
+  const gltf = await loader.parseAsync(ab, basePath);
+  return gltf.scene;
+}
+
+/**
+ * Drops stray authoring-debris meshes (e.g. the M4 Competition fender badge
+ * parked at x≈5.08 m) so they cannot inflate the bounding box and wreck the
+ * framing — same rule as the in-game auto-fitter.
+ */
+function hideOutlierMeshes(model: Object3D): void {
+  const meshes: Mesh[] = [];
+  model.traverse((obj) => {
+    const m = obj as Mesh;
+    if (m.isMesh && m.geometry) meshes.push(m);
+  });
+  if (meshes.length < 20) return;
+  model.updateMatrixWorld(true);
+  const centers: Vector3[] = [];
+  for (const m of meshes) {
+    const box = new Box3().setFromObject(m);
+    const c = new Vector3();
+    box.getCenter(c);
+    centers.push(c);
+  }
+  const medianOf = (vals: number[]): number => {
+    const s = [...vals].sort((a, b) => a - b);
+    return s[Math.floor(s.length / 2)];
+  };
+  const med = new Vector3(
+    medianOf(centers.map((c) => c.x)),
+    medianOf(centers.map((c) => c.y)),
+    medianOf(centers.map((c) => c.z)),
+  );
+  const dists = centers.map((c) => c.distanceTo(med));
+  const sorted = [...dists].sort((a, b) => a - b);
+  const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+  const limit = p95 * 1.35;
+  if (limit <= 0) return;
+  for (let i = 0; i < meshes.length; i++) {
+    if (dists[i] > limit) meshes[i].visible = false;
+  }
+}
+
+/**
+ * Tints the model's paint materials with the car's saved/stock paint so the
+ * garage tile matches the car in game (the raw M4 Competition model is
+ * near-black, the P1 violet, etc.). Fresh model = clean state: no X-Ray,
+ * no crash damage can leak into the capture.
+ */
+function applyPaintTint(model: Object3D, car: CarOption): void {
+  const paintHex = loadVehicleCustomization(car.id, getDefaultPaintHex(car)).paint.colorHex;
+  const seen = new Set<Material>();
+  model.traverse((obj) => {
+    const mesh = obj as Mesh;
+    if (!mesh.isMesh) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      if (!m || seen.has(m)) continue;
+      seen.add(m);
+      const sm = m as MeshStandardMaterial;
+      if (!sm.isMeshStandardMaterial || !sm.name) continue;
+      if (/^(Car_?paint|Car_?Paint_?\.?\d*|CARS|carpaint_second|ARm4_main|[A-Za-z0-9_]+_paint)$/i.test(sm.name)) {
+        sm.color.set(paintHex);
+        sm.map = null;
+        sm.transparent = false;
+        sm.opacity = 1.0;
+        sm.needsUpdate = true;
+      }
+    }
+    // M4 Competition rear trunk panel ships black; match the in-game fix.
+    if (/M4_2024_trunk_M4_2024_Black_\d+$/i.test(mesh.name)) {
+      const sm = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as MeshStandardMaterial;
+      if (sm?.isMeshStandardMaterial) {
+        const clone = sm.clone();
+        clone.color.set(paintHex);
+        clone.map = null;
+        clone.transparent = false;
+        clone.opacity = 1.0;
+        clone.needsUpdate = true;
+        mesh.material = clone;
+      }
+    }
+  });
 }
 
 let activeBatch: Promise<void> | null = null;
@@ -220,13 +372,14 @@ export function captureMissingVehicleThumbnails(
 
         let wrapper: Group | null = null;
         try {
-          const gltf = await loader.loadAsync(src.url);
+          const model = await withTimeout(loadModelScene(car, src.url, loader), CAPTURE_TIMEOUT_MS, car.name);
           if (aborted) {
-            disposeObjectTree(gltf.scene);
+            disposeObjectTree(model);
             break;
           }
+          hideOutlierMeshes(model);
+          applyPaintTint(model, car);
           wrapper = new Group();
-          const model = gltf.scene;
           wrapper.add(model);
 
           // Normalize bounding box: align longest axis to Z, scale to 4.5m, rest cleanly on y=0
@@ -280,6 +433,16 @@ export function captureMissingVehicleThumbnails(
           }
         } catch (err) {
           console.warn(`[FlexWeb Thumb] Failed to capture 3D thumbnail for ${car.name}:`, err);
+          // Clean fallback instead of "RENDERING 3D…" forever. Kept in
+          // memory for this session only, never persisted as a real render.
+          if (!aborted && !memCache.has(car.id)) {
+            const placeholder = makePlaceholderThumb(car);
+            if (placeholder) {
+              memCache.set(car.id, placeholder);
+              fallbackIds.add(car.id);
+              for (const cb of listeners) cb(car.id, placeholder);
+            }
+          }
         } finally {
           if (wrapper) {
             scene.remove(wrapper);

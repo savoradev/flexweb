@@ -8431,3 +8431,291 @@ html[data-device="phone"] .aux-digital-box span {
   }
 }
 
+
+/* ================================================================
+ * P0 responsive pass — HUD & Customize fully readable at 768x496
+ * without covering the car. Appended last so it wins the cascade
+ * over the older per-device rules above.
+ * ================================================================ */
+
+/* REPLAY pill: align on .fx-alu-btn.compact (it previously had no CSS at all) */
+.fx-hud-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(24, 24, 27, 0.82);
+  color: #e4e4e7;
+  font-family: 'Inter', system-ui, sans-serif;
+  font-size: 0.68rem;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+.fx-hud-pill.active {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: #f59e0b;
+  color: #fbbf24;
+}
+.fx-hud-pill:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Camera name toast (shown 2 s on every camera change) */
+.fx-camera-toast {
+  position: fixed;
+  top: calc(64px + env(safe-area-inset-top, 0px));
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 60;
+  padding: 6px 16px;
+  border-radius: 999px;
+  background: rgba(9, 9, 11, 0.82);
+  border: 1px solid rgba(245, 158, 11, 0.65);
+  color: #fbbf24;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+@media (max-width: 1024px), (max-height: 600px) {
+  /* Top HUD bar: full width, compact buttons, everything on one row —
+     no more RESPAWN/REPAIR/LIGHTS/REPLAY cut off on the right. */
+  .fx-metal-header {
+    top: calc(6px + env(safe-area-inset-top, 0px));
+    left: calc(6px + env(safe-area-inset-left, 0px));
+    max-width: calc(100vw - 150px);
+  }
+  .fx-metal-topbar {
+    height: 14px;
+  }
+  .fx-metal-brand {
+    font-size: 0.55rem;
+    padding: 0 10px 0 8px;
+  }
+  .fx-metal-tray {
+    flex-wrap: nowrap;
+    overflow-x: visible;
+    gap: 4px;
+    padding: 5px 6px;
+  }
+  .fx-alu-btn,
+  .fx-alu-btn.compact,
+  .fx-hud-pill {
+    height: 26px;
+    padding: 0 7px;
+    font-size: 0.6rem;
+    gap: 3px;
+  }
+  .fx-alu-ico {
+    width: 12px;
+    height: 12px;
+  }
+  /* Icon buttons keep only their icon (title tooltip remains); LIGHTS / 1x /
+     REPLAY have no icon and keep their label. Whole bar then fits 768px
+     with no horizontal scroll. */
+  .fx-alu-btn:has(> .fx-alu-ico) > span:not(.fx-alu-caret) {
+    display: none;
+  }
+  .fx-cam-drawer {
+    padding: 5px 6px;
+    gap: 4px;
+  }
+  .fx-cam-item {
+    height: 24px;
+    padding: 0 8px;
+    font-size: 0.58rem;
+  }
+  .fx-camera-toast {
+    top: calc(54px + env(safe-area-inset-top, 0px));
+    font-size: 0.68rem;
+    padding: 5px 12px;
+  }
+
+  /* Instrument cluster: below the top bar, smaller, clear of the car centre */
+  .dual-cluster-hud {
+    top: calc(6px + env(safe-area-inset-top, 0px));
+    right: calc(6px + env(safe-area-inset-right, 0px));
+    gap: 3px;
+  }
+  .dual-cluster-dials {
+    width: 132px;
+  }
+  .aux-gauge-pod {
+    width: 126px;
+  }
+  .cluster-rpm-lcd { min-width: 26px; }
+  .cluster-rpm-val { font-size: 0.42rem; }
+  .cluster-spd-lcd { min-width: 38px; }
+  .cluster-spd-val { font-size: 0.58rem; }
+  .cluster-lcd-unit { font-size: 0.3rem; }
+  .aux-digital-box span { font-size: 0.4rem; }
+
+  /* Diagnostics: compact card pinned bottom-centre, above the bottom edge */
+  .diag-bottom-center {
+    bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+  }
+  .diag-horiz-card {
+    padding: 4px 10px;
+  }
+  .diag-svg-horiz {
+    width: 132px;
+    height: 57px;
+  }
+  .diag-alert-pill {
+    font-size: 0.62rem;
+    padding: 3px 8px;
+  }
+
+  /* Garage / car selector: fit the viewport, smaller tiles & popup */
+  .fx-selector-shell {
+    height: calc(100dvh - 16px);
+    gap: 8px;
+  }
+  .fx-selector-headbar {
+    padding: 6px 12px;
+  }
+  .fx-selector-title h2 {
+    font-size: 0.92rem;
+  }
+  .fx-selector-full {
+    padding: 0 8px 8px;
+  }
+  .fx-car-grid-big {
+    gap: 10px !important;
+  }
+  .fx-car-media-big {
+    height: 118px !important;
+  }
+  .fx-paint-popup-backdrop {
+    padding: 8px;
+  }
+  .fx-paint-popup-card {
+    max-height: calc(100dvh - 16px);
+    padding: 12px;
+    gap: 8px;
+  }
+  .fx-paint-popup-preview {
+    height: 104px;
+  }
+
+  /* Map selection: 2 columns with a real internal scroll (bottom was clipped) */
+  .bng-menu-backdrop { padding: 10px; }
+  .bng-modal-shell { max-height: calc(100dvh - 20px); padding: 12px 14px; gap: 10px; }
+  .bng-modal-header { padding-bottom: 8px; }
+  .bng-modal-title { font-size: 1.05rem; }
+  .bng-map-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 4px;
+    scrollbar-width: thin;
+  }
+  .bng-map-thumb { height: 92px; }
+  .bng-map-body { padding: 10px; gap: 6px; }
+  .bng-map-body h3 { font-size: 0.92rem; }
+  .bng-map-body p {
+    font-size: 0.72rem;
+    line-height: 1.35;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+  .bng-map-meta { font-size: 0.7rem; }
+
+  /* Arena map: contained dock, smaller station pins */
+  .bng-mapview-layer { padding: 8px; }
+  .bng-map-pin { width: 24px; height: 24px; font-size: 0.62rem; border-width: 1.5px; }
+  .bng-map-car-dot { font-size: 0.52rem; padding: 1px 5px; }
+  .bng-mapview-dock { width: min(680px, 100%); gap: 5px; }
+  .bng-mapview-card { padding: 8px 10px; gap: 8px; max-height: 30dvh; overflow-y: auto; }
+}
+
+/* Customize (showroom) on short-but-wide windows such as 768x496:
+   keep a narrow left drawer instead of the full-width bottom sheet that
+   hid the whole car. The car stays visible on the right ~2/3. */
+@media (min-width: 681px) and (max-width: 1024px), (min-width: 681px) and (max-height: 600px) {
+  .shw-topbar {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    padding: 6px 10px;
+    gap: 8px;
+  }
+  .shw-car-title {
+    font-size: 13px;
+  }
+  .shw-mass-pill,
+  .shw-fps-pill,
+  .shw-orbit-hint {
+    display: none;
+  }
+  .shw-ghost-btn,
+  .shw-tool-btn {
+    padding: 5px 8px;
+    font-size: 10px;
+  }
+  .shw-drawer {
+    top: 58px;
+    bottom: 8px;
+    left: 8px;
+    right: auto;
+    width: 262px;
+    max-width: 40vw;
+    height: auto;
+  }
+  .shw-drawer-body {
+    padding: 9px 10px;
+  }
+  .shw-tabs {
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .shw-tab-btn {
+    flex: 1 0 auto;
+    padding: 7px 6px;
+    font-size: 9px;
+    white-space: nowrap;
+  }
+  .shw-topbar-actions {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .shw-ghost-btn,
+  .shw-tool-btn {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .shw-swatch-btn {
+    height: 24px;
+  }
+  .shw-cam-dock {
+    top: auto;
+    bottom: 8px;
+    right: 8px;
+  }
+  .shw-angle-pill {
+    padding: 4px 7px;
+    font-size: 9px;
+  }
+  .shw-collapsed-bar {
+    left: 8px;
+    bottom: 8px;
+  }
+}

@@ -652,10 +652,15 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.name = src.name;
     this.profile = src.profile;
     const P = this.profile;
-    const isMidRear = /solarix|x1|mclaren|p1|ferrari|lamborghini|mid.?engine/i.test(src.name);
+    // Rear/mid-engine layout (engine block, mass bias, weight share, damage
+    // zones): the Chiron's W16 sits behind the cabin, like the P1's V8.
+    const isMidRear = /solarix|x1|mclaren|p1|ferrari|lamborghini|bugatti|chiron|mid.?engine/i.test(src.name);
     const isMuscleCar = /vanguard|dominator|dodge|challenger|demon|hemi|hellcat/i.test(src.name);
-    this.baseRedlineRpm = isMidRear ? 8500 : isMuscleCar ? 6600 : 7200;
-    this.drivetrainRpmScale = isMidRear ? 3.85 : isMuscleCar ? 3.05 : 3.35;
+    // Redline/gearing stay with the high-revving mid-engine cars only: the
+    // Chiron W16 is not an 8500 rpm engine, so it keeps the standard values.
+    const isHighRevMidRear = /solarix|x1|mclaren|p1|ferrari|lamborghini|mid.?engine/i.test(src.name);
+    this.baseRedlineRpm = isHighRevMidRear ? 8500 : isMuscleCar ? 6600 : 7200;
+    this.drivetrainRpmScale = isHighRevMidRear ? 3.85 : isMuscleCar ? 3.05 : 3.35;
 
     // ------------------------------------------------------------ lattice
     const nodes: SolverBuildNode[] = [];
@@ -1708,7 +1713,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
       for (let i = 0; i < mats.length; i++) {
         const sm = mats[i] as MeshStandardMaterial;
-        if (sm?.name && /^(Car_?paint|Car_?Paint_?\.?\d*|CARS|carpaint_second|ARm4_main)$/i.test(sm.name)) {
+        if (sm?.name && /^(Car_?paint|Car_?Paint_?\.?\d*|CARS|carpaint_second|ARm4_main|[A-Za-z0-9_]+_paint)$/i.test(sm.name)) {
           addMat(sm);
         }
       }
@@ -1771,6 +1776,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       } else {
         sm.map = (sm.userData.__origMap as CanvasTexture | null) ?? null;
         sm.color.set(paint.colorHex);
+      }
+      // If X-Ray is active, its saved base colour must follow the new paint
+      // so exiting X-Ray does not resurrect the previous colour.
+      if (sm.userData.__baseTransparent !== undefined) {
+        sm.userData.__baseColor = hasLivery && liveryTex ? 0xffffff : parseInt(paint.colorHex.replace('#', ''), 16);
       }
 
       const phys = sm as MeshPhysicalMaterial;
@@ -6072,6 +6082,14 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       if (sm.color && typeof sm.userData.__baseColor === 'number') sm.color.setHex(sm.userData.__baseColor);
       if (sm.emissive && typeof sm.userData.__baseEmissive === 'number') sm.emissive.setHex(sm.userData.__baseEmissive);
       if (typeof sm.userData.__baseEmissiveInt === 'number') sm.emissiveIntensity = sm.userData.__baseEmissiveInt;
+      // Clear the saved base state: the next X-Ray entry must snapshot the
+      // then-current paint/opacity, not restore this stale one again.
+      delete sm.userData.__baseTransparent;
+      delete sm.userData.__baseOpacity;
+      delete sm.userData.__baseDepthWrite;
+      delete sm.userData.__baseColor;
+      delete sm.userData.__baseEmissive;
+      delete sm.userData.__baseEmissiveInt;
     };
 
     const applyGhost = (m: Material | null | undefined, targetOpacity: number): void => {
@@ -6353,6 +6371,44 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   });
   if (rawMeshes.length === 0) return createProceduralVehicleSource(name, paintColor ?? 0x8a9299);
 
+  // Drop stray outlier meshes before measuring the car: some Sketchfab exports
+  // park a tiny part metres away from the body (measured on the BMW M4
+  // Competition 2024 zip: one fender-lettering badge at x≈5.08 m, inflating
+  // the X bounds to 6.14 m vs a 4.84 m car — the fitter then rotated the car
+  // 90° and shrank it). A mesh whose bbox centre sits far beyond the bulk of
+  // the model (> 1.35× the 95th-percentile centre distance from the median
+  // centre) is authoring debris, not car. Verified against the M4
+  // Competition / Chiron / M4 F82 models: only the stray badge is dropped,
+  // every real panel (max legit distance ≈ p95×1.07) is kept.
+  if (rawMeshes.length >= 20) {
+    const centers = rawMeshes.map((r) => {
+      r.geo.computeBoundingBox();
+      const c = new Vector3();
+      r.geo.boundingBox?.getCenter(c);
+      return c;
+    });
+    const medianOf = (vals: number[]): number => {
+      const s = [...vals].sort((a, b) => a - b);
+      return s[Math.floor(s.length / 2)];
+    };
+    const med = new Vector3(
+      medianOf(centers.map((c) => c.x)),
+      medianOf(centers.map((c) => c.y)),
+      medianOf(centers.map((c) => c.z)),
+    );
+    const dists = centers.map((c) => c.distanceTo(med));
+    const sortedDists = [...dists].sort((a, b) => a - b);
+    const p95 = sortedDists[Math.min(sortedDists.length - 1, Math.floor(sortedDists.length * 0.95))];
+    const limit = p95 * 1.35;
+    if (limit > 0) {
+      const kept = rawMeshes.filter((_, i) => dists[i] <= limit);
+      if (kept.length >= 20 && kept.length < rawMeshes.length) {
+        rawMeshes.length = 0;
+        rawMeshes.push(...kept);
+      }
+    }
+  }
+
   // Compute exact vertex bounding box & guard against zero / NaN dimensions
   const totalBox = new Box3();
   for (const r of rawMeshes) {
@@ -6381,7 +6437,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   const rawLen = Math.max(size.x, size.z, 0.01);
   const rawH = Math.max(size.y, 0.01);
   const rawAspect = rawH / rawLen;
-  const isSupercar = /mclaren|p1|supercar|ferrari|lamborghini|porsche/i.test(name) || rawAspect < 0.275;
+  const isSupercar = /mclaren|p1|supercar|ferrari|lamborghini|porsche|bugatti|chiron/i.test(name) || rawAspect < 0.275;
 
   const targetLen = isSupercar ? 4.55 : 4.65;
   const scaleZ = targetLen / rawLen;
@@ -6931,6 +6987,12 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   const seenMats = new Set<Material>();
   const replacedMats = new Map<Material, Material>();
   const rearTaillightClones = new Map<Material, MeshStandardMaterial>();
+  // BMW M4 Competition 2024: the wide rear trunk panel ships with the
+  // generic black material (M4_2024_trunk_..._Black, ~1.22 m wide) while the
+  // rest of the body uses M4_2024_paint, so the hatch looked matte black on
+  // a silver car. That one panel is repainted with the body paint; genuine
+  // black trim (diffuser, light frames, trunk interior) is left alone.
+  let m4TrunkPaintMat: MeshPhysicalMaterial | null = null;
   const rearReverseClones = new Map<Material, MeshStandardMaterial>();
   const frontHeadlightClones = new Map<Material, MeshStandardMaterial>();
   const frontDrlClones = new Map<Material, MeshStandardMaterial>();
@@ -7009,6 +7071,24 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     for (let mi = 0; mi < list.length; mi++) {
       const m = list[mi];
       if (!m) continue;
+      if (/M4_2024_trunk\/[^/]*_Black_\d+$/i.test(e.path)) {
+        if (!m4TrunkPaintMat) {
+          m4TrunkPaintMat = new MeshPhysicalMaterial({
+            name: 'M4_2024_paint',
+            color: overridePaint ?? defaultPaint,
+            metalness: 0.72,
+            roughness: 0.16,
+            clearcoat: 1.0,
+            clearcoatRoughness: 0.03,
+            reflectivity: 1.0,
+            envMapIntensity: 1.45,
+            side: DoubleSide,
+          });
+          paintMaterials.push(m4TrunkPaintMat);
+        }
+        list[mi] = m4TrunkPaintMat;
+        continue;
+      }
       const existing = replacedMats.get(m);
       if (existing) {
         list[mi] = existing;
@@ -7107,7 +7187,13 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
       const isRearTaillightTube =
         isRearZone &&
         !/brakepedal|brakedisc|caliper|reflector_bumper|common_black|signal|rev/i.test(matName) &&
+        !/_Black$/i.test(matName) &&
         (/ARm4_taillight_alt|ARm4_chmsl|taillight|tail_?light|rear_?light|red_?light|brake_?light|redglass/i.test(matName) ||
+          // BMW M4 Competition 2024: the actual LED tubes use the generic
+          // black M4_2024_LS8 material and are only identifiable by node
+          // name (..._taillight_2025_0 / ..._LS5_0 / ..._RS3_0). Without
+          // this they stayed black under the smoked cover: pale taillights.
+          /(?:taillight_2025|_LS5|_RS3)_\d+$/i.test(pathStr) ||
           (isDodgeDemon && /^GLSS$/i.test(matName) && e.box.max.z < -profile.halfL * 0.55));
       if (isRearTaillightTube && sm.isMeshStandardMaterial) {
         let tlMat = rearTaillightClones.get(m);
@@ -7199,7 +7285,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
         sm.roughness = Math.min(sm.roughness ?? 0.08, 0.06);
         sm.envMapIntensity = 1.9;
       }
-      if (/^(Car_?paint|Car_?Paint_?\.?\d*|CARS|carpaint_second|ARm4_main)$/i.test(sm.name)) {
+      if (/^(Car_?paint|Car_?Paint_?\.?\d*|CARS|carpaint_second|ARm4_main|[A-Za-z0-9_]+_paint)$/i.test(sm.name)) {
         const phys = new MeshPhysicalMaterial({
           name: sm.name,
           color: sm.color.clone(),
@@ -7877,7 +7963,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   // Bind pre-modeled 3D engine (e.g., BMW M4 F82 S55 block + headers) or procedural detailed 3D engine
   // directly into deformable `parts` (DeformGroup.Body, which skins to NODE_ENGINE + subframe/crumple nodes)
   // so the engine block, intake, turbos, and headers visibly crush, twist, and bend during crashes!
-  const isMidRearEngine = /solarix|x1|mclaren|p1|ferrari|lamborghini|mid.?engine/i.test(name);
+  const isMidRearEngine = /solarix|x1|mclaren|p1|ferrari|lamborghini|bugatti|chiron|mid.?engine/i.test(name);
   const hasPreModeledEngine = rawPreEngineEntries.length > 0 || bodyEntries.some((e) =>
     /(?:^|\/)(?:ARm4_)?(engine_i6|enginebay|header_i6|engine_block|motor)(?:[/_.]|$)/i.test(e.path),
   );

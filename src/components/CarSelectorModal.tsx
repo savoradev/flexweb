@@ -9,23 +9,24 @@ import {
   createDefaultCustomization,
   deleteNamedPreset,
   getActivePresetId,
+  getDefaultPaintHex,
+  getPaintPresetName,
   listSavedPresets,
+  loadVehicleCustomization,
+  PAINT_PRESETS,
   setActivePresetId,
   type SavedCustomPreset,
   type VehicleCustomization,
 } from '../types/customization';
 
-const PAINT_SWATCHES = [
-  { name: 'Papaya Orange', hex: 0xe06a10, finish: 'Metallic' },
-  { name: 'Iridium Silver', hex: 0x8e969d, finish: 'Metallic' },
-  { name: 'Obsidian Black', hex: 0x181b1f, finish: 'Gloss' },
-  { name: 'Frozen Brooklyn Grey', hex: 0x6b7280, finish: 'Matte' },
-  { name: 'Designo Crimson', hex: 0x991b24, finish: 'Metallic' },
-  { name: 'Hellcat Plum', hex: 0x4c1d95, finish: 'Metallic' },
-  { name: 'Solarbeam Gold', hex: 0xd49b27, finish: 'Metallic' },
-  { name: 'Emerald Green', hex: 0x174f38, finish: 'Metallic' },
-  { name: 'Alpine White', hex: 0xe3e6eb, finish: 'Gloss' },
-];
+// Derived from PAINT_PRESETS (single source of truth) so swatch name, hex and
+// rendered mesh colour can never drift apart (Papaya Orange = #FF8000).
+const PAINT_SWATCHES = PAINT_PRESETS.slice(0, 9).map((p) => ({
+  name: p.name,
+  hex: parseInt(p.hex.slice(1), 16),
+  hexStr: p.hex.toUpperCase(),
+  finish: p.finish.charAt(0).toUpperCase() + p.finish.slice(1),
+}));
 
 interface CarSpecInfo {
   engine: string;
@@ -38,6 +39,36 @@ interface CarSpecInfo {
 
 function getCarSpecs(opt: CarOption): CarSpecInfo {
   const n = `${opt.id} ${opt.name}`.toLowerCase();
+  if (n.includes('bugatti') || n.includes('chiron')) {
+    return {
+      engine: '8.0L Quad-Turbo W16',
+      power: '1,500 hp · 1,600 Nm',
+      layout: 'Mid-Engine · AWD',
+      redline: '6,700 RPM',
+      accent: '#38bdf8',
+      badge: 'QUAD-TURBO W16',
+    };
+  }
+  if (n.includes('competition') || n.includes('2024') || n.includes('g82')) {
+    return {
+      engine: '3.0L Twin-Turbo Inline-6 (S58)',
+      power: '510 hp · 650 Nm',
+      layout: 'Front-Engine · RWD',
+      redline: '7,200 RPM',
+      accent: '#0284c7',
+      badge: 'S58 TWIN-TURBO I6',
+    };
+  }
+  if (n.includes('f82') || n.includes('f80')) {
+    return {
+      engine: '3.0L Twin-Turbo Inline-6 (S55)',
+      power: '450 hp · 550 Nm',
+      layout: 'Front-Engine · RWD',
+      redline: '7,400 RPM',
+      accent: '#2563eb',
+      badge: 'S55 TWIN-TURBO I6',
+    };
+  }
   if (n.includes('bavaria') || n.includes('k4') || n.includes('bmw') || n.includes('m4')) {
     return {
       engine: '3.0L Twin-Turbo Inline-6',
@@ -87,7 +118,10 @@ interface CarSelectorModalProps {
 
 function getStaticCarThumb(opt: CarOption): string | undefined {
   const key = `${opt.id} ${opt.name}`.toLowerCase();
-  if (key.includes('bavaria') || key.includes('k4') || key.includes('bmw') || key.includes('m4')) return '/thumbs/bmw-m4-f82.webp';
+  // Only the F82-shaped cars reuse the existing F82 render. The M4 Competition
+  // 2024 and Chiron have no static thumb: VehicleThumbnailCapturer renders one
+  // from the actual model at runtime (no new binary asset needed).
+  if (key.includes('bavaria') || key.includes('k4') || key.includes('f82')) return '/thumbs/bmw-m4-f82.webp';
   if (key.includes('solarix') || key.includes('x1') || key.includes('mclaren') || key.includes('p1')) return '/thumbs/mclaren-p1.webp';
   return undefined;
 }
@@ -124,6 +158,9 @@ export function CarSelectorModal({
     }
     setPickedPresets(listSavedPresets(pickedCar.id));
     setActivePresetIdState(getActivePresetId(pickedCar.id));
+    // Highlight the swatch matching the car's actual saved/stock paint.
+    const currentHex = loadVehicleCustomization(pickedCar.id, getDefaultPaintHex(pickedCar)).paint.colorHex;
+    setPickedHexByCar((prev) => ({ ...prev, [pickedCar.id]: parseInt(currentHex.replace('#', ''), 16) }));
   }, [pickedCar]);
 
   useEffect(() => {
@@ -269,6 +306,14 @@ export function CarSelectorModal({
             {(() => {
               const activePreset = pickedPresets.find((p) => p.id === activePresetId) ?? null;
               const previewImg = activePreset?.thumbnail || getThumb(pickedCar);
+              // The preview image is a static render, so tint it with the
+              // currently picked paint (blend-mode: color keeps the shading)
+              // and label it with the exact preset name + hex. Clicking a
+              // swatch therefore changes the preview immediately, in sync
+              // with the mesh colour applied in game.
+              const pickedHex = pickedHexByCar[pickedCar.id];
+              const pickedHexStr =
+                pickedHex !== undefined ? `#${pickedHex.toString(16).padStart(6, '0')}` : null;
               return (
                 <div className="fx-paint-popup-preview">
                   {previewImg ? (
@@ -281,10 +326,31 @@ export function CarSelectorModal({
                       </strong>
                     </div>
                   )}
+                  {previewImg && pickedHexStr && (
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        background: pickedHexStr,
+                        mixBlendMode: 'color',
+                        opacity: 0.55,
+                        pointerEvents: 'none',
+                      }}
+                    />
+                  )}
                   <div className="fx-car-media-vignette" aria-hidden="true" />
                   <span className="fx-preview-config-badge">
                     {activePreset ? activePreset.name : 'STOCK'}
                   </span>
+                  {pickedHexStr && (
+                    <span
+                      className="fx-preview-config-badge"
+                      style={{ left: 'auto', right: 10 }}
+                    >
+                      {getPaintPresetName(pickedHexStr)} {pickedHexStr.toUpperCase()}
+                    </span>
+                  )}
                 </div>
               );
             })()}
@@ -303,10 +369,7 @@ export function CarSelectorModal({
                   type="button"
                   className={`fx-config-card ${activePresetId === null ? 'active' : ''}`}
                   onClick={() => {
-                    const fallbackHex =
-                      pickedCar.paint !== undefined
-                        ? `#${pickedCar.paint.toString(16).padStart(6, '0')}`
-                        : '#8e969d';
+                    const fallbackHex = getDefaultPaintHex(pickedCar);
                     const stockCfg = createDefaultCustomization(fallbackHex);
                     setActivePresetId(pickedCar.id, null);
                     setActivePresetIdState(null);
@@ -407,7 +470,11 @@ export function CarSelectorModal({
             </div>
 
             <div className="bng-detail-paint">
-              <span className="popover-label">Body Paint (Real-Time)</span>
+              <span className="popover-label">
+                Body Paint (Real-Time)
+                {pickedHexByCar[pickedCar.id] !== undefined &&
+                  ` — ${getPaintPresetName(`#${pickedHexByCar[pickedCar.id].toString(16).padStart(6, '0')}`)} #${pickedHexByCar[pickedCar.id].toString(16).padStart(6, '0').toUpperCase()}`}
+              </span>
               <div className="bng-swatch-grid">
                 {PAINT_SWATCHES.map((sw) => {
                   const isPicked = pickedHexByCar[pickedCar.id] === sw.hex;
@@ -417,7 +484,7 @@ export function CarSelectorModal({
                       type="button"
                       className={`bng-swatch-btn ${isPicked ? 'active' : ''}`}
                       style={isPicked ? { borderColor: '#f59e0b', boxShadow: '0 0 0 1px rgba(245,158,11,0.55)' } : undefined}
-                      title={`${sw.name} (${sw.finish})`}
+                      title={`${sw.name} ${sw.hexStr} (${sw.finish})`}
                       onClick={() => {
                         setPickedHexByCar((prev) => ({ ...prev, [pickedCar.id]: sw.hex }));
                         onPickPaint(pickedCar, sw.hex);

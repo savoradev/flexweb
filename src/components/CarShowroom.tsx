@@ -8,6 +8,7 @@ import {
   LiveryLayerKind,
   LiveryPatternId,
   PAINT_PRESETS,
+  getPaintPresetName,
   PaintFinish,
   REMOVABLE_PART_META,
   RemovablePartId,
@@ -757,7 +758,9 @@ export const CarShowroom: React.FC<CarShowroomProps> = ({
                 <div className="shw-group">
                   <div className="shw-group-head">
                     <span>Factory &amp; Studio Swatches</span>
-                    <span className="shw-mono-tag">{customization.paint.colorHex.toUpperCase()}</span>
+                    <span className="shw-mono-tag">
+                      {getPaintPresetName(customization.paint.colorHex)} · {customization.paint.colorHex.toUpperCase()}
+                    </span>
                   </div>
                   <div className="shw-swatch-grid">
                     {PAINT_PRESETS.map((p) => {
