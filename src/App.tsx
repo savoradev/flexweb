@@ -87,14 +87,26 @@ interface LoadingState {
   pct: number;
 }
 
-const STUDIO_PORTRAIT_CACHE_KEY = 'flexweb_studio_portraits_v2';
+// v3: portraits carry the paint hex they were shot with and are dropped
+// when the car's paint no longer matches (a stale violet P1 portrait
+// survived the Papaya Orange fix in the garage tile).
+const STUDIO_PORTRAIT_CACHE_KEY = 'flexweb_studio_portraits_v3';
+
+interface StudioPortraitEntry { dataUrl: string; paintHex: string }
 
 function loadCachedStudioPortraits(): Record<string, string> {
   try {
     const raw = localStorage.getItem(STUDIO_PORTRAIT_CACHE_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, string>;
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    const parsed = JSON.parse(raw) as Record<string, StudioPortraitEntry>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, string> = {};
+    for (const [carId, entry] of Object.entries(parsed)) {
+      if (!entry || typeof entry.dataUrl !== 'string') continue;
+      const paintHex = loadVehicleCustomization(carId, getDefaultPaintHex(carId)).paint.colorHex;
+      if (entry.paintHex?.toLowerCase() === paintHex.toLowerCase()) out[carId] = entry.dataUrl;
+    }
+    return out;
   } catch {
     return {};
   }
@@ -347,15 +359,18 @@ export function App(): React.ReactElement {
 
   const saveStudioThumb = (carId: string, shot: string) => {
     if (!shot) return;
-    setCarThumbs((prev) => {
-      const next = { ...prev, [carId]: shot };
-      try {
-        localStorage.setItem(STUDIO_PORTRAIT_CACHE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore storage quota errors
-      }
-      return next;
-    });
+    setCarThumbs((prev) => ({ ...prev, [carId]: shot }));
+    try {
+      const raw = localStorage.getItem(STUDIO_PORTRAIT_CACHE_KEY);
+      const entries = (raw ? JSON.parse(raw) : {}) as Record<string, StudioPortraitEntry>;
+      entries[carId] = {
+        dataUrl: shot,
+        paintHex: loadVehicleCustomization(carId, getDefaultPaintHex(carId)).paint.colorHex,
+      };
+      localStorage.setItem(STUDIO_PORTRAIT_CACHE_KEY, JSON.stringify(entries));
+    } catch {
+      // Ignore storage quota errors
+    }
   };
 
   const captureCarThumb = (carId: string) => {

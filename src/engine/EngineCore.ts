@@ -634,10 +634,18 @@ export class EngineCore {
     this.activateModMap(nextMap);
   }
 
+  // Built-in maps are built once and reused: rebuilding the snow valley
+  // costs ~0.7 s of CPU (terrain sampling + prop placement) and churns
+  // GPU buffers on every map switch. Cached maps keep their state (snow
+  // ruts persist). Custom mod maps are still disposed on switch.
+  private readonly builtinMapCache = new Map<string, LoadedModMap>();
+
   private activateModMap(nextMap: LoadedModMap): void {
-    if (this.activeModMap) {
+    if (this.activeModMap && this.activeModMap !== nextMap) {
       this.scene.remove(this.activeModMap.group);
-      this.activeModMap.dispose();
+      if (!this.builtinMapCache.has(this.activeModMap.id)) {
+        this.activeModMap.dispose();
+      }
       this.activeModMap = null;
     }
     this.activeModMap = nextMap;
@@ -659,7 +667,11 @@ export class EngineCore {
   /** Loads the built-in "Desert Proving Grounds" off-road map and applies sunlit Mojave desert lighting/PMREM. */
   loadDesertProvingGrounds(): void {
     const lowSpec = this.isMobilePhone || this.constrained;
-    const desertMap = buildDesertProvingGrounds(lowSpec);
+    let desertMap = this.builtinMapCache.get(DESERT_MAP_ID);
+    if (!desertMap) {
+      desertMap = buildDesertProvingGrounds(lowSpec);
+      if (!lowSpec) this.builtinMapCache.set(DESERT_MAP_ID, desertMap);
+    }
     this.activateModMap(desertMap);
     this.applyLightingMood(this.rain.intensity);
   }
@@ -667,7 +679,13 @@ export class EngineCore {
   /** Loads the built-in giant "Alpine Snow Valley" map with roads & real-time dynamic snow clearing under tires. */
   loadSnowValley(): void {
     const lowSpec = this.isMobilePhone || this.constrained;
-    const snowMap = buildSnowMountainArena(lowSpec);
+    let snowMap = this.builtinMapCache.get(SNOW_MAP_ID);
+    if (!snowMap) {
+      snowMap = buildSnowMountainArena(lowSpec);
+      // Constrained devices keep the old dispose-on-switch behaviour to
+      // bound GPU memory; desktop reuses the built valley.
+      if (!lowSpec) this.builtinMapCache.set(SNOW_MAP_ID, snowMap);
+    }
     this.activateModMap(snowMap);
     this.applyLightingMood(this.rain.intensity);
   }
@@ -676,7 +694,9 @@ export class EngineCore {
   restoreStockMap(): void {
     if (this.activeModMap) {
       this.scene.remove(this.activeModMap.group);
-      this.activeModMap.dispose();
+      if (!this.builtinMapCache.has(this.activeModMap.id)) {
+        this.activeModMap.dispose();
+      }
       this.activeModMap = null;
     }
     this.activeMapId = 'stock-proving-ground';
@@ -1279,6 +1299,10 @@ export class EngineCore {
 
     // Update active map dynamic features (e.g. Alpine Snow Valley real-time snow clearing under tires & snowfall)
     if (this.activeModMap?.update && !this.showroomMode) {
+      this.activeModMap.setViewHint?.(
+        this.camera.position.x, this.camera.position.z,
+        this.overheadMapMode, this.mapZoomY,
+      );
       this.vehicle.getWheelContactPositions(this.wheelSprayPos, this.wheelSprayGrounded);
       this.activeModMap.update(Math.min(0.05, frameDt), FRefl[0], FRefl[2], this.wheelSprayPos, this.wheelSprayGrounded);
     }

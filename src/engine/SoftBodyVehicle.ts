@@ -25,9 +25,10 @@ import {
 import {
   BEAM_BROKEN, BEAM_COLLIDE, BEAM_HOOD_LONG, BEAM_UNBREAKABLE, BOX_STRIDE, CYL_STRIDE, CollisionWorld, DEFAULT_ZONES, GroundSample,
   SoftBodySolver, SolverBuildBeam, SolverBuildColtri, SolverBuildNode, SubstepForceProvider, Zone,
+  SURFACE_FX_GENERIC, SURFACE_FX_SNOW, SURFACE_FX_ICE, SURFACE_FX_DIRT,
 } from './SoftBodySolver';
 import { GlassShatterSystem } from './GlassShatterSystem';
-import { FluidEmitFrame, FluidLeakSystem } from './FluidLeakSystem';
+import { FluidEmitFrame, FluidLeakSystem, SURFACE_SPRAY_COLORS } from './FluidLeakSystem';
 import { REPLAY_WHEEL_STRIDE } from './ReplayRecorder';
 import {
   AIRBORNE_DRAG_TORQUE,
@@ -324,7 +325,7 @@ interface WheelState {
   s: number; sPrev: number; contact: boolean; load: number;
   spin: number; omega: number; steer: number; slip: number;
   slipRatio: number; combinedSlip: number; camberDyn: number;
-  contactX: number; contactY: number; contactZ: number; surfaceMu: number;
+  contactX: number; contactY: number; contactZ: number; surfaceMu: number; surfaceFx: number;
   prevSkidX: number; prevSkidZ: number; hasPrevSkid: boolean;
   bentCamber: number; bentToe: number; detached: boolean;
   tyreFlat: number; tyreLeaking: number;
@@ -1406,7 +1407,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         s: this.suspTop, sPrev: this.suspTop, contact: false, load: 0,
         spin: 0, omega: 0, steer: 0, slip: 0,
         slipRatio: 0, combinedSlip: 0, camberDyn: 0,
-        contactX: 0, contactY: 0, contactZ: 0, surfaceMu: 1.0,
+        contactX: 0, contactY: 0, contactZ: 0, surfaceMu: 1.0, surfaceFx: 0,
         prevSkidX: 0, prevSkidZ: 0, hasPrevSkid: false,
         bentCamber: 0, bentToe: 0, detached: false,
         tyreFlat: 0, tyreLeaking: 0,
@@ -1832,9 +1833,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           break;
         case 'metallic':
         default:
-          sm.metalness = 0.74;
-          sm.roughness = 0.16;
-          sm.envMapIntensity = 1.45;
+          // Car paint is flake in clearcoat, not bare metal: at metalness
+          // 0.74 saturated colours (Papaya Orange) rendered copper-brown
+          // under warm sun. 0.38 keeps the flake sparkle and the hue.
+          sm.metalness = 0.38;
+          sm.roughness = 0.20;
+          sm.envMapIntensity = 1.25;
           if (phys.isMeshPhysicalMaterial) {
             phys.clearcoat = 1.0;
             phys.clearcoatRoughness = 0.03;
@@ -2976,6 +2980,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       W.contactY = gs.h;
       W.contactZ = hz - Yz * (s + effRadius);
       W.surfaceMu = gs.mu;
+      W.surfaceFx = gs.fx ?? 0;
 
       // Vehicle Fundamentals Spring and damper (updateSuspension): compression speed from relative body velocity
       const axleSpringK = W.front ? this.springK : this.rearSpringK;
@@ -5466,16 +5471,29 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         Wh.hasPrevSkid = false;
         continue;
       }
-      const isLooseSurface = Wh.contact && !Wh.detached && Wh.surfaceMu <= 0.78 && this.wetness < 0.35;
+      // Loose-surface kick-up is tinted by the surface kind reported by the
+      // map (GroundSample.fx): snow = white, ice = pale blue, dirt/sand =
+      // brown. Generic maps keep the legacy low-mu dust. Asphalt/rock: none.
+      const fxKind = Wh.surfaceFx;
+      const isLooseSurface = Wh.contact && !Wh.detached && this.wetness < 0.35 &&
+        (fxKind === SURFACE_FX_SNOW || fxKind === SURFACE_FX_ICE || fxKind === SURFACE_FX_DIRT ||
+          (fxKind === SURFACE_FX_GENERIC && Wh.surfaceMu <= 0.78));
       const isBurnoutSpin = Wh.driven && Math.abs(Wh.slipRatio) > 0.30 && Math.abs(Wh.omega) > 6.5 && (this.input.throttle > 0.20 || this.input.handbrake > 0);
       const isHardSlide = Wh.combinedSlip > slipThresh && speedAbsNow > minSlideSpeed && (!assistCalm || Math.abs(Wh.slip) > 0.22 || Math.abs(Wh.slipRatio) > 0.35);
       const isUndersteerPush = Wh.front && Math.abs(Wh.slip) > 0.19 && speedAbsNow > 6.5;
       const isSliding = Wh.contact && !Wh.detached && (isHardSlide || isUndersteerPush || isBurnoutSpin);
 
-      // Pooled off-road desert sand/dirt kick-up dust clouds (zero per-frame allocations)
+      // Pooled loose-surface kick-up clouds (zero per-frame allocations).
+      // Ice throws far less material than snow/dirt, hence the lower gain.
       if (isLooseSurface && allowSmokeBurst && (speedAbsNow > 4.5 || isSliding)) {
-        const dustK = Math.min(1.0, (speedAbsNow - 3.5) / 22.0 + (isSliding ? 0.38 : 0));
-        this.fluids.emitDesertDustFX(Wh.contactX, Wh.contactY, Wh.contactZ, dustK);
+        const dustK = Math.min(1.0, (speedAbsNow - 3.5) / 22.0 + (isSliding ? 0.38 : 0)) *
+          (fxKind === SURFACE_FX_ICE ? 0.45 : 1.0);
+        this.fluids.emitSurfaceDustFX(
+          Wh.contactX, Wh.contactY, Wh.contactZ, dustK,
+          fxKind === SURFACE_FX_SNOW ? SURFACE_SPRAY_COLORS.snow
+            : fxKind === SURFACE_FX_ICE ? SURFACE_SPRAY_COLORS.ice
+            : SURFACE_SPRAY_COLORS.dirt,
+        );
         emittedSmoke = true;
       }
 
@@ -5491,7 +5509,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         Wh.prevSkidZ = cz;
         Wh.hasPrevSkid = true;
         if (allowSmokeBurst && isBurnoutSpin) {
-          this.fluids.emitTireSlipFX(cx, cy, cz, F[9], F[11], 0, intensity, this.wetness, true, true);
+          this.fluids.emitTireSlipFX(cx, cy, cz, F[9], F[11], 0, intensity, this.wetness, fxKind !== SURFACE_FX_ICE, fxKind !== SURFACE_FX_SNOW && fxKind !== SURFACE_FX_ICE);
           emittedSmoke = true;
         }
       } else {
@@ -5512,8 +5530,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             dist >= 0.22 ? dist : 0,
             intensity,
             this.wetness,
-            allowSmokeBurst,
-            true,
+            allowSmokeBurst && fxKind !== SURFACE_FX_ICE,
+            fxKind !== SURFACE_FX_SNOW && fxKind !== SURFACE_FX_ICE,
           );
           if (allowSmokeBurst) emittedSmoke = true;
           if (dist >= 0.22) {
@@ -6977,7 +6995,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
 
   // Ensure every GLB material is visible, properly lit (envMapIntensity), and opaque unless glass/alpha-blended
   const isDodgeDemon = /vanguard|dominator|dodge|demon|challenger/i.test(name);
-  const defaultPaint = paintColor ?? (isSupercar ? 0xe06a10 : 0x8a9299);
+  const defaultPaint = paintColor ?? (isSupercar ? 0xff8000 : 0x8a9299); // Papaya Orange
   const materials = createCarMaterials(defaultPaint);
   const paintMaterials: MeshStandardMaterial[] = [materials.paint];
   const taillightMaterials: MeshStandardMaterial[] = [];
@@ -7076,8 +7094,8 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
           m4TrunkPaintMat = new MeshPhysicalMaterial({
             name: 'M4_2024_paint',
             color: overridePaint ?? defaultPaint,
-            metalness: 0.72,
-            roughness: 0.16,
+            metalness: 0.38,
+            roughness: 0.20,
             clearcoat: 1.0,
             clearcoatRoughness: 0.03,
             reflectivity: 1.0,
@@ -7295,8 +7313,8 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
           roughnessMap: sm.roughnessMap,
           metalnessMap: sm.metalnessMap,
           aoMap: sm.aoMap,
-          metalness: 0.72,
-          roughness: 0.16,
+          metalness: 0.38,
+          roughness: 0.20,
           clearcoat: 1.0,
           clearcoatRoughness: 0.03,
           reflectivity: 1.0,

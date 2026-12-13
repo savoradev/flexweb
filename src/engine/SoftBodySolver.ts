@@ -86,7 +86,19 @@ export const BEAM_BREAKABLE = 4;
 export const BEAM_HOOD_LONG = 8;
 export const BEAM_UNBREAKABLE = 16;
 
-export interface GroundSample { h: number; nx: number; ny: number; nz: number; mu: number; }
+/**
+ * Surface kind for tire FX only (spray colour, skidmarks). Physics never
+ * reads this: grip stays `mu`. Maps that know their surface set it in
+ * groundAt(); undefined = generic (legacy mu-based dust behaviour).
+ */
+export const SURFACE_FX_GENERIC = 0;
+export const SURFACE_FX_ASPHALT = 1;
+export const SURFACE_FX_SNOW = 2;
+export const SURFACE_FX_ICE = 3;
+export const SURFACE_FX_DIRT = 4;
+export const SURFACE_FX_ROCK = 5;
+
+export interface GroundSample { h: number; nx: number; ny: number; nz: number; mu: number; fx?: number; }
 
 export const BOX_STRIDE = 13;
 export const CYL_STRIDE = 6;

@@ -21,7 +21,7 @@ import {
   Vector2,
   Vector3,
 } from 'three';
-import { BOX_STRIDE, GroundSample } from './SoftBodySolver';
+import { BOX_STRIDE, GroundSample, SURFACE_FX_ASPHALT, SURFACE_FX_DIRT } from './SoftBodySolver';
 import { SpatialBoundsItem, SpatialHashGrid } from './SpatialHashGrid';
 import type { ArenaMapZone } from './CrashArena';
 import type { LoadedModMap } from './ModMapLoader';
@@ -1025,6 +1025,8 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     out.ny = bestNy;
     out.nz = bestNz;
     out.mu = bestMu;
+    // Tire FX kind: brown dust only off the asphalt/concrete (see GroundSample.fx)
+    out.fx = bestMu >= 0.9 ? SURFACE_FX_ASPHALT : SURFACE_FX_DIRT;
   };
 
   // ------------------------------------------------------------------ 8. Interactive Aerial Map Zones
@@ -1033,7 +1035,7 @@ export function buildDesertProvingGrounds(lowSpec: boolean): LoadedModMap {
     { num: 2, id: 'desert-washboard', label: '2. Corrugated Washboard Road', markerX: 63, markerZ: -20, spawnX: 63, spawnZ: -145, teleportX: 63, teleportZ: -140, yaw: 0, defaultSpeedKmh: 85, category: 'suspension' },
     { num: 3, id: 'desert-moguls', label: '3. Rock Crawl Articulation Humps', markerX: 102, markerZ: -20, spawnX: 102, spawnZ: -138, teleportX: 102, teleportZ: -135, yaw: 0, defaultSpeedKmh: 55, category: 'suspension' },
     { num: 4, id: 'desert-jumps', label: '4. Concrete Ramps & Jump Crests', markerX: 151, markerZ: 22, spawnX: 151, spawnZ: -110, teleportX: 151, teleportZ: -105, yaw: 0, defaultSpeedKmh: 120, category: 'suspension' },
-    { num: 5, id: 'desert-dunes', label: '5. Mojave Sand Dunes (West)', markerX: -145, markerZ: 40, spawnX: -110, spawnZ: -45, teleportX: -120, teleportZ: -35, yaw: -0.35, defaultSpeedKmh: 110, category: 'suspension' },
+    { num: 5, id: 'desert-dunes', label: '5. Mojave Sand Dunes (East)', markerX: -145, markerZ: 40, spawnX: -110, spawnZ: -45, teleportX: -120, teleportZ: -35, yaw: -0.35, defaultSpeedKmh: 110, category: 'suspension' },
     { num: 6, id: 'desert-rally-north', label: '6. Banked Dirt Rally Trail (North)', markerX: -15, markerZ: 295, spawnX: -115, spawnZ: 250, teleportX: -105, teleportZ: 262, yaw: 1.35, defaultSpeedKmh: 115, category: 'crash' },
     { num: 7, id: 'desert-rally-south', label: '7. Red-Ochre Dirt Trail (South)', markerX: -15, markerZ: -275, spawnX: 85, spawnZ: -255, teleportX: 75, teleportZ: -265, yaw: -1.65, defaultSpeedKmh: 110, category: 'crash' },
     { num: 8, id: 'desert-boulders', label: '8. Canyon Boulder Field', markerX: -210, markerZ: -165, spawnX: -165, spawnZ: -190, teleportX: -175, teleportZ: -185, yaw: -0.7, defaultSpeedKmh: 95, category: 'crash' },

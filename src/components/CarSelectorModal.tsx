@@ -148,7 +148,7 @@ export function CarSelectorModal({
   const [activePresetId, setActivePresetIdState] = useState<string | null>(null);
   const [filterMode, setFilterMode] = useState<'all' | 'glb' | 'builtin'>('all');
   const [confirming, setConfirming] = useState(false);
-  const [capturedThumbs, setCapturedThumbs] = useState<Record<string, string>>(() => getCachedVehicleThumbnails());
+  const [capturedThumbs, setCapturedThumbs] = useState<Record<string, string>>(() => getCachedVehicleThumbnails(cars));
 
   useEffect(() => {
     if (!pickedCar) {
@@ -167,7 +167,7 @@ export function CarSelectorModal({
     let alive = true;
     const customWithoutStatic = cars.filter((c) => !getStaticCarThumb(c));
     if (customWithoutStatic.length === 0) return;
-    const merged = { ...getCachedVehicleThumbnails(), ...carThumbs };
+    const merged = { ...getCachedVehicleThumbnails(cars), ...carThumbs };
     void captureMissingVehicleThumbnails(customWithoutStatic, merged, (carId, dataUrl) => {
       if (!alive) return;
       setCapturedThumbs((prev) => (prev[carId] === dataUrl ? prev : { ...prev, [carId]: dataUrl }));

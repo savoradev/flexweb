@@ -29,6 +29,13 @@ const COLOR_SPARK_ORANGE = new Color(0xff8418);
 const COLOR_TIRE_SMOKE = new Color(0xd8dde4);  // warm pale rubber drift smoke
 const COLOR_WET_SPRAY = new Color(0xbfd0de);   // translucent wet tire mist/spray
 const COLOR_DESERT_DUST = new Color(0xd1ab79); // warm Mojave sand/dirt kick-up plume
+const COLOR_SNOW_SPRAY = new Color(0xf4f9ff); // white kicked-up snow
+const COLOR_ICE_SPRAY = new Color(0xd6e9f7); // pale-blue ice crystals
+export const SURFACE_SPRAY_COLORS = {
+  dirt: COLOR_DESERT_DUST,
+  snow: COLOR_SNOW_SPRAY,
+  ice: COLOR_ICE_SPRAY,
+} as const;
 
 interface PuddleTexturePack {
   map: CanvasTexture;
@@ -1049,12 +1056,17 @@ export class FluidLeakSystem {
    * Emits zero-GC pooled desert sand/dirt dust plumes behind tires driving or sliding off-road.
    */
   emitDesertDustFX(wx: number, wy: number, wz: number, intensity: number): void {
+    this.emitSurfaceDustFX(wx, wy, wz, intensity, COLOR_DESERT_DUST);
+  }
+
+  /** Loose-surface kick-up plume tinted by the actual surface (snow/ice/dirt). */
+  emitSurfaceDustFX(wx: number, wy: number, wz: number, intensity: number, color: Color): void {
     const k = Math.max(0.18, Math.min(1.0, intensity));
     this.emitWispyParticle(
       wx,
       wy + 0.14,
       wz,
-      COLOR_DESERT_DUST,
+      color,
       0.32 * k,
       0.62 + k * 0.55,
       0.85 + k * 0.65,

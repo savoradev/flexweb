@@ -24,11 +24,29 @@ import { loadSavedCarBuffer } from './SavedCarsDB';
 import { parseGltfFromZipBytes } from './ZipGltfLoader';
 import { getDefaultPaintHex, loadVehicleCustomization } from '../types/customization';
 
-const SESSION_CACHE_KEY = 'flexweb_vehicle_thumbs_v3';
+// v4: entries carry the paint hex they were rendered with. A cached
+// thumbnail is only reused while the car's saved/stock paint still
+// matches — the old paint-blind cache kept showing a violet P1 in the
+// garage after the Papaya Orange migration had fixed the actual car.
+const SESSION_CACHE_KEY = 'flexweb_vehicle_thumbs_v4';
 // Hard cap per car: a thumbnail must never sit on "RENDERING 3D…" for
 // minutes. On timeout/failure a clean placeholder is shown instead.
 const CAPTURE_TIMEOUT_MS = 20000;
-const memCache = new Map<string, string>();
+interface ThumbEntry { dataUrl: string; paintHex: string }
+const memCache = new Map<string, ThumbEntry>();
+
+function currentPaintHex(car: CarOption): string {
+  return loadVehicleCustomization(car.id, getDefaultPaintHex(car)).paint.colorHex.toLowerCase();
+}
+function cachedThumbFor(car: CarOption): string | undefined {
+  const entry = memCache.get(car.id);
+  if (!entry) return undefined;
+  if (entry.paintHex !== currentPaintHex(car)) {
+    memCache.delete(car.id);
+    return undefined;
+  }
+  return entry.dataUrl;
+}
 // Placeholder fallbacks live in memory only (never persisted as if they were
 // real renders), so a later session retries the actual 3D capture.
 const fallbackIds = new Set<string>();
@@ -41,10 +59,11 @@ function hydrateSessionCache(): void {
   try {
     const raw = sessionStorage.getItem(SESSION_CACHE_KEY);
     if (!raw) return;
-    const parsed = JSON.parse(raw) as Record<string, string>;
+    const parsed = JSON.parse(raw) as Record<string, ThumbEntry>;
     if (parsed && typeof parsed === 'object') {
       for (const [k, v] of Object.entries(parsed)) {
-        if (typeof v === 'string' && v.startsWith('data:image/')) {
+        if (v && typeof v.dataUrl === 'string' && v.dataUrl.startsWith('data:image/') &&
+            typeof v.paintHex === 'string') {
           memCache.set(k, v);
         }
       }
@@ -56,25 +75,34 @@ function hydrateSessionCache(): void {
 
 function persistSessionCache(): void {
   try {
-    const obj: Record<string, string> = {};
-    for (const [k, v] of memCache.entries()) obj[k] = v;
+    const obj: Record<string, ThumbEntry> = {};
+    for (const [k, v] of memCache.entries()) {
+      if (!fallbackIds.has(k)) obj[k] = v;
+    }
     sessionStorage.setItem(SESSION_CACHE_KEY, JSON.stringify(obj));
   } catch {
     // Ignore quota errors
   }
 }
 
-export function getCachedVehicleThumbnails(): Record<string, string> {
+export function getCachedVehicleThumbnails(cars?: CarOption[]): Record<string, string> {
   hydrateSessionCache();
   const out: Record<string, string> = {};
-  for (const [k, v] of memCache.entries()) out[k] = v;
+  if (cars) {
+    for (const car of cars) {
+      const thumb = cachedThumbFor(car);
+      if (thumb) out[car.id] = thumb;
+    }
+    return out;
+  }
+  for (const [k, v] of memCache.entries()) out[k] = v.dataUrl;
   return out;
 }
 
-export function setCachedVehicleThumbnail(carId: string, dataUrl: string): void {
+export function setCachedVehicleThumbnail(carId: string, dataUrl: string, paintHex = ''): void {
   hydrateSessionCache();
   if (!carId || !dataUrl) return;
-  memCache.set(carId, dataUrl);
+  memCache.set(carId, { dataUrl, paintHex: paintHex.toLowerCase() });
   persistSessionCache();
 }
 
@@ -246,6 +274,12 @@ function applyPaintTint(model: Object3D, car: CarOption): void {
         sm.map = null;
         sm.transparent = false;
         sm.opacity = 1.0;
+        // The thumbnail scene has no environment map: the model's stock
+        // metalness (~0.9 on the P1's violet Carpaint) suppresses diffuse
+        // light and the tint renders dark violet/copper instead of the
+        // actual paint. Car-paint metalness renders the hue faithfully.
+        sm.metalness = 0.25;
+        sm.roughness = 0.32;
         sm.needsUpdate = true;
       }
     }
@@ -258,6 +292,8 @@ function applyPaintTint(model: Object3D, car: CarOption): void {
         clone.map = null;
         clone.transparent = false;
         clone.opacity = 1.0;
+        clone.metalness = 0.25;
+        clone.roughness = 0.32;
         clone.needsUpdate = true;
         mesh.material = clone;
       }
@@ -284,13 +320,15 @@ export function captureMissingVehicleThumbnails(
 
   const missing: CarOption[] = [];
   for (const car of cars) {
-    const cached = memCache.get(car.id);
+    const cached = cachedThumbFor(car);
     if (cached) {
       if (!existingThumbs[car.id]) onCaptured(car.id, cached);
       continue;
     }
     if (existingThumbs[car.id]) {
-      memCache.set(car.id, existingThumbs[car.id]);
+      // Caller-supplied thumb (studio portrait): trust it only as this
+      // paint's render; App validates its own cache the same way.
+      memCache.set(car.id, { dataUrl: existingThumbs[car.id], paintHex: currentPaintHex(car) });
       continue;
     }
     if (car.url || (car.remoteUrls && car.remoteUrls.length > 0) || car.savedInDB) {
@@ -363,7 +401,7 @@ export function captureMissingVehicleThumbnails(
 
       for (const car of missing) {
         if (aborted) break;
-        if (memCache.has(car.id)) continue;
+        if (cachedThumbFor(car)) continue;
         const src = await resolveModelSourceUrl(car);
         if (!src || aborted) {
           if (src?.revoke) URL.revokeObjectURL(src.url);
@@ -427,7 +465,7 @@ export function captureMissingVehicleThumbnails(
           }
 
           if (dataUrl && dataUrl.length > 256) {
-            memCache.set(car.id, dataUrl);
+            memCache.set(car.id, { dataUrl, paintHex: currentPaintHex(car) });
             persistSessionCache();
             for (const cb of listeners) cb(car.id, dataUrl);
           }
@@ -435,10 +473,10 @@ export function captureMissingVehicleThumbnails(
           console.warn(`[FlexWeb Thumb] Failed to capture 3D thumbnail for ${car.name}:`, err);
           // Clean fallback instead of "RENDERING 3D…" forever. Kept in
           // memory for this session only, never persisted as a real render.
-          if (!aborted && !memCache.has(car.id)) {
+          if (!aborted && !cachedThumbFor(car)) {
             const placeholder = makePlaceholderThumb(car);
             if (placeholder) {
-              memCache.set(car.id, placeholder);
+              memCache.set(car.id, { dataUrl: placeholder, paintHex: currentPaintHex(car) });
               fallbackIds.add(car.id);
               for (const cb of listeners) cb(car.id, placeholder);
             }
