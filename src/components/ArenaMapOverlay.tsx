@@ -67,7 +67,11 @@ export function ArenaMapOverlay({
       {/* Top Bar with Zoom +/-, Re-center & Exit */}
       <div className="bng-mapview-topbar">
         <div className="bng-mapview-title">
-          <span className="bng-eyebrow">AERIAL MAP · 2 KM × 2 KM PROVING GROUND</span>
+          <span className="bng-eyebrow">
+            {engine?.activeMapId === 'alpine-snow-valley'
+              ? 'AERIAL MAP · 5.2 KM × 5.2 KM ALPINE SNOW VALLEY'
+              : 'AERIAL MAP · 2 KM × 2 KM PROVING GROUND'}
+          </span>
           <strong>Drag to pan · Wheel or pinch to zoom · Click any station</strong>
         </div>
         <div className="bng-map-zoom-controls">

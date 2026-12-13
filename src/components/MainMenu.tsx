@@ -251,8 +251,9 @@ export function MainMenu({
                 <div className="bng-map-body">
                   <h3>Alpine Snow Valley</h3>
                   <p>
-                    Giant 2.1 km snowy mountain valley with full alpine road network, pine forests,
-                    and real-time snow clearing — your tires physically carve 3D ruts and strip snow off the road.
+                    Immense 5.2 km open-world alpine snow region: 9.5 km ring highway, frozen lake,
+                    village, glacier plateau and deep powder — grip changes with the surface and
+                    your tires carve real 3D ruts in the snow.
                   </p>
                   <div className="bng-map-meta">
                     <span>Vehicle: <strong>{activeCarName}</strong></span>
