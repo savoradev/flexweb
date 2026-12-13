@@ -7,7 +7,6 @@ import {
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { getSharedGltfLoader } from './SharedGltfLoader';
 import { CrashArena, CrashTestPreset, SKY_COLOR, STUDIO_SHOWROOM_Y } from './CrashArena';
-import { buildDesertProvingGrounds, DESERT_MAP_ID } from './DesertArena';
 import { buildSnowMountainArena, SNOW_MAP_ID } from './SnowMountainArena';
 import { clearOldAssetCaches, getCachedAssetBytes, putCachedAssetBytes, withModelCacheVersion } from './AssetCache';
 import { RainWeatherSystem, WeatherMode } from './RainWeatherSystem';
@@ -207,13 +206,8 @@ export class EngineCore {
   private readonly tmpFogCol = new Color();
   private readonly shadowFrustumHalf = 7.5;
   private readonly pmrem: PMREMGenerator;
-  private readonly desertSunCol = new Color(0xffeacc);
-  private readonly desertHemiSky = new Color(0xd6e9ff);
-  private readonly desertHemiGround = new Color(0x7c5a3c);
-  private readonly desertSkyCol = new Color(0xdcc7a8);
   private readonly studioEnvRT: WebGLRenderTarget;
   private readonly dayEnvRT: WebGLRenderTarget;
-  private readonly desertEnvRT: WebGLRenderTarget;
   private readonly nightEnvRT: WebGLRenderTarget;
   private readonly cubeRT: WebGLCubeRenderTarget;
   private readonly cubeCamera: CubeCamera;
@@ -544,7 +538,6 @@ export class EngineCore {
     this.pmrem.compileCubemapShader();
     this.studioEnvRT = this.pmrem.fromScene(new RoomEnvironment(), 0.04);
     this.dayEnvRT = this.bakeLightingEnv('day');
-    this.desertEnvRT = this.bakeLightingEnv('desert');
     this.nightEnvRT = this.bakeLightingEnv('night');
     this.scene.environment = this.dayEnvRT.texture;
     this.scene.environmentIntensity = 1.05;
@@ -634,10 +627,18 @@ export class EngineCore {
     this.activateModMap(nextMap);
   }
 
+  // Built-in maps are built once and reused: rebuilding the snow valley
+  // costs ~0.7 s of CPU (terrain sampling + prop placement) and churns
+  // GPU buffers on every map switch. Cached maps keep their state (snow
+  // ruts persist). Custom mod maps are still disposed on switch.
+  private readonly builtinMapCache = new Map<string, LoadedModMap>();
+
   private activateModMap(nextMap: LoadedModMap): void {
-    if (this.activeModMap) {
+    if (this.activeModMap && this.activeModMap !== nextMap) {
       this.scene.remove(this.activeModMap.group);
-      this.activeModMap.dispose();
+      if (!this.builtinMapCache.has(this.activeModMap.id)) {
+        this.activeModMap.dispose();
+      }
       this.activeModMap = null;
     }
     this.activeModMap = nextMap;
@@ -650,21 +651,22 @@ export class EngineCore {
     this.snapChaseCamToVehicle();
     this.anchorFreeCamToVehicle();
     this.mobileReflBaked = false;
-    this.renderDirty = true;
-  }
-
-  /** Loads the built-in "Desert Proving Grounds" off-road map and applies sunlit Mojave desert lighting/PMREM. */
-  loadDesertProvingGrounds(): void {
-    const lowSpec = this.isMobilePhone || this.constrained;
-    const desertMap = buildDesertProvingGrounds(lowSpec);
-    this.activateModMap(desertMap);
+    // Every map switch re-applies lighting/fog for the new map (a custom mod
+    // loaded after the snow valley used to keep the snow fog density).
     this.applyLightingMood(this.rain.intensity);
+    this.renderDirty = true;
   }
 
   /** Loads the built-in giant "Alpine Snow Valley" map with roads & real-time dynamic snow clearing under tires. */
   loadSnowValley(): void {
     const lowSpec = this.isMobilePhone || this.constrained;
-    const snowMap = buildSnowMountainArena(lowSpec);
+    let snowMap = this.builtinMapCache.get(SNOW_MAP_ID);
+    if (!snowMap) {
+      snowMap = buildSnowMountainArena(lowSpec);
+      // Constrained devices keep the old dispose-on-switch behaviour to
+      // bound GPU memory; desktop reuses the built valley.
+      if (!lowSpec) this.builtinMapCache.set(SNOW_MAP_ID, snowMap);
+    }
     this.activateModMap(snowMap);
     this.applyLightingMood(this.rain.intensity);
   }
@@ -673,7 +675,9 @@ export class EngineCore {
   restoreStockMap(): void {
     if (this.activeModMap) {
       this.scene.remove(this.activeModMap.group);
-      this.activeModMap.dispose();
+      if (!this.builtinMapCache.has(this.activeModMap.id)) {
+        this.activeModMap.dispose();
+      }
       this.activeModMap = null;
     }
     this.activeMapId = 'stock-proving-ground';
@@ -692,9 +696,9 @@ export class EngineCore {
 
   /**
    * Pre-bakes a lightweight procedural PMREM environment map once at startup (zero per-frame allocations)
-   * so metallic paint, glass, and chrome reflect authentic outdoor Daylight, Mojave Desert, or Night lightformers.
+   * so metallic paint, glass, and chrome reflect authentic outdoor Daylight or Night lightformers.
    */
-  private bakeLightingEnv(mode: 'day' | 'desert' | 'night'): WebGLRenderTarget {
+  private bakeLightingEnv(mode: 'day' | 'night'): WebGLRenderTarget {
     const envScene = new Scene();
     const disposables: { dispose: () => void }[] = [];
     const track = <T extends { dispose: () => void }>(item: T): T => {
@@ -703,16 +707,15 @@ export class EngineCore {
     };
 
     const isNight = mode === 'night';
-    const isDesert = mode === 'desert';
     const domeGeo = track(new SphereGeometry(24, 24, 16));
     const domeMat = track(
       new ShaderMaterial({
         side: BackSide,
         depthWrite: false,
         uniforms: {
-          uTop: { value: new Color(isNight ? 0x162652 : isDesert ? 0x2f6ec4 : 0x26549c) },
-          uHorizon: { value: new Color(isNight ? 0x2c4478 : isDesert ? 0xe6d3b3 : 0xf0d8be) },
-          uGround: { value: new Color(isNight ? 0x1e2840 : isDesert ? 0x7c5736 : 0x2d3238) },
+          uTop: { value: new Color(isNight ? 0x162652 : 0x26549c) },
+          uHorizon: { value: new Color(isNight ? 0x2c4478 : 0xf0d8be) },
+          uGround: { value: new Color(isNight ? 0x1e2840 : 0x2d3238) },
         },
         vertexShader: `
           varying vec3 vPos;
@@ -813,7 +816,7 @@ export class EngineCore {
       const horizGeo = track(new PlaneGeometry(9.5, 0.9));
       const horizMat = track(
         new MeshBasicMaterial({
-          color: new Color(isDesert ? 0xffe6c4 : 0xfff3e2).multiplyScalar(1.9),
+          color: new Color(0xfff3e2).multiplyScalar(1.9),
           side: BackSide,
           toneMapped: false,
         }),
@@ -836,7 +839,7 @@ export class EngineCore {
 
   private getActiveFallbackEnv(): WebGLRenderTarget {
     if (this.nightFactor >= 0.5) return this.nightEnvRT;
-    return this.activeMapId === DESERT_MAP_ID ? this.desertEnvRT : this.dayEnvRT;
+    return this.dayEnvRT;
   }
 
   /** Switch between Day and Night Mode (smoothly transitions sky, lighting, PMREM env & fog; auto-enables headlights). */
@@ -858,7 +861,7 @@ export class EngineCore {
       } else if (this.reflectionQuality === 'low' && this.envRT) {
         this.scene.environment = this.envRT.texture;
       } else {
-        this.scene.environment = (night ? this.nightEnvRT : (this.activeMapId === DESERT_MAP_ID ? this.desertEnvRT : this.dayEnvRT)).texture;
+        this.scene.environment = (night ? this.nightEnvRT : this.dayEnvRT).texture;
       }
     }
     this.renderDirty = true;
@@ -884,11 +887,11 @@ export class EngineCore {
     return this.headlightsOn;
   }
 
-  /** Unified zero-GC Day / Desert / Night / Rain / Fog / Lightning lighting, PMREM env & fog mood controller. */
+  /** Unified zero-GC Day / Night / Rain / Fog / Lightning lighting, PMREM env & fog mood controller. */
   private applyLightingMood(r: number): void {
     const n = this.nightFactor;
     const fRaw = this.fogFactor;
-    const isDesert = this.activeMapId === DESERT_MAP_ID;
+    const isSnow = this.activeMapId === SNOW_MAP_ID;
     // Cubic smoothstep easing for cinematic, non-linear fog roll-in & roll-out
     const f = fRaw * fRaw * (3 - 2 * fRaw);
     const flash = this.lightningFlash;
@@ -900,25 +903,25 @@ export class EngineCore {
     this.vehicle.nightFactor = n;
     this.arena.setNightFactor(n);
 
-    // Calibrated crisp Day sun (2.1 / 2.0 Mojave Desert) vs cobalt-blue Night moonlight (0.42)
-    const dayDirI = Math.max(0.45, (isDesert ? 2.0 : 2.1) - r * 1.1 - f * 1.1);
+    // Calibrated crisp Day sun (2.1) vs cobalt-blue Night moonlight (0.42)
+    const dayDirI = Math.max(0.45, 2.1 - r * 1.1 - f * 1.1);
     const nightDirI = Math.max(0.18, 0.42 - r * 0.10 - f * 0.10);
     this.dirLight.intensity = dayDirI + (nightDirI - dayDirI) * n + flash * (1.75 - n * 0.2);
 
-    this.tmpLightCol.copy(isDesert ? this.desertSunCol : this.drySunCol).lerp(this.wetSunCol, Math.min(1, r + f * 0.80)).lerp(this.nightMoonCol, n);
+    this.tmpLightCol.copy(this.drySunCol).lerp(this.wetSunCol, Math.min(1, r + f * 0.80)).lerp(this.nightMoonCol, n);
     this.dirLight.color.copy(this.tmpLightCol);
 
-    // Hemisphere sky-to-ground fill: low (0.34 / 0.38 desert) so undersides & cast shadows stay genuinely dark
-    const dayHemiI = (isDesert ? 0.38 : 0.34) - r * 0.06 + f * 0.10;
+    // Hemisphere sky-to-ground fill: low (0.34) so undersides & cast shadows stay genuinely dark
+    const dayHemiI = 0.34 - r * 0.06 + f * 0.10;
     const nightHemiI = 0.56 - r * 0.08 + f * 0.05;
     this.hemiLight.intensity = dayHemiI + (nightHemiI - dayHemiI) * n + flash * (0.48 - n * 0.1);
 
-    this.tmpLightCol.copy(isDesert ? this.desertHemiSky : this.dryHemiSky).lerp(this.wetHemiSky, Math.min(1, r + f * 0.72)).lerp(this.nightHemiSky, n);
+    this.tmpLightCol.copy(this.dryHemiSky).lerp(this.wetHemiSky, Math.min(1, r + f * 0.72)).lerp(this.nightHemiSky, n);
     this.hemiLight.color.copy(this.tmpLightCol);
-    this.hemiLight.groundColor.copy(isDesert ? this.desertHemiGround : this.dryHemiGround).lerp(this.nightHemiGround, n);
+    this.hemiLight.groundColor.copy(this.dryHemiGround).lerp(this.nightHemiGround, n);
 
-    // ACESFilmic exposure 0.80 daylight (0.85 desert) for deep contrast, no glare; rich cobalt-blue night
-    this.renderer.toneMappingExposure = ((isDesert ? 0.85 : 0.80) - r * 0.06 - f * 0.04) * (1 - n) + (0.94 - f * 0.04) * n;
+    // ACESFilmic exposure 0.80 daylight for deep contrast, no glare; rich cobalt-blue night
+    this.renderer.toneMappingExposure = (0.80 - r * 0.06 - f * 0.04) * (1 - n) + (0.94 - f * 0.04) * n;
 
     // Scale environment reflection strength: 'off' = truly OFF (no envMap), 'high' = crisp 512 studio/sky PMREM, 'low' = live CubeCamera PMREM
     if (!this.showroomMode) {
@@ -937,7 +940,7 @@ export class EngineCore {
       }
     }
 
-    const baseSky = r > 0.001 ? this.rain.outSkyColor : (isDesert ? this.desertSkyCol : SKY_COLOR);
+    const baseSky = r > 0.001 ? this.rain.outSkyColor : SKY_COLOR;
     this.tmpSkyBg.copy(baseSky).lerp(this.nightSkyCol, n);
     if (f > 0.001) {
       this.tmpFogCol.copy(this.fogSkyCol).lerp(this.nightFogSkyCol, n);
@@ -949,9 +952,10 @@ export class EngineCore {
     }
     if (this.scene.fog instanceof FogExp2) {
       this.scene.fog.color.copy(this.tmpSkyBg);
-      // Subtle warm atmospheric distance haze on Desert Proving Grounds; dense fog when Weather=Fog
-      const dayFog = (isDesert ? 0.00048 : 0.000038) + r * 0.00055 + f * 0.026;
-      const nightFog = 0.00058 + r * 0.00065 + f * 0.032;
+      // Distance haze: alpine snow valley depth cueing over the 5.2 km
+      // open world (also hides far-plane pop), dense fog when Weather=Fog
+      const dayFog = (isSnow ? 0.00030 : 0.000038) + r * 0.00055 + f * 0.026;
+      const nightFog = (isSnow ? 0.00045 : 0.00058) + r * 0.00065 + f * 0.032;
       this.scene.fog.density = dayFog + (nightFog - dayFog) * n;
     }
   }
@@ -1274,6 +1278,10 @@ export class EngineCore {
 
     // Update active map dynamic features (e.g. Alpine Snow Valley real-time snow clearing under tires & snowfall)
     if (this.activeModMap?.update && !this.showroomMode) {
+      this.activeModMap.setViewHint?.(
+        this.camera.position.x, this.camera.position.z,
+        this.overheadMapMode, this.mapZoomY,
+      );
       this.vehicle.getWheelContactPositions(this.wheelSprayPos, this.wheelSprayGrounded);
       this.activeModMap.update(Math.min(0.05, frameDt), FRefl[0], FRefl[2], this.wheelSprayPos, this.wheelSprayGrounded);
     }
@@ -1304,10 +1312,7 @@ export class EngineCore {
     this.arena.updateRadarDisplay(FNow[0], FNow[2], liveTel.speedKmh);
     // Determine active surface under car for surface-aware tire screech vs gravel/sand/snow roll (zero-GC)
     let audioSurface: AudioSurfaceType = 'asphalt';
-    if (this.activeMapId === DESERT_MAP_ID) {
-      this.arena.groundAt(FNow[0], FNow[2], this.audioGroundSample);
-      audioSurface = this.audioGroundSample.mu >= 0.92 ? 'asphalt' : this.audioGroundSample.mu <= 0.64 ? 'sand' : 'dirt';
-    } else if (this.activeMapId === SNOW_MAP_ID) {
+    if (this.activeMapId === SNOW_MAP_ID) {
       this.arena.groundAt(FNow[0], FNow[2], this.audioGroundSample);
       audioSurface = this.audioGroundSample.mu >= 0.85 ? 'asphalt' : 'snow';
     }
@@ -2053,15 +2058,16 @@ export class EngineCore {
     const fog = this.scene.fog as FogExp2 | null;
     if (active) {
       this.recenterMap();
-      this.camera.far = 6500;
+      this.camera.far = this.activeMapId === SNOW_MAP_ID ? 12000 : 6500;
       this.camera.updateProjectionMatrix();
       if (fog) fog.density = 0;
     } else {
+      const snowWorld = this.activeMapId === SNOW_MAP_ID;
       const targetFar = this.isMobilePhone
-        ? 1600
+        ? (snowWorld ? 3400 : 1600) // > sky-dome radius 3000
         : this.constrained
-          ? Math.min(3500, this.currentSettings?.drawDistance ?? 3500)
-          : Math.max(2200, Math.min(5500, this.currentSettings?.drawDistance ?? 3600));
+          ? Math.min(snowWorld ? 5200 : 3500, Math.max(this.currentSettings?.drawDistance ?? 3500, snowWorld ? 5200 : 0))
+          : Math.max(snowWorld ? 6800 : 2200, Math.min(6800, this.currentSettings?.drawDistance ?? 3600));
       this.camera.far = targetFar;
       this.camera.updateProjectionMatrix();
       this.applyLightingMood(this.rain.intensity);
@@ -2071,20 +2077,23 @@ export class EngineCore {
 
   /** Zooms the interactive overhead map camera in (factor < 1) or out (factor > 1). */
   zoomMapBy(factor: number): void {
-    this.mapZoomY = Math.max(140, Math.min(3800, this.mapZoomY * factor));
+    const maxZoom = this.activeMapId === SNOW_MAP_ID ? 7600 : 3800;
+    this.mapZoomY = Math.max(140, Math.min(maxZoom, this.mapZoomY * factor));
   }
 
-  /** Re-centers the interactive overhead map camera on the full 2 km × 2 km Proving Ground (or vehicle if requested). */
+  /** Re-centers the overhead map camera on the full map (5.2 km snow world / 2 km Proving Ground, or vehicle). */
   recenterMap(toVehicle = false): void {
+    const snowWorld = this.activeMapId === SNOW_MAP_ID;
+    const panLimit = snowWorld ? 2600 : 1000;
     if (toVehicle) {
       const F = this.vehicle.getFrame();
-      this.mapPanX = Math.max(-1000, Math.min(1000, F[0]));
-      this.mapPanZ = Math.max(-1000, Math.min(1000, F[2]));
+      this.mapPanX = Math.max(-panLimit, Math.min(panLimit, F[0]));
+      this.mapPanZ = Math.max(-panLimit, Math.min(panLimit, F[2]));
       this.mapZoomY = 480;
     } else {
       this.mapPanX = 0;
       this.mapPanZ = 0;
-      this.mapZoomY = 2500;
+      this.mapZoomY = snowWorld ? 6800 : 2500;
     }
   }
 
@@ -2174,13 +2183,16 @@ export class EngineCore {
     }
     this.renderDirty = true;
 
-    // 7. Graphics: Draw Distance (1600m max on mobile phones, 3500m cap on 4GB tablets, configurable up to 5000m on desktop)
+    // 7. Graphics: Draw Distance (1600m max on mobile phones, 3500m cap on 4GB tablets,
+    // configurable up to 5000m on desktop; the 5.2 km snow open world gets a longer
+    // far plane so its mountain perimeter never clips, fog hides the pop-in)
     if (!this.overheadMapMode) {
+      const snowWorld = this.activeMapId === SNOW_MAP_ID;
       this.camera.far = this.isMobilePhone
-        ? 1600
+        ? (snowWorld ? 3400 : 1600) // > sky-dome radius 3000
         : this.constrained
-          ? Math.min(3500, s.drawDistance || 3500)
-          : Math.max(2200, Math.min(5500, s.drawDistance || 3600));
+          ? Math.min(snowWorld ? 5200 : 3500, Math.max(s.drawDistance || 3500, snowWorld ? 5200 : 0))
+          : Math.max(snowWorld ? 6800 : 2200, Math.min(6800, s.drawDistance || 3600));
       this.camera.updateProjectionMatrix();
     }
     this.skyDome.visible = s.skyboxClouds || (s.timeOfDay === 'night');
@@ -2821,6 +2833,26 @@ export class EngineCore {
 
   // ================================================================ actions
 
+  /** Spawn point of the active map (mod/built-in map, else stock arena). */
+  private mapSpawn(): { x: number; z: number } {
+    return this.activeModMap
+      ? { x: this.activeModMap.spawnX, z: this.activeModMap.spawnZ }
+      : { x: 0, z: -20 };
+  }
+
+  /**
+   * Respawn button / R key: full repair at the active map's spawn point.
+   * This used to hard-code (0, 0), which on the snow valley is a random
+   * stretch of highway and on other maps could sit on a slope or inside
+   * scenery, so the freshly repaired car sometimes re-crushed itself
+   * while settling.
+   */
+  respawn(): void {
+    const s = this.mapSpawn();
+    this.reset(s.x, s.z, 0, 0, false, true);
+    this.anchorFreeCamToVehicle();
+  }
+
   /** Fast < 2 ms reset using pre-cached baseline typed arrays. */
   reset(x = 0, z = 0, yaw = 0, speedKmh = 0, lateral = false, keepReplay = false): void {
     const t0 = performance.now();
@@ -2914,7 +2946,7 @@ export class EngineCore {
       }
       // Next try a clean radial ring around the car (left, right, forward, diagonals)
       if (!found) {
-        const rings = [4.0, 6.5, 9.5, 13.0];
+        const rings = [4.0, 6.5, 9.5, 13.0, 18.0, 25.0];
         for (let ri = 0; ri < rings.length && !found; ri++) {
           const dist = rings[ri];
           for (let a = 0; a < 8; a++) {
@@ -2927,6 +2959,14 @@ export class EngineCore {
             }
           }
         }
+      }
+      // Boxed in on every side (corner, press, tunnel): never re-spawn
+      // inside the obstacle that just crushed the car — that was one way
+      // a Repair could come back "a bit broken". Fall back to the map
+      // spawn, which is guaranteed clear.
+      if (!found) {
+        const s = this.mapSpawn();
+        safeX = s.x; safeZ = s.z;
       }
     }
 
@@ -3709,7 +3749,8 @@ export class EngineCore {
         if (this.lastPinchDist > 10 && distNow > 10) {
           const ratio = this.lastPinchDist / distNow;
           if (this.overheadMapMode) {
-            this.mapZoomY = Math.max(140, Math.min(3800, this.mapZoomY * ratio));
+            const maxZoom = this.activeMapId === SNOW_MAP_ID ? 7600 : 3800;
+            this.mapZoomY = Math.max(140, Math.min(maxZoom, this.mapZoomY * ratio));
           } else {
             const minD = this.showroomMode ? 2.6 : 3.2;
             const maxD = this.showroomMode ? 9.5 : 16;
@@ -3756,8 +3797,9 @@ export class EngineCore {
       this.lastPtrY = e.clientY;
       if (this.overheadMapMode) {
         const panScale = this.mapZoomY * 0.0014;
-        this.mapPanX = Math.max(-1000, Math.min(1000, this.mapPanX + dx * panScale));
-        this.mapPanZ = Math.max(-1000, Math.min(1000, this.mapPanZ + dy * panScale));
+        const panLimit = this.activeMapId === SNOW_MAP_ID ? 2600 : 1000;
+        this.mapPanX = Math.max(-panLimit, Math.min(panLimit, this.mapPanX + dx * panScale));
+        this.mapPanZ = Math.max(-panLimit, Math.min(panLimit, this.mapPanZ + dy * panScale));
         this.renderDirty = true;
         return;
       }
@@ -3787,7 +3829,8 @@ export class EngineCore {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       if (this.overheadMapMode) {
-        this.mapZoomY = Math.max(140, Math.min(3800, this.mapZoomY + e.deltaY * 1.1));
+        const maxZoom = this.activeMapId === SNOW_MAP_ID ? 7600 : 3800;
+        this.mapZoomY = Math.max(140, Math.min(maxZoom, this.mapZoomY + e.deltaY * 1.1));
         this.renderDirty = true;
         return;
       }
@@ -4222,7 +4265,6 @@ export class EngineCore {
     this.cubeRT.dispose();
     this.studioEnvRT.dispose();
     this.dayEnvRT.dispose();
-    this.desertEnvRT.dispose();
     this.nightEnvRT.dispose();
     this.envRT?.dispose();
     this.pmrem.dispose();

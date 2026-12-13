@@ -40,6 +40,8 @@ export interface LoadedModMap {
   queryBoxes(minX: number, minZ: number, maxX: number, maxZ: number, out: Int32Array, maxOut: number): number;
   getBoxVelocity?(boxIdx: number, outVel: Float32Array): boolean;
   setWetness?(wetness: number): void;
+  /** Camera position hint for distance culling (overview = overhead map). */
+  setViewHint?(x: number, z: number, overview: boolean, zoomY: number): void;
   setNightFactor?(nightFactor: number): void;
   /** Optional zero-GC per-frame hook (e.g. dynamic snow clearing under tires, puddle ripples, falling snow). */
   update?(dt: number, chassisX: number, chassisZ: number, wheelPos: Float32Array, wheelGrounded: Uint8Array): void;

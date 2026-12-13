@@ -4,7 +4,7 @@ import {
   PlaneGeometry, Quaternion, RepeatWrapping, RingGeometry, Shape, SRGBColorSpace, TorusGeometry, Vector2, Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { BOX_STRIDE, CYL_STRIDE, ROLLER_STRIDE, CollisionWorld, GroundSample, SoftBodySolver } from './SoftBodySolver';
+import { BOX_STRIDE, CYL_STRIDE, ROLLER_STRIDE, CollisionWorld, GroundSample, SoftBodySolver, SURFACE_FX_ASPHALT, SURFACE_FX_DIRT, SURFACE_FX_ICE } from './SoftBodySolver';
 import { getConcreteTextures, getProvingGroundConcreteSlabTextures, isSharedProceduralTexture } from './ProceduralTextures';
 import { getCachedLambertMaterial, getCachedStandardMaterial } from './MaterialRegistry';
 import { SpatialBoundsItem, SpatialHashGrid } from './SpatialHashGrid';
@@ -356,14 +356,14 @@ export class CrashArena implements CollisionWorld {
     { num: 35, id: 'ne-stunt-deck', label: '35. Northeast Multi-Level Stunt Deck', markerX: 445, markerZ: 300, spawnX: 445, spawnZ: 185, teleportX: 445, teleportZ: 205, yaw: 0, defaultSpeedKmh: 100, category: 'suspension' },
 
     // Zone 9: East Drift Skidpad, Twin Tunnels & SE Circuits (#36 – #39)
-    { num: 36, id: 'east-skidpad', label: '36. East Triple-Surface Drift Skidpad', markerX: 695, markerZ: 0, spawnX: 545, spawnZ: 0, teleportX: 565, teleportZ: 0, yaw: Math.PI * 0.5, defaultSpeedKmh: 95, category: 'suspension' },
-    { num: 37, id: 'east-tunnels', label: '37. East Twin Highway Tunnels & Overpass', markerX: 690, markerZ: -320, spawnX: 640, spawnZ: -450, teleportX: 640, teleportZ: -435, yaw: 0, defaultSpeedKmh: 145, category: 'crash' },
+    { num: 36, id: 'east-skidpad', label: '36. West Triple-Surface Drift Skidpad', markerX: 695, markerZ: 0, spawnX: 545, spawnZ: 0, teleportX: 565, teleportZ: 0, yaw: Math.PI * 0.5, defaultSpeedKmh: 95, category: 'suspension' },
+    { num: 37, id: 'east-tunnels', label: '37. West Twin Highway Tunnels & Overpass', markerX: 690, markerZ: -320, spawnX: 640, spawnZ: -450, teleportX: 640, teleportZ: -435, yaw: 0, defaultSpeedKmh: 145, category: 'crash' },
     { num: 38, id: 'se-drift-circuit', label: '38. Southeast Technical Drift Circuit', markerX: 665, markerZ: -660, spawnX: 555, spawnZ: -515, teleportX: 555, teleportZ: -545, yaw: Math.PI, defaultSpeedKmh: 115, category: 'suspension' },
     { num: 39, id: 'se-sky-bridge', label: '39. Southeast Sky-Bridge Jump Arena', markerX: 300, markerZ: -665, spawnX: 240, spawnZ: -495, teleportX: 240, teleportZ: -515, yaw: Math.PI, defaultSpeedKmh: 155, category: 'suspension' },
 
     // Zone 10: Far West Hills, SW Rallycross, South Overpass & Central Split-Mu (#40 – #44)
-    { num: 40, id: 'west-mega-hills', label: '40. Far West Mega-Hills & Roller Valley', markerX: -530, markerZ: -40, spawnX: -530, spawnZ: -455, teleportX: -530, teleportZ: -435, yaw: 0, defaultSpeedKmh: 115, category: 'suspension' },
-    { num: 41, id: 'west-pyramids', label: '41. West Cross-Axle Twister & Pyramid Stairs', markerX: -690, markerZ: -60, spawnX: -690, spawnZ: -455, teleportX: -690, teleportZ: -435, yaw: 0, defaultSpeedKmh: 90, category: 'suspension' },
+    { num: 40, id: 'west-mega-hills', label: '40. Far East Mega-Hills & Roller Valley', markerX: -530, markerZ: -40, spawnX: -530, spawnZ: -455, teleportX: -530, teleportZ: -435, yaw: 0, defaultSpeedKmh: 115, category: 'suspension' },
+    { num: 41, id: 'west-pyramids', label: '41. East Cross-Axle Twister & Pyramid Stairs', markerX: -690, markerZ: -60, spawnX: -690, spawnZ: -455, teleportX: -690, teleportZ: -435, yaw: 0, defaultSpeedKmh: 90, category: 'suspension' },
     { num: 42, id: 'sw-rallycross', label: '42. Southwest Mixed-Surface Rallycross', markerX: -660, markerZ: -660, spawnX: -540, spawnZ: -520, teleportX: -540, teleportZ: -555, yaw: Math.PI, defaultSpeedKmh: 120, category: 'suspension' },
     { num: 43, id: 'south-overpass', label: '43. South Overpass Jump & Steel Splitter', markerX: -295, markerZ: -655, spawnX: -255, spawnZ: -500, teleportX: -255, teleportZ: -525, yaw: Math.PI, defaultSpeedKmh: 155, category: 'crash' },
     { num: 44, id: 'central-split-mu', label: '44. Central Split-Mu ABS/ESC & Wall-Tap Pad', markerX: 150, markerZ: -55, spawnX: 150, spawnZ: -200, teleportX: 150, teleportZ: -185, yaw: 0, defaultSpeedKmh: 110, category: 'suspension' },
@@ -1938,6 +1938,7 @@ export class CrashArena implements CollisionWorld {
     out.h = 0; out.nx = 0; out.ny = 1; out.nz = 0;
     const L = this.asphaltHalf;
     out.mu = x > L || x < -L || z > L || z < -L ? 0.55 : 1.0;
+    out.fx = out.mu < 0.8 ? SURFACE_FX_DIRT : SURFACE_FX_ASPHALT; // dirt outside the apron, asphalt on it
 
     // 1. Sunken Jump Canyon (South Zone 4: x in [-45, +45], z in [-606, -542])
     if (z > CANYON_Z0 && z < CANYON_Z1 && x > CANYON_X0 && x < CANYON_X1) {
@@ -1955,6 +1956,8 @@ export class CrashArena implements CollisionWorld {
         const p = this.patches[this.patchGrid.cellItems[k]];
         if (x >= p.x0 && x <= p.x1 && z >= p.z0 && z <= p.z1) {
           out.mu = p.mu;
+          // Low-mu patches are ice/wet (pale spray, no rubber marks), mid = dirt/gravel
+          out.fx = p.mu < 0.35 ? SURFACE_FX_ICE : p.mu < 0.8 ? SURFACE_FX_DIRT : SURFACE_FX_ASPHALT;
           break;
         }
       }

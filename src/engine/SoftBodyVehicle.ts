@@ -25,9 +25,10 @@ import {
 import {
   BEAM_BROKEN, BEAM_COLLIDE, BEAM_HOOD_LONG, BEAM_UNBREAKABLE, BOX_STRIDE, CYL_STRIDE, CollisionWorld, DEFAULT_ZONES, GroundSample,
   SoftBodySolver, SolverBuildBeam, SolverBuildColtri, SolverBuildNode, SubstepForceProvider, Zone,
+  SURFACE_FX_GENERIC, SURFACE_FX_SNOW, SURFACE_FX_ICE, SURFACE_FX_DIRT,
 } from './SoftBodySolver';
 import { GlassShatterSystem } from './GlassShatterSystem';
-import { FluidEmitFrame, FluidLeakSystem } from './FluidLeakSystem';
+import { FluidEmitFrame, FluidLeakSystem, SURFACE_SPRAY_COLORS } from './FluidLeakSystem';
 import { REPLAY_WHEEL_STRIDE } from './ReplayRecorder';
 import {
   AIRBORNE_DRAG_TORQUE,
@@ -324,7 +325,7 @@ interface WheelState {
   s: number; sPrev: number; contact: boolean; load: number;
   spin: number; omega: number; steer: number; slip: number;
   slipRatio: number; combinedSlip: number; camberDyn: number;
-  contactX: number; contactY: number; contactZ: number; surfaceMu: number;
+  contactX: number; contactY: number; contactZ: number; surfaceMu: number; surfaceFx: number;
   prevSkidX: number; prevSkidZ: number; hasPrevSkid: boolean;
   bentCamber: number; bentToe: number; detached: boolean;
   tyreFlat: number; tyreLeaking: number;
@@ -1406,7 +1407,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         s: this.suspTop, sPrev: this.suspTop, contact: false, load: 0,
         spin: 0, omega: 0, steer: 0, slip: 0,
         slipRatio: 0, combinedSlip: 0, camberDyn: 0,
-        contactX: 0, contactY: 0, contactZ: 0, surfaceMu: 1.0,
+        contactX: 0, contactY: 0, contactZ: 0, surfaceMu: 1.0, surfaceFx: 0,
         prevSkidX: 0, prevSkidZ: 0, hasPrevSkid: false,
         bentCamber: 0, bentToe: 0, detached: false,
         tyreFlat: 0, tyreLeaking: 0,
@@ -1832,9 +1833,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
           break;
         case 'metallic':
         default:
-          sm.metalness = 0.74;
-          sm.roughness = 0.16;
-          sm.envMapIntensity = 1.45;
+          // Car paint is flake in clearcoat, not bare metal: at metalness
+          // 0.74 saturated colours (Papaya Orange) rendered copper-brown
+          // under warm sun. 0.38 keeps the flake sparkle and the hue.
+          sm.metalness = 0.38;
+          sm.roughness = 0.20;
+          sm.envMapIntensity = 1.25;
           if (phys.isMeshPhysicalMaterial) {
             phys.clearcoat = 1.0;
             phys.clearcoatRoughness = 0.03;
@@ -2240,17 +2244,78 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const vz = lateral ? -s * safeSpeed : c * safeSpeed;
     const R = this.restLocal;
     let groundY = 0;
+    // Basis vectors (right / up / forward). Flat by default; for a stopped
+    // spawn (Repair / Respawn / teleport) they are aligned to the terrain
+    // plane under the car. Placing the car flat at the centre height used
+    // to bury the uphill nodes in any slope: the first physics steps then
+    // plastically re-crushed the freshly repaired bodywork (measured:
+    // 28 % bumper damage and 4 broken beams just settling on an 8 % grade,
+    // 80 % fender damage on 15 %). A moving launch keeps the legacy flat
+    // placement its presets were tuned with.
+    let rX = c, rY = 0, rZ = -s;
+    let uX = 0, uY = 1, uZ = 0;
+    let fX = s, fY = 0, fZ = c;
     if (S.world) {
       S.world.groundAt(safeX, safeZ, this.ground);
       groundY = Number.isFinite(this.ground.h) ? this.ground.h : 0;
+      if (safeSpeed === 0) {
+        // Fit the terrain plane from the four wheel contact patches so a
+        // rut, kerb or snow bank under one corner cannot tilt the car.
+        const hw = 0.8, hl = 1.4;
+        const sampleH = (lx: number, lz: number): number => {
+          S.world!.groundAt(safeX + lx * c + lz * s, safeZ - lx * s + lz * c, this.ground);
+          return Number.isFinite(this.ground.h) ? this.ground.h : groundY;
+        };
+        const hFL = sampleH(-hw, hl), hFR = sampleH(hw, hl);
+        const hRL = sampleH(-hw, -hl), hRR = sampleH(hw, -hl);
+        // Gradient in car-local axes, capped so a cliff face cannot stand
+        // the car on its nose (the clearance lift below covers the rest).
+        let gRight = ((hFR + hRR) - (hFL + hRL)) / (4 * hw);
+        let gFwd = ((hFL + hFR) - (hRL + hRR)) / (4 * hl);
+        const gMag = Math.hypot(gRight, gFwd);
+        const gCap = 0.65;
+        if (gMag > gCap) { gRight *= gCap / gMag; gFwd *= gCap / gMag; }
+        groundY = (hFL + hFR + hRL + hRR) * 0.25;
+        // Forward/right lifted onto the plane, then orthonormalised.
+        fX = s; fY = gFwd; fZ = c;
+        const fInv = 1 / Math.hypot(fX, fY, fZ);
+        fX *= fInv; fY *= fInv; fZ *= fInv;
+        rX = c; rY = gRight; rZ = -s;
+        const rDotF = rX * fX + rY * fY + rZ * fZ;
+        rX -= rDotF * fX; rY -= rDotF * fY; rZ -= rDotF * fZ;
+        const rInv = 1 / Math.max(1e-6, Math.hypot(rX, rY, rZ));
+        rX *= rInv; rY *= rInv; rZ *= rInv;
+        // up = forward x right
+        uX = fY * rZ - fZ * rY;
+        uY = fZ * rX - fX * rZ;
+        uZ = fX * rY - fY * rX;
+      }
     }
     for (let i = 0; i < S.nodeCount; i++) {
       const lx = R[i * 3], ly = R[i * 3 + 1], lz = R[i * 3 + 2];
-      S.px[i] = safeX + lx * c + lz * s;
-      S.py[i] = groundY + ly + 0.01;
-      S.pz[i] = safeZ - lx * s + lz * c;
+      S.px[i] = safeX + lx * rX + ly * uX + lz * fX;
+      S.py[i] = groundY + 0.01 + lx * rY + ly * uY + lz * fY;
+      S.pz[i] = safeZ + lx * rZ + ly * uZ + lz * fZ;
       S.vx[i] = vx; S.vy[i] = 0; S.vz[i] = vz;
       S.fx[i] = 0; S.fy[i] = 0; S.fz[i] = 0;
+    }
+    if (S.world && safeSpeed === 0) {
+      // Clearance pass: on broken ground (bank, rut edge, rock) the fitted
+      // plane can still leave a low node buried. Lift the whole car just
+      // enough that no low node starts in penetration; the suspension
+      // absorbs the small drop instead of the bodywork absorbing a crush.
+      let lift = 0;
+      for (let i = 0; i < S.nodeCount; i++) {
+        if (R[i * 3 + 1] > 0.65) continue;
+        S.world.groundAt(S.px[i], S.pz[i], this.ground);
+        if (!Number.isFinite(this.ground.h)) continue;
+        const need = this.ground.h + S.radius[i] * 0.92 - S.py[i];
+        if (need > lift) lift = need;
+      }
+      if (lift > 0) {
+        const capped = Math.min(lift, 0.6);
+        for (let i = 0; i < S.nodeCount; i++) S.py[i] += capped;
+      }
     }
     S.qx.set(S.px); S.qy.set(S.py); S.qz.set(S.pz);
     S.snapshotStepStart();
@@ -2971,11 +3036,12 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       W.contact = true;
       groundedCount++;
 
-      // World contact patch coordinates & ground friction (zero-GC for skidmarks, smoke & desert dust)
+      // World contact patch coordinates & ground friction (zero-GC for skidmarks, smoke & surface dust)
       W.contactX = hx - Yx * (s + effRadius);
       W.contactY = gs.h;
       W.contactZ = hz - Yz * (s + effRadius);
       W.surfaceMu = gs.mu;
+      W.surfaceFx = gs.fx ?? 0;
 
       // Vehicle Fundamentals Spring and damper (updateSuspension): compression speed from relative body velocity
       const axleSpringK = W.front ? this.springK : this.rearSpringK;
@@ -3196,7 +3262,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const driftFloor = Math.max(0.52, H.driftRearGripMultiplier * 0.84);
         rearDriftScale = lerp(1.0, driftFloor, throttleSlide);
       }
-      const longScale = muEffBase * loadSensitivity * H.longitudinalPeakFactor;
+      // Snow/ice longitudinal bite: tread digs into snow far better than it
+      // corners on it, so longitudinal mu sits above the lateral mu the map
+      // reports (packed .68->.73, fresh .48->.59, powder .34->.49, ice
+      // .13->.22). Lateral grip is untouched, so the car still slides and
+      // drifts on snow exactly as before; it can just also accelerate.
+      // Bounded to snow/ice fx surfaces: other maps are unchanged.
+      const snowLongFactor = (W.surfaceFx === SURFACE_FX_SNOW || W.surfaceFx === SURFACE_FX_ICE) && gmu > 0.01 && gmu < 0.9
+        ? (gmu + 0.16 * Math.min(1, (0.85 - gmu) / 0.55) * (gmu < 0.2 ? 0.55 : 1)) / gmu
+        : 1;
+      const longScale = muEffBase * loadSensitivity * H.longitudinalPeakFactor * snowLongFactor;
       const latScale = muEffBase * loadSensitivity * axleGripBias * Math.min(rearHbScale, rearDriftScale);
       const FmaxLongLoad = FzTire * longScale;
       const FmaxLatLoad = FzTire * latScale;
@@ -3339,10 +3414,21 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       let Fx = W.longitudinalGrip * FmaxLongLoad + rollingResistance;
       let Fy = W.lateralGrip * FmaxLatLoad;
 
-      // Authentic loose-surface rolling drag (deep desert sand / snow drags tires more than asphalt)
+      // Authentic loose-surface rolling drag (deep snow drags tires more than asphalt)
       if (gmu < 0.78 && absFwd > 0.35) {
-        const looseFactor = (0.78 - gmu) / 0.22;
-        const crrLoose = (0.022 + 0.045 * looseFactor) * (1 - this.looseSurfaceGripBonus * 0.35);
+        // Snow/ice get a bounded, sink-like drag instead of the legacy
+        // formula, whose looseFactor grows without bound as mu drops: it
+        // reached crr 0.112 in powder and 0.155 on ice, i.e. more drag on
+        // all four wheels than the rear axle could ever pull against
+        // (traction ~0.135*W in powder, ~0.052*W on ice) — the car simply
+        // could not accelerate. Snow drag now tracks depth (packed ~0.014,
+        // fresh ~0.032, powder ~0.045) and firm ice barely drags (0.004),
+        // while other generic surfaces keep the legacy drag.
+        const crrLoose = W.surfaceFx === SURFACE_FX_ICE
+          ? 0.004
+          : W.surfaceFx === SURFACE_FX_SNOW
+            ? (0.005 + 0.09 * Math.max(0, 0.78 - gmu)) * (1 - this.looseSurfaceGripBonus * 0.35)
+            : (0.022 + 0.045 * ((0.78 - gmu) / 0.22)) * (1 - this.looseSurfaceGripBonus * 0.35);
         Fx -= Math.sign(vLong) * FzTire * crrLoose;
       }
 
@@ -5466,16 +5552,29 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         Wh.hasPrevSkid = false;
         continue;
       }
-      const isLooseSurface = Wh.contact && !Wh.detached && Wh.surfaceMu <= 0.78 && this.wetness < 0.35;
+      // Loose-surface kick-up is tinted by the surface kind reported by the
+      // map (GroundSample.fx): snow = white, ice = pale blue, dirt/sand =
+      // brown. Generic maps keep the legacy low-mu dust. Asphalt/rock: none.
+      const fxKind = Wh.surfaceFx;
+      const isLooseSurface = Wh.contact && !Wh.detached && this.wetness < 0.35 &&
+        (fxKind === SURFACE_FX_SNOW || fxKind === SURFACE_FX_ICE || fxKind === SURFACE_FX_DIRT ||
+          (fxKind === SURFACE_FX_GENERIC && Wh.surfaceMu <= 0.78));
       const isBurnoutSpin = Wh.driven && Math.abs(Wh.slipRatio) > 0.30 && Math.abs(Wh.omega) > 6.5 && (this.input.throttle > 0.20 || this.input.handbrake > 0);
       const isHardSlide = Wh.combinedSlip > slipThresh && speedAbsNow > minSlideSpeed && (!assistCalm || Math.abs(Wh.slip) > 0.22 || Math.abs(Wh.slipRatio) > 0.35);
       const isUndersteerPush = Wh.front && Math.abs(Wh.slip) > 0.19 && speedAbsNow > 6.5;
       const isSliding = Wh.contact && !Wh.detached && (isHardSlide || isUndersteerPush || isBurnoutSpin);
 
-      // Pooled off-road desert sand/dirt kick-up dust clouds (zero per-frame allocations)
+      // Pooled loose-surface kick-up clouds (zero per-frame allocations).
+      // Ice throws far less material than snow/dirt, hence the lower gain.
       if (isLooseSurface && allowSmokeBurst && (speedAbsNow > 4.5 || isSliding)) {
-        const dustK = Math.min(1.0, (speedAbsNow - 3.5) / 22.0 + (isSliding ? 0.38 : 0));
-        this.fluids.emitDesertDustFX(Wh.contactX, Wh.contactY, Wh.contactZ, dustK);
+        const dustK = Math.min(1.0, (speedAbsNow - 3.5) / 22.0 + (isSliding ? 0.38 : 0)) *
+          (fxKind === SURFACE_FX_ICE ? 0.45 : 1.0);
+        this.fluids.emitSurfaceDustFX(
+          Wh.contactX, Wh.contactY, Wh.contactZ, dustK,
+          fxKind === SURFACE_FX_SNOW ? SURFACE_SPRAY_COLORS.snow
+            : fxKind === SURFACE_FX_ICE ? SURFACE_SPRAY_COLORS.ice
+            : SURFACE_SPRAY_COLORS.dirt,
+        );
         emittedSmoke = true;
       }
 
@@ -5491,7 +5590,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         Wh.prevSkidZ = cz;
         Wh.hasPrevSkid = true;
         if (allowSmokeBurst && isBurnoutSpin) {
-          this.fluids.emitTireSlipFX(cx, cy, cz, F[9], F[11], 0, intensity, this.wetness, true, true);
+          this.fluids.emitTireSlipFX(cx, cy, cz, F[9], F[11], 0, intensity, this.wetness, fxKind !== SURFACE_FX_ICE, fxKind !== SURFACE_FX_SNOW && fxKind !== SURFACE_FX_ICE);
           emittedSmoke = true;
         }
       } else {
@@ -5512,8 +5611,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
             dist >= 0.22 ? dist : 0,
             intensity,
             this.wetness,
-            allowSmokeBurst,
-            true,
+            allowSmokeBurst && fxKind !== SURFACE_FX_ICE,
+            fxKind !== SURFACE_FX_SNOW && fxKind !== SURFACE_FX_ICE,
           );
           if (allowSmokeBurst) emittedSmoke = true;
           if (dist >= 0.22) {
@@ -5849,7 +5948,10 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         ? 0
         : Math.max(0, Math.min(1, (this.sMax - this.wheels[w].s) / travel));
     }
-    if (S.brokenThisStep > 0 || S.lastImpact > 0.1) {
+    // Recount every frame: beams can also break while settling after a
+    // Repair/Respawn (no impact flag), and the HUD must never show a
+    // stale count in either direction.
+    {
       let broken = 0;
       for (let j = 0; j < S.beamCount; j++) if (S.flags[j] & BEAM_BROKEN) broken++;
       this.maxBroken = Math.max(this.maxBroken, broken);
@@ -6977,7 +7079,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
 
   // Ensure every GLB material is visible, properly lit (envMapIntensity), and opaque unless glass/alpha-blended
   const isDodgeDemon = /vanguard|dominator|dodge|demon|challenger/i.test(name);
-  const defaultPaint = paintColor ?? (isSupercar ? 0xe06a10 : 0x8a9299);
+  const defaultPaint = paintColor ?? (isSupercar ? 0xff8000 : 0x8a9299); // Papaya Orange
   const materials = createCarMaterials(defaultPaint);
   const paintMaterials: MeshStandardMaterial[] = [materials.paint];
   const taillightMaterials: MeshStandardMaterial[] = [];
@@ -7076,8 +7178,8 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
           m4TrunkPaintMat = new MeshPhysicalMaterial({
             name: 'M4_2024_paint',
             color: overridePaint ?? defaultPaint,
-            metalness: 0.72,
-            roughness: 0.16,
+            metalness: 0.38,
+            roughness: 0.20,
             clearcoat: 1.0,
             clearcoatRoughness: 0.03,
             reflectivity: 1.0,
@@ -7295,8 +7397,8 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
           roughnessMap: sm.roughnessMap,
           metalnessMap: sm.metalnessMap,
           aoMap: sm.aoMap,
-          metalness: 0.72,
-          roughness: 0.16,
+          metalness: 0.38,
+          roughness: 0.20,
           clearcoat: 1.0,
           clearcoatRoughness: 0.03,
           reflectivity: 1.0,

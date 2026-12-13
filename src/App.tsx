@@ -43,7 +43,6 @@ import {
 } from './components/MetalTouchControls';
 import { abortThumbnailCapture } from './engine/VehicleThumbnailCapturer';
 import type { ArenaMapZone } from './engine/CrashArena';
-import { DESERT_MAP_ID } from './engine/DesertArena';
 import { SNOW_MAP_ID } from './engine/SnowMountainArena';
 import {
   DEFAULT_SETTINGS,
@@ -87,14 +86,26 @@ interface LoadingState {
   pct: number;
 }
 
-const STUDIO_PORTRAIT_CACHE_KEY = 'flexweb_studio_portraits_v2';
+// v3: portraits carry the paint hex they were shot with and are dropped
+// when the car's paint no longer matches (a stale violet P1 portrait
+// survived the Papaya Orange fix in the garage tile).
+const STUDIO_PORTRAIT_CACHE_KEY = 'flexweb_studio_portraits_v3';
+
+interface StudioPortraitEntry { dataUrl: string; paintHex: string }
 
 function loadCachedStudioPortraits(): Record<string, string> {
   try {
     const raw = localStorage.getItem(STUDIO_PORTRAIT_CACHE_KEY);
     if (!raw) return {};
-    const parsed = JSON.parse(raw) as Record<string, string>;
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    const parsed = JSON.parse(raw) as Record<string, StudioPortraitEntry>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, string> = {};
+    for (const [carId, entry] of Object.entries(parsed)) {
+      if (!entry || typeof entry.dataUrl !== 'string') continue;
+      const paintHex = loadVehicleCustomization(carId, getDefaultPaintHex(carId)).paint.colorHex;
+      if (entry.paintHex?.toLowerCase() === paintHex.toLowerCase()) out[carId] = entry.dataUrl;
+    }
+    return out;
   } catch {
     return {};
   }
@@ -347,15 +358,18 @@ export function App(): React.ReactElement {
 
   const saveStudioThumb = (carId: string, shot: string) => {
     if (!shot) return;
-    setCarThumbs((prev) => {
-      const next = { ...prev, [carId]: shot };
-      try {
-        localStorage.setItem(STUDIO_PORTRAIT_CACHE_KEY, JSON.stringify(next));
-      } catch {
-        // Ignore storage quota errors
-      }
-      return next;
-    });
+    setCarThumbs((prev) => ({ ...prev, [carId]: shot }));
+    try {
+      const raw = localStorage.getItem(STUDIO_PORTRAIT_CACHE_KEY);
+      const entries = (raw ? JSON.parse(raw) : {}) as Record<string, StudioPortraitEntry>;
+      entries[carId] = {
+        dataUrl: shot,
+        paintHex: loadVehicleCustomization(carId, getDefaultPaintHex(carId)).paint.colorHex,
+      };
+      localStorage.setItem(STUDIO_PORTRAIT_CACHE_KEY, JSON.stringify(entries));
+    } catch {
+      // Ignore storage quota errors
+    }
   };
 
   const captureCarThumb = (carId: string) => {
@@ -781,7 +795,7 @@ export function App(): React.ReactElement {
           e.preventDefault();
           k.space = true; syncVehicleInputs(); break;
         case 'KeyR':
-          engine.reset(0, 0, 0, 0, false, true); break;
+          engine.respawn(); break;
         case 'KeyL':
           setHeadlightsOn(engine.toggleHeadlights()); break;
         case 'KeyN':
@@ -1165,30 +1179,6 @@ export function App(): React.ReactElement {
     setScreen('playing');
   };
 
-  const launchDesertPlay = async (explicitCar?: CarOption) => {
-    const eng = engineRef.current;
-    const targetCar =
-      explicitCar ??
-      carOptions.find((c) => c.id === chosenCarId) ??
-      GITHUB_CAR_OPTIONS[0];
-    if (eng && targetCar && eng.activeCarId !== targetCar.id) {
-      await handleSelectCar(targetCar);
-    }
-    if (eng) {
-      eng.unlockAudio();
-      if (eng.activeMapId !== DESERT_MAP_ID) {
-        eng.loadDesertProvingGrounds();
-        setActiveMapId(DESERT_MAP_ID);
-      }
-      eng.setShowroomMode(false);
-      eng.setMenuDemoMode(false);
-      eng.setOverheadMapMode(false);
-      eng.loop.paused = false;
-      eng.loop.timeScale = 1.0;
-    }
-    setScreen('playing');
-  };
-
   const launchSnowPlay = async (explicitCar?: CarOption) => {
     const eng = engineRef.current;
     const targetCar =
@@ -1323,7 +1313,6 @@ export function App(): React.ReactElement {
           onOpenSettings={() => { engineRef.current?.unlockAudio(); setReturnScreen('menu'); setScreen('settings'); }}
           onBackHome={() => setScreen('menu')}
           onLaunchArena={() => { void launchArenaPlay(undefined, true); }}
-          onLaunchDesert={() => { void launchDesertPlay(); }}
           onLaunchSnow={() => { void launchSnowPlay(); }}
           onLaunchModMap={(m) => { void launchModMapPlay(m); }}
         />
@@ -1608,7 +1597,7 @@ export function App(): React.ReactElement {
                     type="button"
                     className="fx-alu-btn"
                     title="Respawn Vehicle (R)"
-                    onClick={() => engineRef.current?.reset(0, 0, 0, 0, false, true)}
+                    onClick={() => engineRef.current?.respawn()}
                   >
                     <svg viewBox="0 0 16 16" className="fx-alu-ico" aria-hidden="true">
                       <path d="M13 8a5 5 0 1 1-1.4-3.5" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />

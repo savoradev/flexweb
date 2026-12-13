@@ -2,7 +2,7 @@ import type { VehicleTelemetry } from './SoftBodyVehicle';
 import { ApexEngineSound, type ApexProfileId } from './ApexEngineSound';
 
 export type EngineSoundProfileId = 'bmw_s55' | 'bmw_s58' | 'mclaren_p1' | 'gts_v8';
-export type AudioSurfaceType = 'asphalt' | 'dirt' | 'sand' | 'snow';
+export type AudioSurfaceType = 'asphalt' | 'snow';
 
 interface EngineAcousticProfile {
   id: EngineSoundProfileId;
@@ -781,10 +781,10 @@ export class SoundEngine {
         this.tireGain.gain.setTargetAtTime(screech * 0.17, t, 0.03);
         this.gravelGain.gain.setTargetAtTime(0.0, t, 0.05);
       } else {
-        // Off-road gravel / desert sand / snow: granular low-pass rumble & spray instead of asphalt screech
+        // Snow: granular low-pass rumble & spray instead of asphalt screech
         const rollNorm = Math.min(1, tel.speedKmh / 95);
         const looseDrive = Math.min(1, rollNorm * 0.45 + slipMag * 2.2) * speedGate;
-        const cutHz = surface === 'sand' ? 280 + rollNorm * 240 : surface === 'snow' ? 360 + rollNorm * 280 : 420 + rollNorm * 320;
+        const cutHz = 360 + rollNorm * 280;
         this.gravelFilter.frequency.setTargetAtTime(cutHz, t, 0.04);
         this.gravelGain.gain.setTargetAtTime(looseDrive * 0.22, t, 0.035);
         // Subtle muted tire scrub only on extreme slip

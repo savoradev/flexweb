@@ -1,13 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import type { ArenaMapZone } from '../engine/CrashArena';
 import type { EngineCore } from '../engine/EngineCore';
-
-interface ProjectedPin {
-  num: number;
-  x: number;
-  y: number;
-  visible: boolean;
-}
 
 interface ArenaMapOverlayProps {
   engine: EngineCore | null;
@@ -18,6 +11,21 @@ interface ArenaMapOverlayProps {
 }
 
 const SPEED_PRESETS_KMH = [50, 90, 140, 200, 250];
+const SPEED_MIN_KMH = 20;
+const SPEED_FALLBACK_KMH = 50;
+
+/**
+ * Last station + launch speed chosen per map, kept for the whole session.
+ * The overlay unmounts on close, so component state alone reset the
+ * selection to STATION #1 and the speed to the zone default (0 km/h on
+ * the snow map, below the slider minimum) at every reopening.
+ */
+const mapSelectionByMap = new Map<string, { num: number; speedKmh: number; speedChosen: boolean }>();
+
+function defaultSpeedFor(zone: ArenaMapZone | null): number {
+  const d = zone?.defaultSpeedKmh ?? 0;
+  return d >= SPEED_MIN_KMH ? d : SPEED_FALLBACK_KMH;
+}
 
 export function ArenaMapOverlay({
   engine,
@@ -27,32 +35,73 @@ export function ArenaMapOverlay({
   onClose,
 }: ArenaMapOverlayProps): React.ReactElement {
   const zones = engine?.arena.mapZones ?? [];
-  const [selectedNum, setSelectedNum] = useState<number>(zones[0]?.num ?? 1);
+  const mapId = engine?.activeMapId ?? 'stock';
+  const saved = mapSelectionByMap.get(mapId);
+  const [selectedNum, setSelectedNumState] = useState<number>(
+    saved && zones.some((z) => z.num === saved.num) ? saved.num : zones[0]?.num ?? 1,
+  );
   const selectedZone = zones.find((z) => z.num === selectedNum) ?? zones[0] ?? null;
-  const [speedKmh, setSpeedKmh] = useState<number>(selectedZone?.defaultSpeedKmh ?? 120);
-  const [pins, setPins] = useState<ProjectedPin[]>([]);
-  const [carPin, setCarPin] = useState<{ x: number; y: number; visible: boolean }>({ x: 0, y: 0, visible: false });
+  const [speedKmh, setSpeedKmhState] = useState<number>(
+    saved ? saved.speedKmh : defaultSpeedFor(selectedZone),
+  );
+  const speedChosenRef = useRef<boolean>(saved?.speedChosen ?? false);
+  const pinRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const carPinRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (selectedZone) {
-      setSpeedKmh(selectedZone.defaultSpeedKmh);
+  const persist = (num: number, speed: number, chosen: boolean) => {
+    mapSelectionByMap.set(mapId, { num, speedKmh: speed, speedChosen: chosen });
+  };
+
+  const setSelectedNum = (num: number) => {
+    setSelectedNumState(num);
+    // Follow the new station's default speed only until the player picks
+    // a speed manually; after that their speed survives station changes
+    // and map reopenings.
+    if (!speedChosenRef.current) {
+      const zone = zones.find((z) => z.num === num) ?? null;
+      const speed = defaultSpeedFor(zone);
+      setSpeedKmhState(speed);
+      persist(num, speed, false);
+    } else {
+      persist(num, speedKmh, true);
     }
-  }, [selectedZone?.num]);
+  };
 
+  const setSpeedKmh = (speed: number) => {
+    const clamped = Math.max(SPEED_MIN_KMH, Math.min(260, speed));
+    speedChosenRef.current = true;
+    setSpeedKmhState(clamped);
+    persist(selectedNum, clamped, true);
+  };
+
+  // Pins are positioned by direct DOM writes: the old RAF loop called
+  // setState twice per frame (full React re-render + allocations) for as
+  // long as the map was open.
   useEffect(() => {
     if (!engine) return;
     let rafId = 0;
     const tick = () => {
       const zs = engine.arena.mapZones;
-      const nextPins: ProjectedPin[] = new Array(zs.length);
       for (let i = 0; i < zs.length; i++) {
-        const z = zs[i];
-        const p = engine.projectWorldToScreen(z.markerX, 1.8, z.markerZ);
-        nextPins[i] = { num: z.num, x: p.x, y: p.y, visible: p.visible };
+        const el = pinRefs.current[i];
+        if (!el) continue;
+        const p = engine.projectWorldToScreen(zs[i].markerX, 1.8, zs[i].markerZ);
+        el.style.display = p.visible ? '' : 'none';
+        if (p.visible) {
+          el.style.left = `${p.x}px`;
+          el.style.top = `${p.y}px`;
+        }
       }
-      setPins(nextPins);
-      const F = engine.vehicle.getFrame();
-      setCarPin(engine.projectWorldToScreen(F[0], F[1] + 1.2, F[2]));
+      const carEl = carPinRef.current;
+      if (carEl) {
+        const F = engine.vehicle.getFrame();
+        const p = engine.projectWorldToScreen(F[0], F[1] + 1.2, F[2]);
+        carEl.style.display = p.visible ? '' : 'none';
+        if (p.visible) {
+          carEl.style.left = `${p.x}px`;
+          carEl.style.top = `${p.y}px`;
+        }
+      }
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
@@ -67,7 +116,11 @@ export function ArenaMapOverlay({
       {/* Top Bar with Zoom +/-, Re-center & Exit */}
       <div className="bng-mapview-topbar">
         <div className="bng-mapview-title">
-          <span className="bng-eyebrow">AERIAL MAP · 2 KM × 2 KM PROVING GROUND</span>
+          <span className="bng-eyebrow">
+            {engine?.activeMapId === 'alpine-snow-valley'
+              ? 'AERIAL MAP · 5.2 KM × 5.2 KM ALPINE SNOW VALLEY'
+              : 'AERIAL MAP · 2 KM × 2 KM PROVING GROUND'}
+          </span>
           <strong>Drag to pan · Wheel or pinch to zoom · Click any station</strong>
         </div>
         <div className="bng-map-zoom-controls">
@@ -115,34 +168,28 @@ export function ArenaMapOverlay({
 
       {/* Live 3D-Projected Numbered Pins on every Arena Test */}
       <div className="bng-mapview-pins">
-        {carPin.visible && (
-          <div
-            className="bng-map-car-dot"
-            style={{ left: `${carPin.x}px`, top: `${carPin.y}px` }}
-            title="Current vehicle position"
+        <div
+          ref={carPinRef}
+          className="bng-map-car-dot"
+          style={{ display: 'none' }}
+          title="Current vehicle position"
+        >
+          YOU
+        </div>
+        {zones.map((z, i) => (
+          <button
+            key={z.num}
+            ref={(el) => { pinRefs.current[i] = el; }}
+            id={`map-pin-${z.num}`}
+            type="button"
+            className={`bng-map-pin ${z.category === 'suspension' ? 'susp' : 'crash'} ${z.num === selectedNum ? 'selected' : ''}`}
+            style={{ display: 'none' }}
+            title={z.label}
+            onClick={() => setSelectedNum(z.num)}
           >
-            YOU
-          </div>
-        )}
-        {pins.map((p) => {
-          if (!p.visible) return null;
-          const z = zones.find((item) => item.num === p.num);
-          if (!z) return null;
-          const isSel = z.num === selectedNum;
-          return (
-            <button
-              key={z.num}
-              id={`map-pin-${z.num}`}
-              type="button"
-              className={`bng-map-pin ${z.category === 'suspension' ? 'susp' : 'crash'} ${isSel ? 'selected' : ''}`}
-              style={{ left: `${p.x}px`, top: `${p.y}px` }}
-              title={z.label}
-              onClick={() => setSelectedNum(z.num)}
-            >
-              <span>{z.num}</span>
-            </button>
-          );
-        })}
+            <span>{z.num}</span>
+          </button>
+        ))}
       </div>
 
       {/* Bottom Interactive Teleport / Crash Speed Control Dock */}
