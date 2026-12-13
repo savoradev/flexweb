@@ -3201,7 +3201,16 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         const driftFloor = Math.max(0.52, H.driftRearGripMultiplier * 0.84);
         rearDriftScale = lerp(1.0, driftFloor, throttleSlide);
       }
-      const longScale = muEffBase * loadSensitivity * H.longitudinalPeakFactor;
+      // Snow/ice longitudinal bite: tread digs into snow far better than it
+      // corners on it, so longitudinal mu sits above the lateral mu the map
+      // reports (packed .68->.73, fresh .48->.59, powder .34->.49, ice
+      // .13->.22). Lateral grip is untouched, so the car still slides and
+      // drifts on snow exactly as before; it can just also accelerate.
+      // Bounded to snow/ice fx surfaces: desert/crash maps are unchanged.
+      const snowLongFactor = (W.surfaceFx === SURFACE_FX_SNOW || W.surfaceFx === SURFACE_FX_ICE) && gmu > 0.01 && gmu < 0.9
+        ? (gmu + 0.16 * Math.min(1, (0.85 - gmu) / 0.55) * (gmu < 0.2 ? 0.55 : 1)) / gmu
+        : 1;
+      const longScale = muEffBase * loadSensitivity * H.longitudinalPeakFactor * snowLongFactor;
       const latScale = muEffBase * loadSensitivity * axleGripBias * Math.min(rearHbScale, rearDriftScale);
       const FmaxLongLoad = FzTire * longScale;
       const FmaxLatLoad = FzTire * latScale;
@@ -3346,8 +3355,19 @@ export class SoftBodyVehicle implements SubstepForceProvider {
 
       // Authentic loose-surface rolling drag (deep desert sand / snow drags tires more than asphalt)
       if (gmu < 0.78 && absFwd > 0.35) {
-        const looseFactor = (0.78 - gmu) / 0.22;
-        const crrLoose = (0.022 + 0.045 * looseFactor) * (1 - this.looseSurfaceGripBonus * 0.35);
+        // Snow/ice get a bounded, sink-like drag instead of the legacy
+        // formula, whose looseFactor grows without bound as mu drops: it
+        // reached crr 0.112 in powder and 0.155 on ice, i.e. more drag on
+        // all four wheels than the rear axle could ever pull against
+        // (traction ~0.135*W in powder, ~0.052*W on ice) — the car simply
+        // could not accelerate. Snow drag now tracks depth (packed ~0.014,
+        // fresh ~0.032, powder ~0.045) and firm ice barely drags (0.004),
+        // while desert sand and other generic surfaces keep the legacy drag.
+        const crrLoose = W.surfaceFx === SURFACE_FX_ICE
+          ? 0.004
+          : W.surfaceFx === SURFACE_FX_SNOW
+            ? (0.005 + 0.09 * Math.max(0, 0.78 - gmu)) * (1 - this.looseSurfaceGripBonus * 0.35)
+            : (0.022 + 0.045 * ((0.78 - gmu) / 0.22)) * (1 - this.looseSurfaceGripBonus * 0.35);
         Fx -= Math.sign(vLong) * FzTire * crrLoose;
       }
 
