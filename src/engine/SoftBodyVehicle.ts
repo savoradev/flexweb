@@ -498,6 +498,9 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   /** Previous-frame car-local position of each panel node (relative-velocity damping in the body frame). */
   private panelPrevLocal: Float32Array | null = null;
   private panelPrevValid = false;
+  /** Peak visual vertex displacement per DeformGroup, refreshed at telemetry rate for the damage diagram. */
+  private readonly groupVisualDisp = new Float32Array(DEFORM_GROUP_COUNT);
+  private groupVisualDispAt = 0;
   private hoodHingeZ = 0;
   private trunkHingeZ = 0;
   /** True when a hood / front-bumper / front-body node is in obstacle contact on this frame. */
@@ -5957,12 +5960,46 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       this.maxBroken = Math.max(this.maxBroken, broken);
       T.brokenBeams = broken;
     }
-    T.damage.front = Math.min(1, (S.zoneDamageRatio(Zone.Crumple) + S.zoneDamageRatio(Zone.Longeron)) * 0.75);
-    T.damage.cabin = S.zoneDamageRatio(Zone.Cabin) * 2;
-    T.damage.rear = S.zoneDamageRatio(Zone.Trunk);
-    T.damage.hood = S.zoneDamageRatio(Zone.Hood);
-    T.damage.bumpers = S.zoneDamageRatio(Zone.Bumper);
-    T.damage.fenders = S.zoneDamageRatio(Zone.Fender);
+    // Damage diagram coherence: beam-zone plastic work alone can stay near
+    // zero while a panel is visibly torn (side/trunk meshes skin to nodes
+    // whose beams belong to other zones, and the hood/trunk snap-back
+    // clears their zone damage). Floor every zone with the actual peak
+    // visual displacement of its deform group so the diagram can never
+    // show all-green over a visibly broken car. ~2 cm of panel movement
+    // is still green; ~37 cm saturates.
+    const nowMs = performance.now();
+    if (nowMs - this.groupVisualDispAt > 200) {
+      this.groupVisualDispAt = nowMs;
+      this.deformer.groupMaxDisp(this.groupVisualDisp);
+    }
+    const vis = (g: DeformGroup): number =>
+      Math.max(0, Math.min(1, (this.groupVisualDisp[g] - 0.02) / 0.35));
+    const visSide = Math.max(vis(DeformGroup.SideL), vis(DeformGroup.SideR));
+    const visDoor = Math.max(vis(DeformGroup.DoorL), vis(DeformGroup.DoorR));
+    T.damage.front = Math.max(
+      Math.min(1, (S.zoneDamageRatio(Zone.Crumple) + S.zoneDamageRatio(Zone.Longeron)) * 0.75),
+      vis(DeformGroup.BumperF) * 0.9,
+      vis(DeformGroup.Hood) * 0.5,
+    );
+    T.damage.cabin = Math.max(S.zoneDamageRatio(Zone.Cabin) * 2, vis(DeformGroup.Body) * 0.4);
+    T.damage.rear = Math.max(
+      S.zoneDamageRatio(Zone.Trunk),
+      vis(DeformGroup.Trunk),
+      vis(DeformGroup.BumperR) * 0.9,
+      visSide * 0.7,
+    );
+    T.damage.hood = Math.max(S.zoneDamageRatio(Zone.Hood), vis(DeformGroup.Hood));
+    T.damage.bumpers = Math.max(
+      S.zoneDamageRatio(Zone.Bumper),
+      vis(DeformGroup.BumperF),
+      vis(DeformGroup.BumperR),
+    );
+    T.damage.fenders = Math.max(
+      S.zoneDamageRatio(Zone.Fender),
+      visSide,
+      visDoor,
+      vis(DeformGroup.Body) * 0.6,
+    );
     T.damage.engine = this.engineDmg;
     T.headlightsOn = this.headlightsOn;
     T.mech.engineHealth = Math.max(0, 1 - this.engineDmg);
@@ -6668,7 +6705,11 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     const isMultiCorner = s.x > 0.95 || s.z > 1.25;
     const isExcludedWheel = excludeWheelRe.test(fullTag);
 
-    if (!isExcludedWheel && caliperRe.test(fullTag)) {
+    // Wheel hardware nested under a SUSP_* group (Lamborghini SVJ export:
+    // SUSP_LF/WHEEL_LF/tyre|rim|spokes) must spin with the wheel, not be
+    // parked as a brake caliper just because the ancestor path matches.
+    const isSpinHardware = spinRe.test(fullTag) || /(?:^|[_/\s-])(bolts?|center_?cap|hub_?cap)(?:_|\b)/i.test(fullTag);
+    if (!isExcludedWheel && caliperRe.test(fullTag) && !isSpinHardware) {
       if (isMultiCorner) {
         for (const sub of splitByWheelQuadrant(r.geo)) {
           const sc = new Vector3(); sub.boundingBox!.getCenter(sc);
@@ -6679,7 +6720,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
       }
     } else if (
       !isExcludedWheel && (
-        spinRe.test(fullTag) ||
+        isSpinHardware ||
         (s.y > 0.25 && s.y < 0.92 && s.z > 0.25 && s.z < 0.92 && Math.abs(s.y - s.z) < 0.16 && s.x < s.y * 0.85 && b.min.y < 0.20 && Math.abs(c.x) > 0.45 && Math.abs(c.z) > 0.65)
       )
     ) {

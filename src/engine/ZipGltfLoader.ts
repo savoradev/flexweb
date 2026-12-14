@@ -47,6 +47,17 @@ export const GITHUB_CARS: RemoteCarPreset[] = [
     ],
   },
   {
+    // Lamborghini Aventador SVJ Roadster — converted from Hugo's USDZ
+    // (17 MB) to an optimised GLB, shipped as a .gltf with embedded
+    // base64 buffers/textures so it publishes through the same text-file
+    // path as the code. Loaded lazily, only when selected.
+    id: 'public-lamborghini-aventador-svj-roadster',
+    name: 'Lamborghini Aventador SVJ Roadster',
+    remoteUrls: [
+      '/models/lamborghini_aventador_svj_roadster.gltf',
+    ],
+  },
+  {
     id: 'public-bugatti-chiron',
     name: 'Bugatti Chiron Top Edition',
     remoteUrls: [

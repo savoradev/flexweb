@@ -1073,6 +1073,28 @@ export class MeshDeformer {
     return B.vertCount;
   }
 
+  /**
+   * Current peak vertex displacement per deform group (metres), written into
+   * `out` (length >= group count). The damage diagram reads this so a
+   * visibly torn panel can never report all-green just because its beam
+   * zone accumulated little plastic work. Scans the displacement scratch
+   * only; callers throttle it (telemetry rate), never per physics substep.
+   */
+  groupMaxDisp(out: Float32Array): void {
+    out.fill(0);
+    for (const B of this.bindings) {
+      if (B.group >= out.length) continue;
+      const disp = B.disp;
+      let maxSq = out[B.group] * out[B.group];
+      for (let i = 0; i < disp.length; i += 3) {
+        const dx = disp[i], dy = disp[i + 1], dz = disp[i + 2];
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > maxSq) maxSq = d2;
+      }
+      out[B.group] = Math.sqrt(maxSq);
+    }
+  }
+
   /** Restore every bound mesh to its baseline snapshot (Reset — full GPU buffer upload guaranteed). */
   restore(restLocal: Float32Array | Float64Array): void {
     for (const B of this.bindings) {

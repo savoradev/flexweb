@@ -3365,12 +3365,34 @@ export class EngineCore {
     }
 
     const candidateBindings = memBindings ?? cached?.bindings ?? null;
+    // A cached binding is only reusable if its rest positions still line up
+    // with the geometry it will skin. Group + vertex-count equality is not
+    // enough: after a classification/consolidation change, a stale binding
+    // with the same counts maps vertices to the wrong rest offsets and the
+    // car renders torn at rest while every damage readout stays green.
+    // Sample vertices across each part and require the cached unique rest
+    // position to match the live geometry position.
+    const bindingRestMatches = (b: PrecomputedBindingData, idx: number): boolean => {
+      const pos = src.parts[idx].mesh.geometry.getAttribute('position');
+      if (!pos || b.vertToUnique.length !== pos.count) return false;
+      const step = Math.max(1, Math.floor(pos.count / 64));
+      for (let v = 0; v < pos.count; v += step) {
+        const u = b.vertToUnique[v];
+        if (u >= b.uniqueCount) return false;
+        const dx = b.uniqueRest[u * 3] - pos.getX(v);
+        const dy = b.uniqueRest[u * 3 + 1] - pos.getY(v);
+        const dz = b.uniqueRest[u * 3 + 2] - pos.getZ(v);
+        if (dx * dx + dy * dy + dz * dz > 1e-6) return false;
+      }
+      return true;
+    };
     const cacheMatches = Boolean(
       candidateBindings &&
       candidateBindings.length === src.parts.length &&
       candidateBindings.every((b, idx) =>
         b.group === src.parts[idx].group &&
-        b.vertCount === src.parts[idx].mesh.geometry.getAttribute('position').count,
+        b.vertCount === src.parts[idx].mesh.geometry.getAttribute('position').count &&
+        bindingRestMatches(b, idx),
       ),
     );
 

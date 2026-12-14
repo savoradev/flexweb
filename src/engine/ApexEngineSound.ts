@@ -17,7 +17,7 @@
  * fallback, to protect FPS).
  */
 
-export type ApexProfileId = 'P1' | 'M4' | 'F80';
+export type ApexProfileId = 'SVJ' | 'P1' | 'M4' | 'F80';
 
 interface ApexEqProfile {
   idleRpm: number;
@@ -41,6 +41,14 @@ interface ApexEqProfile {
 
 /** Stock-exhaust (index 0) formant EQ + cabin data from the Apex bench. */
 const APEX_EQ: Record<ApexProfileId, ApexEqProfile> = {
+  // Lamborghini Aventador SVJ — Apex bench exhaust index 0 (Gintani F1).
+  SVJ: {
+    idleRpm: 1050, redlineRpm: 8500, vmax: 354,
+    lpIdle: 1450, lpMax: 4400, lowFreq: 125, lowGain: 5.5,
+    f1Freq: 340, f1Gain: 4.8, f2Freq: 840, f2Gain: 7.4,
+    f3Freq: 1720, f3Gain: 6.8, notchGain: -4.5,
+    cabinLpFreq: 1550, cabinBodyFreq: 150, cabinBodyGain: 4.2,
+  },
   P1: {
     idleRpm: 950, redlineRpm: 8300, vmax: 350,
     lpIdle: 920, lpMax: 2950, lowFreq: 112, lowGain: 7.6,
