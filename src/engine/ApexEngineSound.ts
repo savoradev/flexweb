@@ -17,7 +17,7 @@
  * fallback, to protect FPS).
  */
 
-export type ApexProfileId = 'SVJ' | 'P1' | 'M4' | 'F80';
+export type ApexProfileId = 'P1' | 'M4' | 'F80';
 
 interface ApexEqProfile {
   idleRpm: number;
@@ -41,14 +41,6 @@ interface ApexEqProfile {
 
 /** Stock-exhaust (index 0) formant EQ + cabin data from the Apex bench. */
 const APEX_EQ: Record<ApexProfileId, ApexEqProfile> = {
-  // Lamborghini Aventador SVJ — Apex bench exhaust index 0 (Gintani F1).
-  SVJ: {
-    idleRpm: 1050, redlineRpm: 8500, vmax: 354,
-    lpIdle: 1450, lpMax: 4400, lowFreq: 125, lowGain: 5.5,
-    f1Freq: 340, f1Gain: 4.8, f2Freq: 840, f2Gain: 7.4,
-    f3Freq: 1720, f3Gain: 6.8, notchGain: -4.5,
-    cabinLpFreq: 1550, cabinBodyFreq: 150, cabinBodyGain: 4.2,
-  },
   P1: {
     idleRpm: 950, redlineRpm: 8300, vmax: 350,
     lpIdle: 920, lpMax: 2950, lowFreq: 112, lowGain: 7.6,
@@ -77,8 +69,8 @@ const APEX_DSP_CODE = `
           constructor(sr) {
             this.sr = sr || 48000;
             this.dt = 1 / this.sr;
-            this.rpm = 1050;
-            this.targetRpm = 1050;
+            this.rpm = 950;
+            this.targetRpm = 950;
             this.load = 0;
             this.targetLoad = 0;
             this.boost = 0;
@@ -131,7 +123,7 @@ const APEX_DSP_CODE = `
 
             this.orders = [];
             this.cfg = null;
-            this.setCar('SVJ', 0);
+            this.setCar('P1', 0);
           }
 
           setCar(carId, exhaustIdx) {
@@ -142,43 +134,7 @@ const APEX_DSP_CODE = `
             this.popEnv = 0;
 
             // Order table format: [k (= 2 * engineOrder), baseAmp, loadAmp, rpmAmp, bankBPhaseRad, coastKeep]
-            if (carId === 'SVJ') {
-              // Lamborghini Aventador SVJ 6.5L 60° V12 L539
-              // Raw muscular 6.5L V12 bark at low/mid RPM -> soaring vocal F1 scream at 5500-8700 RPM
-              const gintani = exhaustIdx === 0;
-              const capristo = exhaustIdx === 2;
-              this.orders = [
-                [2,  0.14, 0.08, -0.06, 0.45, 0.70],
-                [3,  0.22, 0.12, -0.08, 0.35, 0.72],
-                [6,  0.56, 0.34,  0.06, 0.14, 0.74],
-                [9,  0.16, 0.18,  0.08, 0.85, 0.48],
-                [12, 0.68, 0.64,  0.26, 0.09, 0.68],
-                [18, 0.14, 0.28,  0.18, 0.52, 0.34],
-                [24, 0.16, gintani ? 0.76 : (capristo ? 0.64 : 0.48), gintani ? 0.56 : 0.36, 0.15, 0.24],
-                [30, 0.04, gintani ? 0.22 : 0.14, 0.16, 0.60, 0.14],
-                [36, 0.04, gintani ? 0.40 : (capristo ? 0.30 : 0.20), gintani ? 0.34 : 0.20, 0.18, 0.10],
-                [48, 0.01, gintani ? 0.15 : 0.08, 0.12, 0.24, 0.06]
-              ];
-              this.cfg = {
-                hdrA: gintani ? 0.78 : 1.08,
-                hdrB: gintani ? 1.12 : 1.52,
-                xCouple: gintani ? 0.52 : 0.38,
-                drive: gintani ? 1.52 : (capristo ? 1.64 : 1.38),
-                asym: 0.15,
-                airGain: 0.075,
-                bankFireK: 6,
-                bankPhaseOff: Math.PI / 6,
-                pulseGain: gintani ? 0.58 : 0.48,
-                pulseSharp: 2.6,
-                fireVarAmt: 0.11,
-                tearGain: gintani ? 0.24 : 0.18,
-                tearAlpha: 0.28,
-                intakeOrderK: 12,
-                intakeGain: 0.28,
-                idleRpm: 1050, redlineRpm: 8500, outGain: 0.58,
-                scGain: 0, turboWhistleGain: 0, ipasGain: 0, lopeAmt: 0.0085
-              };
-            } else if (carId === 'M4') {
+            if (carId === 'M4') {
               // BMW M4 Competition G82 — S58 3.0L Inline-6 Bi-Turbo (Deep Baritone)
               const eqLen = exhaustIdx >= 1;
               this.orders = [
@@ -314,7 +270,7 @@ const APEX_DSP_CODE = `
 
             for (let i = 0; i < len; i++) {
               // Smooth audio-rate parameter interpolation
-              this.rpm += (this.targetRpm - this.rpm) * 0.0045;
+              this.rpm += (this.targetRpm - this.rpm) * 0.009;
               this.load += (this.targetLoad - this.load) * 0.004;
               this.boost += (this.targetBoost - this.boost) * 0.003;
 
@@ -426,7 +382,7 @@ const APEX_DSP_CODE = `
               sigL += cleanAir;
               sigR += cleanAir;
 
-              // Firing-Synchronous Exhaust Gas Tear (raw SVJ titanium rip & P1 twin-turbo snarl, ZERO crumble!)
+              // Firing-Synchronous Exhaust Gas Tear (raw P1 twin-turbo snarl, ZERO crumble!)
               if (cfg.tearGain > 0) {
                 const ta = cfg.tearAlpha * (0.65 + rpmNorm * 0.55);
                 this.tearLp1 += ta * (w - this.tearLp1);

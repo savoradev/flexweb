@@ -39,16 +39,6 @@ interface CarSpecInfo {
 
 function getCarSpecs(opt: CarOption): CarSpecInfo {
   const n = `${opt.id} ${opt.name}`.toLowerCase();
-  if (n.includes('lamborghini') || n.includes('aventador') || n.includes('svj')) {
-    return {
-      engine: '6.5L Naturally-Aspirated V12 (L539)',
-      power: '770 hp · 720 Nm',
-      layout: 'Mid-Engine · AWD',
-      redline: '8,500 RPM',
-      accent: '#f2a900',
-      badge: 'NA V12',
-    };
-  }
   if (n.includes('bugatti') || n.includes('chiron')) {
     return {
       engine: '8.0L Quad-Turbo W16',

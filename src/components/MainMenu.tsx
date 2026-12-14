@@ -212,7 +212,7 @@ export function MainMenu({
                 <div className="bng-map-body">
                   <h3>Alpine Snow Valley</h3>
                   <p>
-                    Immense 5.2 km open-world alpine snow region: 9.5 km ring highway, frozen lake,
+                    Immense 8.4 km open-world alpine snow region: 15 km ring highway, two frozen lakes, hamlets,
                     village, glacier plateau and deep powder — grip changes with the surface and
                     your tires carve real 3D ruts in the snow.
                   </p>

@@ -1,7 +1,7 @@
 import type { VehicleTelemetry } from './SoftBodyVehicle';
 import { ApexEngineSound, type ApexProfileId } from './ApexEngineSound';
 
-export type EngineSoundProfileId = 'bmw_s55' | 'bmw_s58' | 'mclaren_p1' | 'lamborghini_svj' | 'gts_v8';
+export type EngineSoundProfileId = 'bmw_s55' | 'bmw_s58' | 'mclaren_p1' | 'gts_v8';
 export type AudioSurfaceType = 'asphalt' | 'snow';
 
 interface EngineAcousticProfile {
@@ -124,36 +124,9 @@ const PROFILES: Record<EngineSoundProfileId, EngineAcousticProfile> = {
     bovIntensity: 0.95,
     driveGain: 1.95,
   },
-  // Lamborghini Aventador SVJ Roadster — L539 6.5L naturally-aspirated V12.
-  // Oscillator fallback only (AudioWorklet blocked): the exact Apex
-  // Acoustic Lab "SVJ" profile Hugo provided is the primary voice via
-  // ApexEngineSound (idle 1050, redline 8500, no boost). V12 firing order
-  // = 6 pulses/rev, bright open exhaust, no turbo layer.
-  lamborghini_svj: {
-    id: 'lamborghini_svj',
-    redlineRpm: 8500,
-    idleRpm: 1050,
-    maxBoostBar: 0,
-    orders: [3.0, 6.0, 6.03, 12.0],
-    mix: [0.34, 0.58, 0.48, 0.20],
-    waves: ['triangle', 'sawtooth', 'sawtooth', 'triangle'],
-    lpMin: 460,
-    lpMax: 3400,
-    peakFreq: 265,
-    peakQ: 2.0,
-    peakGainDb: 6.0,
-    turboMinHz: 0,
-    turboMaxHz: 0,
-    turboWhistleGain: 0.0,
-    turboNoiseGain: 0.0,
-    hybridGain: 0.0,
-    popsIntensity: 0.80,
-    bovIntensity: 0.0,
-    driveGain: 1.9,
-  },
   // Generic cross-plane V8 fallback. Used for cars with no Apex Acoustic Lab
   // profile — notably the Bugatti Chiron Top Edition (no exact profile
-  // exists for it in the Apex file, so no fake "Chiron W16" / SVJ / ZL1
+  // exists for it in the Apex file, so no fake "Chiron W16" / ZL1
   // sound is claimed).
   gts_v8: {
     id: 'gts_v8',
@@ -314,10 +287,7 @@ export class SoundEngine {
   setProfileFromCarName(name: string): void {
     let next: EngineAcousticProfile = PROFILES.gts_v8;
     let apexId: ApexProfileId | null = null;
-    if (/lamborghini|aventador|svj/i.test(name)) {
-      next = PROFILES.lamborghini_svj;
-      apexId = 'SVJ';
-    } else if (/solarix|x1|mclaren|\bp1\b/i.test(name)) {
+    if (/solarix|x1|mclaren|\bp1\b/i.test(name)) {
       next = PROFILES.mclaren_p1;
       apexId = 'P1';
     } else if (/competition|g82|s58/i.test(name)) {
@@ -666,7 +636,7 @@ export class SoundEngine {
     const P = this.profile;
     const clampedDt = Math.min(Math.max(dt, 0.004), 0.05);
     const rawRpm = Math.max(P.idleRpm - 100, Math.min(P.redlineRpm + 200, tel.rpm));
-    const maxStep = Math.min(950, 13000 * clampedDt);
+    const maxStep = Math.min(1700, 24000 * clampedDt); // sound tracks the faster rev climb
     const rpmDiff = rawRpm - this.smoothedRpm;
     this.smoothedRpm += Math.max(-maxStep, Math.min(maxStep, rpmDiff));
     const rpm = this.smoothedRpm;

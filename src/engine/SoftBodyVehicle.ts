@@ -387,8 +387,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
   antiRoll = 22000;
   frontAntiRoll = 26000;
   rearAntiRoll = 18500;
-  enginePower = 365000;
-  maxDriveForce = 13200;
+  enginePower = 398000;
+  maxDriveForce = 14400;
   maxBrakeForce = 11500;
   tireMu = 0.94;
 
@@ -618,7 +618,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     if (this.manualGear < maxG) {
       this.manualGear++;
       this.shiftCount++;
-      this.shiftTimer = 0.11;
+      this.shiftTimer = 0.08;
       if (this.manualGear > 0) {
         this.gear = 1;
         if (this.transmissionMode === 'manual') this.autoGear = this.manualGear;
@@ -658,13 +658,15 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const P = this.profile;
     // Rear/mid-engine layout (engine block, mass bias, weight share, damage
     // zones): the Chiron's W16 sits behind the cabin, like the P1's V8.
-    const isMidRear = /solarix|x1|mclaren|p1|ferrari|lamborghini|bugatti|chiron|mid.?engine/i.test(src.name);
+    const isMidRear = /solarix|x1|mclaren|p1|ferrari|bugatti|chiron|mid.?engine/i.test(src.name);
     const isMuscleCar = /vanguard|dominator|dodge|challenger|demon|hemi|hellcat/i.test(src.name);
     // Redline/gearing stay with the high-revving mid-engine cars only: the
     // Chiron W16 is not an 8500 rpm engine, so it keeps the standard values.
-    const isHighRevMidRear = /solarix|x1|mclaren|p1|ferrari|lamborghini|mid.?engine/i.test(src.name);
+    const isHighRevMidRear = /solarix|x1|mclaren|p1|ferrari|mid.?engine/i.test(src.name);
     this.baseRedlineRpm = isHighRevMidRear ? 8500 : isMuscleCar ? 6600 : 7200;
-    this.drivetrainRpmScale = isHighRevMidRear ? 3.85 : isMuscleCar ? 3.05 : 3.35;
+    // Shorter effective gearing (Hugo: revs climbed too slowly): the needle
+    // sweeps ~15% faster per km/h in every gear; 7th still tops out by power.
+    this.drivetrainRpmScale = isHighRevMidRear ? 4.35 : isMuscleCar ? 3.45 : 3.85;
 
     // ------------------------------------------------------------ lattice
     const nodes: SolverBuildNode[] = [];
@@ -2805,8 +2807,8 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     }
 
     const rpmNorm = Math.max(0, Math.min(1, (this.engineRpm - 850) / Math.max(1000, effectiveRedline - 850)));
-    const torqueCurve = 0.68 + 0.36 * Math.sin(rpmNorm * Math.PI * 0.92);
-    const clutchFactor = this.shiftTimer > 0 ? 0.28 : this.shiftKickTimer > 0 ? 1.18 : 1.0;
+    const torqueCurve = 0.79 + 0.31 * Math.sin(rpmNorm * Math.PI * 0.92);
+    const clutchFactor = this.shiftTimer > 0 ? 0.46 : this.shiftKickTimer > 0 ? 1.18 : 1.0;
     let enginePowerFactor = 1.0;
     if (this.engineStalled) {
       enginePowerFactor = 0;
@@ -3969,7 +3971,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       if (this.autoGear < 7 && chassisRpm > upshiftRpm) {
         this.autoGear++;
         this.shiftCount++;
-        this.shiftTimer = 0.14;
+        this.shiftTimer = 0.09;
       } else if (this.autoGear > 1 && (chassisRpm < downshiftRpm || kmh < 8 || needDriftKickdown)) {
         this.autoGear--;
         this.shiftCount++;
@@ -3989,14 +3991,15 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         ? Math.max(1200, this.engineRpm * 0.92)
         : inNeutral
           ? 850 + this.input.throttle * (effectiveRedline - 950)
-          : 850 + drivenWheelRpm * newRatio * rpmScale + this.input.throttle * (kmh < 8 ? 1400 : 280) * Math.max(0.2, 1 - this.engineDmg * 0.75);
+          : 850 + drivenWheelRpm * newRatio * rpmScale + this.input.throttle * (kmh < 8 ? 2600 : 900) * Math.max(0.2, 1 - this.engineDmg * 0.75);
     if (!this.engineStalled && !inNeutral && this.shiftTimer <= 0 && targetRpm >= effectiveRedline - 90 && this.input.throttle > 0.45) {
       this.revLimiterPhase += safeDt * 15.0;
       targetRpm = effectiveRedline - ((this.revLimiterPhase % 1) < 0.35 ? 190 : 0);
     } else {
       this.revLimiterPhase = 0;
     }
-    const rpmLerp = targetRpm > this.engineRpm ? 0.42 : 0.24;
+    // Light-flywheel response: revs chase the target ~1.5x faster both ways.
+    const rpmLerp = targetRpm > this.engineRpm ? 0.62 : 0.36;
     this.engineRpm += (Math.min(effectiveRedline, targetRpm) - this.engineRpm) * rpmLerp;
 
     // ---- Roll-Over Roof / Pillar / Side-Panel Crush, Low-Bounce Asphalt Sliding & Clean Settling (zero-GC) ----
@@ -6576,7 +6579,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   const rawLen = Math.max(size.x, size.z, 0.01);
   const rawH = Math.max(size.y, 0.01);
   const rawAspect = rawH / rawLen;
-  const isSupercar = /mclaren|p1|supercar|ferrari|lamborghini|porsche|bugatti|chiron/i.test(name) || rawAspect < 0.275;
+  const isSupercar = /mclaren|p1|supercar|ferrari|porsche|bugatti|chiron/i.test(name) || rawAspect < 0.275;
 
   const targetLen = isSupercar ? 4.55 : 4.65;
   const scaleZ = targetLen / rawLen;
@@ -6705,7 +6708,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
     const isMultiCorner = s.x > 0.95 || s.z > 1.25;
     const isExcludedWheel = excludeWheelRe.test(fullTag);
 
-    // Wheel hardware nested under a SUSP_* group (Lamborghini SVJ export:
+    // Wheel hardware nested under a SUSP_* group (some exports nest it:
     // SUSP_LF/WHEEL_LF/tyre|rim|spokes) must spin with the wheel, not be
     // parked as a brake caliper just because the ancestor path matches.
     const isSpinHardware = spinRe.test(fullTag) || /(?:^|[_/\s-])(bolts?|center_?cap|hub_?cap)(?:_|\b)/i.test(fullTag);
@@ -8106,7 +8109,7 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
   // Bind pre-modeled 3D engine (e.g., BMW M4 F82 S55 block + headers) or procedural detailed 3D engine
   // directly into deformable `parts` (DeformGroup.Body, which skins to NODE_ENGINE + subframe/crumple nodes)
   // so the engine block, intake, turbos, and headers visibly crush, twist, and bend during crashes!
-  const isMidRearEngine = /solarix|x1|mclaren|p1|ferrari|lamborghini|bugatti|chiron|mid.?engine/i.test(name);
+  const isMidRearEngine = /solarix|x1|mclaren|p1|ferrari|bugatti|chiron|mid.?engine/i.test(name);
   const hasPreModeledEngine = rawPreEngineEntries.length > 0 || bodyEntries.some((e) =>
     /(?:^|\/)(?:ARm4_)?(engine_i6|enginebay|header_i6|engine_block|motor)(?:[/_.]|$)/i.test(e.path),
   );

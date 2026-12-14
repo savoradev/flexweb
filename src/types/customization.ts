@@ -422,7 +422,6 @@ export function getDefaultPaintHex(car: { id?: string; name?: string; paint?: nu
   }
   const key = typeof car === 'string' ? car : `${car.id ?? ''} ${car.name ?? ''}`;
   if (/mclaren|\bp1\b/i.test(key)) return '#ff8000';
-  if (/lamborghini|aventador|svj/i.test(key)) return '#f2a900';
   return '#8e969d';
 }
 

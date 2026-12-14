@@ -74,7 +74,7 @@ export const MotorsportCluster = forwardRef<MotorsportClusterHandle, MotorsportC
         const maxScale = mph ? 200 : 300;
 
         // Frame-rate-independent snappy damping (~35ms response time: instant feel, zero jitter)
-        const rpmAlpha = 1 - Math.exp(-32 * clampedDt);
+        const rpmAlpha = 1 - Math.exp(-52 * clampedDt);
         const spdAlpha = 1 - Math.exp(-28 * clampedDt);
         const auxAlpha = 1 - Math.exp(-14 * clampedDt);
 

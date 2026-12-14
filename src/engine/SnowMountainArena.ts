@@ -38,8 +38,8 @@ import { isSharedTextureFactoryTexture } from './TextureFactory';
 /**
  * SnowMountainArena ("Alpine Snow Valley")
  * ----------------------------------------
- * Immense 5.2 km x 5.2 km open-world snowy alpine region (~3.8 km playable valley,
- * ~11 km2) with a full road/trail network, frozen lake, village, glacier plateau,
+ * Immense 8.4 km x 8.4 km open-world snowy alpine region (~6.1 km playable valley,
+ * ~29 km2) with a full road/trail network, frozen lake, village, glacier plateau,
  * ice tunnel, snow ramp, differentiated surface grip (asphalt / packed snow /
  * fresh snow / deep powder / blue ice) and real-time dynamic snow clearing / 3D tire ruts:
  *  - As the vehicle drives over fresh snow (on roads or off-road), a sliding 512x512
@@ -47,7 +47,7 @@ import { isSharedTextureFactoryTexture } from './TextureFactory';
  *  - The high-density snow mesh around the car physically depresses vertices into 3D ruts
  *    and strips away the snow layer in the fragment shader, revealing dark wet asphalt & road
  *    markings on roads or packed frozen earth off-road.
- *  - Includes a ~9.5 km scenic alpine ring highway, 3.4 km central highway, winding
+ *  - Includes a ~15 km scenic alpine ring highway, 5.5 km central highway, winding
  *    east-west mountain pass, packed-snow trails to every point of interest, chunked
  *    instanced pine forest / village / boulders / snow banks (frustum-culled per
  *    850 m cell), pooled snow spray + snowfall. Zero per-frame heap allocations.
@@ -67,8 +67,8 @@ interface SnowSurfaceInfo {
   sink: number;
 }
 
-/** World extent: 5.2 km x 5.2 km terrain, ~3.8 km diameter playable valley. */
-export const SNOW_WORLD_SIZE = 5200;
+/** World extent: 8.4 km x 8.4 km terrain, ~6.1 km diameter playable valley. */
+export const SNOW_WORLD_SIZE = 8400;
 
 // Asphalt segments beyond the analytic highway / pass / ring / plaza:
 // village streets + the avenue linking the village to the central highway.
@@ -80,6 +80,18 @@ const ASPHALT_SEGMENTS: ReadonlyArray<readonly [number, number, number, number, 
   [620, -740, 940, -740, 4.2],
   [620, -500, 940, -500, 4.2],
   [0, 430, -745, 640, 5.0], // frozen-lake access road (junction on central highway)
+  // Outer-valley connectors (2026-12-14 enlargement): hamlet avenues so the
+  // far half of the world is road-served, not empty snowfield.
+  [0, -1750, -1450, -2020, 5.2], // central highway -> southwest hamlet
+  [-1450, -2020, -1900, -1620, 4.6],
+  [-1900, -1620, -2250, -700, 4.6], // hamlet -> west ring / pass side
+  [0, 1950, 1450, 2180, 5.2], // central highway -> northeast hamlet
+  [1450, 2180, 1920, 1780, 4.6],
+  [1920, 1780, 2280, 820, 4.6], // hamlet -> east ring
+  [-1450, -2020, -700, -2380, 4.6], // southwest hamlet -> south ring
+  [1450, 2180, 760, 2420, 4.6], // northeast hamlet -> north ring
+  [-1450, -2020, -1680, -1880, 4.6], // southwest hamlet main street
+  [1450, 2180, 1700, 1960, 4.6], // northeast hamlet main street
 ];
 
 // Packed-snow trails (mu ~0.68) linking every point of interest.
@@ -102,6 +114,20 @@ const PACKED_SEGMENTS: ReadonlyArray<readonly [number, number, number, number, n
   [1439, -271, 1010, -560, 3.4], // ring east (on the true ring axis) -> village
   [-1449, 273, -1080, 560, 3.4], // ring west (on the true ring axis) -> lake north shore
   [-1080, 560, -960, 700, 3.4],
+  // Outer trails: mirror lake, east powder field, hamlet links, ring spurs.
+  [-960, 700, -1500, 1180, 3.4], // frozen lake -> mirror lake
+  [-1500, 1180, -1850, 1520, 3.4],
+  [-1850, 1520, -2050, 1650, 3.4],
+  [1180, 520, 1650, 80, 3.4], // east forest -> outer east
+  [1650, 80, 1850, -700, 3.4],
+  [1850, -700, 1880, -1500, 3.4], // -> east powder field
+  [1880, -1500, 1850, -1750, 3.4],
+  [-820, -520, -1300, -1150, 3.4], // powder bowl -> southwest hamlet
+  [-1300, -1150, -1620, -1820, 3.4],
+  [1245, 1010, 1620, 1500, 3.4], // glacier -> northeast hamlet
+  [1620, 1500, 1720, 1920, 3.4],
+  [0, -2350, -700, -2380, 3.4], // south highway -> south ring spur
+  [0, 2420, 760, 2420, 3.4],
 ];
 
 function clamp01(v: number): number {
@@ -155,11 +181,11 @@ function snowFbm(x: number, z: number): number {
   );
 }
 
-/** Distance to the giant scenic alpine ring road (~9.5 km circumference). */
+/** Distance to the giant scenic alpine ring road (~15 km circumference). */
 function alpineLoopDist(x: number, z: number): number {
   const ang = Math.atan2(z, x);
-  const rx = 1420 + Math.sin(ang * 3 + 0.5) * 110 + Math.cos(ang * 2 - 0.3) * 60;
-  const rz = 1550 + Math.cos(ang * 3 - 0.6) * 90;
+  const rx = 2280 + Math.sin(ang * 3 + 0.5) * 170 + Math.cos(ang * 2 - 0.3) * 90;
+  const rz = 2480 + Math.cos(ang * 3 - 0.6) * 140;
   const nx = x / rx;
   const nz = z / rz;
   const rad = Math.hypot(nx, nz) || 1e-4;
@@ -225,16 +251,16 @@ function ellipseMask(x: number, z: number, cx: number, cz: number, rx: number, r
  *           deep powder .34 (deep sink) | blue ice .13 | alpine rock .78
  */
 function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
-  // 1. Central Valley Highway (x in [-6.5, 6.5], z in [-1700, 1700])
-  const mainRoadDist = Math.max(Math.abs(x) - 6.2, Math.abs(z) - 1700);
+  // 1. Central Valley Highway (x in [-6.5, 6.5], z in [-2750, 2750])
+  const mainRoadDist = Math.max(Math.abs(x) - 6.2, Math.abs(z) - 2750);
   const wMainRoad = 1 - smoothstep(0.0, 1.2, mainRoadDist);
 
   // 2. Winding East-West Mountain Pass (z = sin(x * 0.0042) * 120, x in [-1650, 1650])
   const ewCenterZ = Math.sin(x * 0.0042) * 120;
-  const ewRoadDist = Math.max(Math.abs(z - ewCenterZ) - 5.4, Math.abs(x) - 1650);
+  const ewRoadDist = Math.max(Math.abs(z - ewCenterZ) - 5.4, Math.abs(x) - 2650);
   const wEwRoad = 1 - smoothstep(0.0, 1.2, ewRoadDist);
 
-  // 3. Giant Scenic Alpine Ring Road (width ~11.5 m, ~9.5 km loop)
+  // 3. Giant Scenic Alpine Ring Road (width ~11.5 m, ~15 km loop)
   const loopD = alpineLoopDist(x, z);
   const wLoopRoad = 1 - smoothstep(5.4, 6.6, loopD);
 
@@ -252,6 +278,7 @@ function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
   const wIce = clamp01(Math.max(
     ellipseMask(x, z, -950, 780, 350, 225, 0.10),
     ellipseMask(x, z, 1260, 1080, 190, 130, 0.16),
+    ellipseMask(x, z, -2050, 1650, 430, 270, 0.10), // Mirror Lake (outer valley)
   )) * (1 - wRoad);
 
   const wPackedRaw = segmentBestMask(x, z, PACKED_SEGMENTS);
@@ -266,6 +293,8 @@ function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
   const wPowder = clamp01(Math.max(
     ellipseMask(x, z, -820, -520, 330, 240, 0.35),
     ellipseMask(x, z, -520, 1150, 300, 210, 0.35),
+    ellipseMask(x, z, 1850, -1750, 380, 280, 0.35), // east powder field
+    ellipseMask(x, z, 1500, 1500, 300, 220, 0.35),
   )) * (1 - wRoad) * (1 - wPacked) * (1 - wIce);
 
   // 7. Rolling valley hills; roads/trails graded toward the low-frequency profile
@@ -286,6 +315,8 @@ function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
   const wVillage = Math.max(
     ellipseMask(x, z, 780, -620, 300, 260, 0.45),
     ellipseMask(x, z, 380, -620, 420, 95, 0.5),
+    ellipseMask(x, z, -1680, -1880, 340, 300, 0.45), // southwest hamlet terrace
+    ellipseMask(x, z, 1700, 1960, 340, 300, 0.45), // northeast hamlet terrace
   );
   valleyH = valleyH * (1 - wVillage * 0.75) + rollingLow * 0.30 * wVillage * 0.75;
 
@@ -294,6 +325,7 @@ function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
   const wPowderField = Math.max(
     ellipseMask(x, z, -820, -520, 360, 270, 0.5),
     ellipseMask(x, z, -520, 1150, 330, 240, 0.5),
+    ellipseMask(x, z, 1850, -1750, 410, 310, 0.5),
   );
   valleyH = valleyH * (1 - wPowderField * 0.8) + rollingLow * 0.30 * wPowderField * 0.8;
 
@@ -304,8 +336,8 @@ function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
     // Corridor weights extend ~30 m past the asphalt so shoulders grade
     // smoothly into the snow instead of forming an embankment cliff, while
     // the road surface itself is fully flattened across its width.
-    const corrMain = Math.abs(z) < 1750 ? 1 - smoothstep(7, 42, Math.abs(x)) : 0;
-    const corrEw = Math.abs(x) < 1700 ? 1 - smoothstep(6.5, 40, Math.abs(z - ewCenterZ)) : 0;
+    const corrMain = Math.abs(z) < 2800 ? 1 - smoothstep(7, 42, Math.abs(x)) : 0;
+    const corrEw = Math.abs(x) < 2700 ? 1 - smoothstep(6.5, 40, Math.abs(z - ewCenterZ)) : 0;
     const corrLoop = 1 - smoothstep(6.5, 40, loopD);
     const corrPlaza = 1 - smoothstep(24, 48, Math.hypot(x, z + 102));
     const corrSeg = 1 - smoothstep(6, 36, asphaltSegDist);
@@ -316,8 +348,8 @@ function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
     if (corrEw > 0.01) { const ww = corrEw * corrEw; wSum += ww; hSum += ww * roadProfileHeight(x, ewCenterZ); corrMax = Math.max(corrMax, corrEw); }
     if (corrLoop > 0.01) {
       const angL = Math.atan2(z, x);
-      const rxL = 1420 + Math.sin(angL * 3 + 0.5) * 110 + Math.cos(angL * 2 - 0.3) * 60;
-      const rzL = 1550 + Math.cos(angL * 3 - 0.6) * 90;
+      const rxL = 2280 + Math.sin(angL * 3 + 0.5) * 170 + Math.cos(angL * 2 - 0.3) * 90;
+      const rzL = 2480 + Math.cos(angL * 3 - 0.6) * 140;
       const radL = Math.hypot(x / rxL, z / rzL) || 1e-4;
       const ww = corrLoop * corrLoop; wSum += ww; hSum += ww * roadProfileHeight(x / radL, z / radL); corrMax = Math.max(corrMax, corrLoop);
     }
@@ -336,7 +368,10 @@ function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
   }
   // Frozen lake basin: flat ice sheet slightly below the shore, wide shore blend
   const lakeH = -3.2;
-  const wShore = ellipseMask(x, z, -950, 780, 470, 330, 0.35);
+  const wShore = Math.max(
+    ellipseMask(x, z, -950, 780, 470, 330, 0.35),
+    ellipseMask(x, z, -2050, 1650, 560, 380, 0.35),
+  );
   valleyH = valleyH * (1 - wShore * 0.55) + lakeH * wShore * 0.55;
   valleyH = valleyH * (1 - wIce) + lakeH * wIce;
 
@@ -356,17 +391,17 @@ function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
     valleyH += Math.exp(-rampDx * rampDx * 1.6) * lip * 13.5;
   }
 
-  // 8. Alpine mountain perimeter: natural world boundary (r > 1750 m, peaks ~300 m)
+  // 8. Alpine mountain perimeter: natural world boundary (r > 2780 m, peaks ~380 m)
   const rad = Math.hypot(x, z);
   const ang = Math.atan2(z, x);
-  const mtnT = smoothstep(1720, 2520, rad);
+  const mtnT = smoothstep(2780, 4050, rad);
   const ridge =
     0.72 +
     0.26 * Math.sin(ang * 7.0 + rad * 0.004) +
     0.14 * Math.cos(ang * 13.0 - rad * 0.003) +
     0.08 * Math.sin(ang * 21.0) +
     snowValueNoise(x * 0.0016 + 7.3, z * 0.0016 - 3.1) * 0.16;
-  const mtnH = mtnT * mtnT * 300.0 * ridge * (1 - wRoad * 0.92) * (1 - wPacked * 0.85);
+  const mtnH = mtnT * mtnT * 380.0 * ridge * (1 - wRoad * 0.92) * (1 - wPacked * 0.85);
 
   const h = valleyH + mtnH;
   const wRock = clamp01(smoothstep(55, 150, mtnH) * (1 - wRoad) * (1 - wIce));
@@ -412,20 +447,21 @@ function buildSnowMaskGLSL(): string {
            float exactIceMask(vec2 wp) {
              float q1 = length(vec2((wp.x + 950.0) / 350.0, (wp.y - 780.0) / 225.0));
              float q2 = length(vec2((wp.x - 1260.0) / 190.0, (wp.y - 1080.0) / 130.0));
-             float m = max(1.0 - smoothstep(0.90, 1.04, q1), 1.0 - smoothstep(0.84, 1.06, q2));
+             float q3 = length(vec2((wp.x + 2050.0) / 430.0, (wp.y - 1650.0) / 270.0));
+             float m = max(max(1.0 - smoothstep(0.90, 1.04, q1), 1.0 - smoothstep(0.84, 1.06, q2)), 1.0 - smoothstep(0.90, 1.04, q3));
              return clamp(m, 0.0, 1.0);
            }
            // Returns (asphalt, packedSnow) exact masks per pixel.
            // iceMask is computed once by the caller and passed in.
            vec2 exactSnowMasks(vec2 wp, float iceMask) {
-             float mainD = max(abs(wp.x) - 6.2, abs(wp.y) - 1700.0);
+             float mainD = max(abs(wp.x) - 6.2, abs(wp.y) - 2750.0);
              float w = 1.0 - smoothstep(0.0, 1.2, mainD);
              float ewZ = sin(wp.x * 0.0042) * 120.0;
-             float ewD = max(abs(wp.y - ewZ) - 5.4, abs(wp.x) - 1650.0);
+             float ewD = max(abs(wp.y - ewZ) - 5.4, abs(wp.x) - 2650.0);
              w = max(w, 1.0 - smoothstep(0.0, 1.2, ewD));
              float ang = atan(wp.y, wp.x);
-             float rx = 1420.0 + sin(ang * 3.0 + 0.5) * 110.0 + cos(ang * 2.0 - 0.3) * 60.0;
-             float rz = 1550.0 + cos(ang * 3.0 - 0.6) * 90.0;
+             float rx = 2280.0 + sin(ang * 3.0 + 0.5) * 170.0 + cos(ang * 2.0 - 0.3) * 90.0;
+             float rz = 2480.0 + cos(ang * 3.0 - 0.6) * 140.0;
              float rad = max(0.0001, length(vec2(wp.x / rx, wp.y / rz)));
              float approxScale = length(vec2(rx * cos(ang), rz * sin(ang)));
              float loopD = abs((rad - 1.0) * approxScale);
@@ -814,10 +850,10 @@ ${buildSnowMaskGLSL()}`,
                * smoothstep(13.0, 21.0, abs(vSnowWorldPos.z))
                * smoothstep(13.0, 21.0, abs(vSnowWorldPos.z + 620.0))
                * smoothstep(13.0, 21.0, abs(vSnowWorldPos.z - 430.0))
-               * smoothstep(13.0, 21.0, abs(abs(vSnowWorldPos.z) - 1500.0));
-             if (ax < 0.14 && abs(vSnowWorldPos.z) < 1692.0 && dash > 0.5) {
+               * smoothstep(13.0, 21.0, abs(abs(vSnowWorldPos.z) - 2420.0));
+             if (ax < 0.14 && abs(vSnowWorldPos.z) < 2742.0 && dash > 0.5) {
                cAsph = mix(cAsph, vec3(0.88, 0.68, 0.18), 0.86 * markFade);
-             } else if (ax > 5.35 && ax < 5.65 && abs(vSnowWorldPos.z) < 1692.0) {
+             } else if (ax > 5.35 && ax < 5.65 && abs(vSnowWorldPos.z) < 2742.0) {
                cAsph = mix(cAsph, vec3(0.88, 0.89, 0.90), 0.78 * markFade);
              }
            }
@@ -907,7 +943,7 @@ ${buildSnowMaskGLSL()}`,
   // ------------------------------------------------------------------ 3. Global Alpine Valley Mesh + Sliding High-Detail Snow Patch
   const tmpInfo: SnowSurfaceInfo = { h: 0, mu: 0.6, wRoad: 0, wPacked: 0, wIce: 0, wPowder: 0, wRock: 0, sink: 0.2 };
 
-  // 3A. Immense 5,200 m x 5,200 m open world + exact height array for 1:1 physics triangle queries.
+  // 3A. Immense 8,400 m x 8,400 m open world + exact height array for 1:1 physics triangle queries.
   // One draw call; the sliding detail patch below provides near-field resolution.
   const WORLD_SIZE = SNOW_WORLD_SIZE;
   // Corridors get dedicated analytic ribbons (3C), so the coarse world mesh
@@ -915,7 +951,7 @@ ${buildSnowMaskGLSL()}`,
   // 288^2 = 166k tris (was 384^2 = 295k): corridors are analytic ribbons
   // and the detail patch carries the near field, so the coarse world mesh
   // only needs to hold valley/mountain silhouettes.
-  const worldSegs = lowSpec ? 224 : 288;
+  const worldSegs = lowSpec ? 288 : 384;
   const worldGeo = trackGeo(new PlaneGeometry(WORLD_SIZE, WORLD_SIZE, worldSegs, worldSegs));
   worldGeo.rotateX(-Math.PI / 2);
   const wPos = worldGeo.getAttribute('position');
@@ -930,8 +966,8 @@ ${buildSnowMaskGLSL()}`,
     // Distance-based (not just mask-based) so lowSpec vertices beside a
     // corridor are pulled down too.
     let corrDist = Math.min(
-      Math.abs(vz) < 1720 ? Math.abs(vx) : 999,
-      Math.abs(vx) < 1670 ? Math.abs(vz - Math.sin(vx * 0.0042) * 120) : 999,
+      Math.abs(vz) < 2770 ? Math.abs(vx) : 999,
+      Math.abs(vx) < 2670 ? Math.abs(vz - Math.sin(vx * 0.0042) * 120) : 999,
       alpineLoopDist(vx, vz),
       Math.max(Math.abs(vx) - 22, Math.abs(vz + 102) - 22),
     );
@@ -1102,16 +1138,16 @@ ${buildSnowMaskGLSL()}`,
     };
     // Central highway + east-west pass
     const hwPts: Array<[number, number]> = [];
-    for (let z = -1700; z <= 1700; z += 12.5) hwPts.push([0, z]);
+    for (let z = -2750; z <= 2750; z += 12.5) hwPts.push([0, z]);
     addRibbon(hwPts, 9.2, false);
     const ewPts: Array<[number, number]> = [];
-    for (let x = -1650; x <= 1650; x += 12.5) ewPts.push([x, Math.sin(x * 0.0042) * 120]);
+    for (let x = -2650; x <= 2650; x += 12.5) ewPts.push([x, Math.sin(x * 0.0042) * 120]);
     addRibbon(ewPts, 8.4, false);
     // Ring on its true axis r(theta) = 1/sqrt((cos/rx)^2 + (sin/rz)^2)
     const ringPts: Array<[number, number]> = [];
     for (let a = 0; a < Math.PI * 2; a += 0.005) {
-      const rx = 1420 + Math.sin(a * 3 + 0.5) * 110 + Math.cos(a * 2 - 0.3) * 60;
-      const rz = 1550 + Math.cos(a * 3 - 0.6) * 90;
+      const rx = 2280 + Math.sin(a * 3 + 0.5) * 170 + Math.cos(a * 2 - 0.3) * 90;
+      const rz = 2480 + Math.cos(a * 3 - 0.6) * 140;
       const r = 1 / Math.sqrt((Math.cos(a) / rx) ** 2 + (Math.sin(a) / rz) ** 2);
       ringPts.push([Math.cos(a) * r, Math.sin(a) * r]);
     }
@@ -1205,7 +1241,7 @@ ${buildSnowMaskGLSL()}`,
     const buckets = new Map<string, number[]>();
     for (let i = 0; i < matrices.length; i++) {
       const e = matrices[i].elements;
-      const key = `${Math.floor((e[12] + 2600) / CELL)}:${Math.floor((e[14] + 2600) / CELL)}`;
+      const key = `${Math.floor((e[12] + 4200) / CELL)}:${Math.floor((e[14] + 4200) / CELL)}`;
       const arr = buckets.get(key);
       if (arr) arr.push(i); else buckets.set(key, [i]);
     }
@@ -1227,8 +1263,8 @@ ${buildSnowMaskGLSL()}`,
       const cellZ = Number(key.slice(sep + 1));
       snowChunks.push({
         mesh: inst,
-        cx: cellX * CELL - 2600 + CELL * 0.5,
-        cz: cellZ * CELL - 2600 + CELL * 0.5,
+        cx: cellX * CELL - 4200 + CELL * 0.5,
+        cz: cellZ * CELL - 4200 + CELL * 0.5,
         viewDist,
       });
       draws++;
@@ -1307,12 +1343,23 @@ ${buildSnowMaskGLSL()}`,
     if (rand() < 0.4) houseSpots.push([hx + 34, -592, Math.PI]);
   }
   houseSpots.push([-772, 612, -0.7]); // frozen-lake hut
+  // Outer hamlets (southwest / northeast): chalets along the new avenues so
+  // the far valley reads inhabited from the ring road, not empty.
+  for (const [cx, cz] of [[-1680, -1880], [1700, 1960]] as const) {
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2;
+      const rr = 70 + (i % 3) * 55;
+      houseSpots.push([cx + Math.cos(a) * rr, cz + Math.sin(a) * rr * 0.8, -a + Math.PI / 2]);
+    }
+    houseSpots.push([cx, cz, 0.4]);
+  }
+  houseSpots.push([-1880, 1420, -0.7]); // mirror-lake hut
 
   const clearOfRoutes = (x: number, z: number, margin: number): boolean => {
     sampleSnowTerrain(x, z, tmpInfo);
     if (tmpInfo.wRoad > 0.01 || tmpInfo.wPacked > 0.01 || tmpInfo.wIce > 0.02) return false;
-    if (Math.abs(x) < 10 + margin && Math.abs(z) < 1720) return false;
-    if (Math.abs(z - Math.sin(x * 0.0042) * 120) < 9 + margin && Math.abs(x) < 1670) return false;
+    if (Math.abs(x) < 10 + margin && Math.abs(z) < 2770) return false;
+    if (Math.abs(z - Math.sin(x * 0.0042) * 120) < 9 + margin && Math.abs(x) < 2670) return false;
     if (alpineLoopDist(x, z) < 12 + margin) return false;
     if (Math.hypot(x, z + 102) < 42 + margin) return false;
     for (let i = 0; i < houseSpots.length; i++) {
@@ -1334,19 +1381,21 @@ ${buildSnowMaskGLSL()}`,
   const trunkMat = trackMat(new MeshStandardMaterial({ color: 0x2f241c, roughness: 0.95, metalness: 0.0 }));
   const crownMat = trackMat(new MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.0 }));
 
-  const treeTarget = lowSpec ? 750 : 1500;
+  const treeTarget = lowSpec ? 1100 : 2300;
   const treeMatrices: Matrix4[] = [];
   for (let tries = 0; tries < treeTarget * 7 && treeMatrices.length < treeTarget; tries++) {
-    const tx = (rand() - 0.5) * 3600;
-    const tz = (rand() - 0.5) * 3600;
-    if (Math.hypot(tx, tz) > 1780) continue;
+    const tx = (rand() - 0.5) * 5800;
+    const tz = (rand() - 0.5) * 5800;
+    if (Math.hypot(tx, tz) > 2880) continue;
     // Forest clustering: dense woods in noise bands, open meadows elsewhere
     const cluster =
       0.5 + 0.5 * Math.sin(tx * 0.0021 + Math.sin(tz * 0.0017) * 2.4) *
       Math.cos(tz * 0.0019 - Math.sin(tx * 0.0013) * 2.0);
     const nearForestPoi =
       Math.hypot(tx - 1100, tz - 60) < 420 || Math.hypot(tx + 1150, tz + 180) < 420 ||
-      Math.hypot(tx + 520, tz - 1150) < 380;
+      Math.hypot(tx + 520, tz - 1150) < 380 ||
+      Math.hypot(tx + 2050, tz - 1650) < 520 || Math.hypot(tx - 1850, tz + 1750) < 520 ||
+      Math.hypot(tx + 1680, tz + 1880) < 480 || Math.hypot(tx - 1700, tz - 1960) < 480;
     if (!nearForestPoi && rand() > 0.18 + cluster * 0.82) continue;
     if (!clearOfRoutes(tx, tz, 5)) continue;
     if (ellipseMask(tx, tz, 780, -620, 300, 260, 0.2) > 0.05) continue; // village clearing
@@ -1363,14 +1412,14 @@ ${buildSnowMaskGLSL()}`,
   poleGeo.translate(0, 0.75, 0);
   const poleMat = trackMat(new MeshStandardMaterial({ color: 0xf97316, roughness: 0.45, metalness: 0.1 }));
   const poleMats: Matrix4[] = [];
-  for (let z = -1680; z <= 1680; z += 72) {
+  for (let z = -2720; z <= 2720; z += 72) {
     if (z > -140 && z < -64) continue;
     for (const side of [-1, 1]) {
       sampleSnowTerrain(side * 8.2, z, tmpInfo);
       poleMats.push(makeMatrix(side * 8.2, tmpInfo.h - 0.1, z, 0, 1, 1, 1));
     }
   }
-  for (let x = -1620; x <= 1620; x += 72) {
+  for (let x = -2620; x <= 2620; x += 72) {
     if (Math.abs(x) < 30) continue;
     const cz = Math.sin(x * 0.0042) * 120;
     for (const side of [-1, 1]) {
@@ -1414,24 +1463,24 @@ ${buildSnowMaskGLSL()}`,
     const tint = 0.88 + rand() * 0.12;
     bankColors.push(new Color(tint * 0.93, tint * 0.96, tint));
   };
-  for (let z = -1680; z <= 1680; z += 24) {
+  for (let z = -2720; z <= 2720; z += 24) {
     if (z > -150 && z < -54) continue;
     if (Math.abs(z) < 20 || Math.abs(z + 620) < 20 || Math.abs(z - 430) < 20) continue;
     addBank(-8.6, z + rand() * 6, 0);
     addBank(8.6, z + rand() * 6, 0);
   }
-  for (let x = -1632; x <= 1632; x += 24) {
+  for (let x = -2632; x <= 2632; x += 24) {
     if (Math.abs(x) < 20) continue;
     const cz = Math.sin(x * 0.0042) * 120;
     const yaw = Math.atan2(Math.cos(x * 0.0042) * 0.504, 1);
     addBank(x, cz - 8.0, Math.PI / 2 - yaw);
     addBank(x, cz + 8.0, Math.PI / 2 - yaw);
   }
-  for (let a = 0; a < Math.PI * 2; a += 26 / 1500) {
+  for (let a = 0; a < Math.PI * 2; a += 26 / 2380) {
     // Banks on the TRUE ring axis (the parametric ellipse point drifts up to
     // 13.5 m off-axis, which put banks on the road or far from it).
-    const rx = 1420 + Math.sin(a * 3 + 0.5) * 110 + Math.cos(a * 2 - 0.3) * 60;
-    const rz = 1550 + Math.cos(a * 3 - 0.6) * 90;
+    const rx = 2280 + Math.sin(a * 3 + 0.5) * 170 + Math.cos(a * 2 - 0.3) * 90;
+    const rz = 2480 + Math.cos(a * 3 - 0.6) * 140;
     const rAxis = 1 / Math.sqrt((Math.cos(a) / rx) ** 2 + (Math.sin(a) / rz) ** 2);
     const px = Math.cos(a) * rAxis;
     const pz = Math.sin(a) * rAxis;
@@ -1454,11 +1503,11 @@ ${buildSnowMaskGLSL()}`,
     }),
   );
   const boulderMatrices: Matrix4[] = [];
-  const boulderTarget = lowSpec ? 120 : 240;
+  const boulderTarget = lowSpec ? 180 : 360;
   for (let tries = 0; tries < boulderTarget * 6 && boulderMatrices.length < boulderTarget; tries++) {
-    const bx = (rand() - 0.5) * 3800;
-    const bz = (rand() - 0.5) * 3800;
-    if (Math.hypot(bx, bz) > 1950) continue;
+    const bx = (rand() - 0.5) * 6200;
+    const bz = (rand() - 0.5) * 6200;
+    if (Math.hypot(bx, bz) > 3120) continue;
     if (!clearOfRoutes(bx, bz, 9)) continue;
     if (ellipseMask(bx, bz, 780, -620, 300, 260, 0.2) > 0.05) continue;
     const sc = 1.4 + rand() * 3.4;
@@ -1659,6 +1708,10 @@ ${buildSnowMaskGLSL()}`,
     [-1080, 132, 2.9, 'Pine Forest (East)'],
     [1080, -132, 0.25, 'Pine Forest (West)'],
     [760, -452, 3.0, 'Glacier Pass  ↑'],
+    [11, -1720, Math.PI + 0.35, '←  Southwest Hamlet'],
+    [11, 1920, Math.PI + 0.35, 'Northeast Hamlet  →'],
+    [-11, 2380, Math.PI - 0.35, 'Mirror Lake  →'],
+    [11, -2320, Math.PI + 0.35, 'East Powder  ←'], 
   ];
   const signPostMats: Matrix4[] = [];
   for (const [sx, sz, yaw, text] of signDefs) {
@@ -1820,7 +1873,7 @@ ${buildSnowMaskGLSL()}`,
   let maskUploadPending = false;
   const updateChunkVisibility = (): void => {
     // Overhead map: keep everything within the visible altitude footprint.
-    const overviewDist = viewOverview ? Math.max(2600, viewZoomY * 1.9) : 0;
+    const overviewDist = viewOverview ? Math.max(4200, viewZoomY * 1.9) : 0;
     for (let i = 0; i < snowChunks.length; i++) {
       const c = snowChunks[i];
       const dx = c.cx - viewX;
@@ -2020,7 +2073,7 @@ ${buildSnowMaskGLSL()}`,
     for (let k = 0; k < BOX_STRIDE; k++) boxes[o + k] = r[k];
     gridItems.push({ minX: r[9], minZ: r[11], maxX: r[10], maxZ: r[12] });
   }
-  const boxGrid = new SpatialHashGrid(gridItems, 24, 2600);
+  const boxGrid = new SpatialHashGrid(gridItems, 24, 4200);
 
   const s0: SnowSurfaceInfo = { h: 0, mu: 0.6, wRoad: 0, wPacked: 0, wIce: 0, wPowder: 0, wRock: 0, sink: 0.2 };
 
@@ -2118,16 +2171,20 @@ ${buildSnowMaskGLSL()}`,
   const mapZones: ArenaMapZone[] = [
     { num: 1, id: 'snow-plaza', label: '1. Valley Overlook Plaza (Spawn)', markerX: 0, markerZ: -102, spawnX: 0, spawnZ: -102, teleportX: 0, teleportZ: -102, yaw: 0, defaultSpeedKmh: 0, category: 'suspension' },
     { num: 2, id: 'snow-highway-north', label: '2. Central Snow Highway (North)', markerX: 0, markerZ: 900, spawnX: 0, spawnZ: 860, teleportX: 0, teleportZ: 880, yaw: 0, defaultSpeedKmh: 0, category: 'suspension' },
-    { num: 3, id: 'snow-pass-west', label: '3. Winding Mountain Pass (East)', markerX: -1100, markerZ: 119, spawnX: -1080, spawnZ: 118, teleportX: -1095, teleportZ: 119, yaw: -1.514, defaultSpeedKmh: 0, category: 'suspension' },
-    { num: 4, id: 'snow-forest-east', label: '4. Pine Forest Curves (West)', markerX: 1100, markerZ: -119, spawnX: 1080, spawnZ: -118, teleportX: 1095, teleportZ: -119, yaw: 1.628, defaultSpeedKmh: 0, category: 'suspension' },
-    { num: 5, id: 'snow-ring-north', label: '5. Scenic Alpine Ring (North)', markerX: 0, markerZ: 1505, spawnX: -90, spawnZ: 1510, teleportX: -30, teleportZ: 1502, yaw: 1.55, defaultSpeedKmh: 0, category: 'suspension' },
+    { num: 3, id: 'snow-pass-west', label: '3. Winding Mountain Pass (East)', markerX: -1900, markerZ: -119, spawnX: -1880, spawnZ: -118, teleportX: -1895, teleportZ: -119, yaw: -1.514, defaultSpeedKmh: 0, category: 'suspension' },
+    { num: 4, id: 'snow-forest-east', label: '4. Pine Forest Curves (West)', markerX: 1900, markerZ: 119, spawnX: 1880, spawnZ: 118, teleportX: 1895, teleportZ: 119, yaw: 1.628, defaultSpeedKmh: 0, category: 'suspension' },
+    { num: 5, id: 'snow-ring-north', label: '5. Scenic Alpine Ring (North)', markerX: 0, markerZ: 2400, spawnX: -90, spawnZ: 2405, teleportX: -30, teleportZ: 2400, yaw: 1.55, defaultSpeedKmh: 0, category: 'suspension' },
     { num: 6, id: 'snow-frozen-lake', label: '6. Frozen Lake (Blue Ice)', markerX: -950, markerZ: 780, spawnX: -760, spawnZ: 650, teleportX: -790, teleportZ: 675, yaw: -0.85, defaultSpeedKmh: 0, category: 'suspension' },
     { num: 7, id: 'snow-village', label: '7. Alpine Village', markerX: 780, markerZ: -620, spawnX: 700, spawnZ: -620, teleportX: 730, teleportZ: -620, yaw: 1.57, defaultSpeedKmh: 0, category: 'suspension' },
     { num: 8, id: 'snow-glacier', label: '8. Glacier Pass Plateau', markerX: 1260, markerZ: 1080, spawnX: 1245, spawnZ: 980, teleportX: 1250, teleportZ: 1010, yaw: 0, defaultSpeedKmh: 0, category: 'suspension' },
     { num: 9, id: 'snow-ramp', label: '9. Snow Ramp Jump', markerX: 350, markerZ: 970, spawnX: 347, spawnZ: 844, teleportX: 348, teleportZ: 852, yaw: 0, defaultSpeedKmh: 0, category: 'suspension' },
     { num: 10, id: 'snow-powder', label: '10. Deep Powder Bowl (East)', markerX: -820, markerZ: -520, spawnX: -760, spawnZ: -470, teleportX: -790, teleportZ: -495, yaw: -2.1, defaultSpeedKmh: 0, category: 'suspension' },
     { num: 11, id: 'snow-ice-tunnel', label: '11. Ice Tunnel (North Highway)', markerX: 0, markerZ: 1280, spawnX: 0, spawnZ: 1160, teleportX: 0, teleportZ: 1190, yaw: 0, defaultSpeedKmh: 0, category: 'suspension' },
-    { num: 12, id: 'snow-highway-south', label: '12. Central Snow Highway (South)', markerX: 0, markerZ: -1500, spawnX: 0, spawnZ: -1460, teleportX: 0, teleportZ: -1480, yaw: 0, defaultSpeedKmh: 0, category: 'suspension' },
+    { num: 12, id: 'snow-highway-south', label: '12. Central Snow Highway (South)', markerX: 0, markerZ: -2350, spawnX: 0, spawnZ: -2310, teleportX: 0, teleportZ: -2330, yaw: 0, defaultSpeedKmh: 0, category: 'suspension' },
+    { num: 13, id: 'snow-hamlet-sw', label: '13. Southwest Hamlet', markerX: -1680, markerZ: -1880, spawnX: -1560, spawnZ: -1955, teleportX: -1600, teleportZ: -1930, yaw: -1.2, defaultSpeedKmh: 0, category: 'suspension' },
+    { num: 14, id: 'snow-hamlet-ne', label: '14. Northeast Hamlet', markerX: 1700, markerZ: 1960, spawnX: 1580, spawnZ: 2075, teleportX: 1620, teleportZ: 2040, yaw: 1.2, defaultSpeedKmh: 0, category: 'suspension' },
+    { num: 15, id: 'snow-mirror-lake', label: '15. Mirror Lake (Blue Ice)', markerX: -2050, markerZ: 1650, spawnX: -1900, spawnZ: 1560, teleportX: -1930, teleportZ: 1580, yaw: -0.85, defaultSpeedKmh: 0, category: 'suspension' },
+    { num: 16, id: 'snow-powder-east', label: '16. East Powder Field (West)', markerX: 1850, markerZ: -1750, spawnX: 1880, spawnZ: -1600, teleportX: 1870, teleportZ: -1630, yaw: 3.1, defaultSpeedKmh: 0, category: 'suspension' },
   ];
 
   const spawnX = 0;

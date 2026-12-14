@@ -47,17 +47,6 @@ export const GITHUB_CARS: RemoteCarPreset[] = [
     ],
   },
   {
-    // Lamborghini Aventador SVJ Roadster — converted from Hugo's USDZ
-    // (17 MB) to an optimised GLB, shipped as a .gltf with embedded
-    // base64 buffers/textures so it publishes through the same text-file
-    // path as the code. Loaded lazily, only when selected.
-    id: 'public-lamborghini-aventador-svj-roadster',
-    name: 'Lamborghini Aventador SVJ Roadster',
-    remoteUrls: [
-      '/models/lamborghini_aventador_svj_roadster.gltf.part1',
-    ],
-  },
-  {
     id: 'public-bugatti-chiron',
     name: 'Bugatti Chiron Top Edition',
     remoteUrls: [
@@ -625,16 +614,7 @@ export async function loadRemoteCarWithFallbacks(
       }
 
       // .gltf JSON + external .bin & textures hosted on GitHub raw.
-      // Oversized embedded models ship split as .gltf.part1 + .part2
-      // (the publishing path rejects single files above a few MB);
-      // the halves are plain text slices of one .gltf document.
-      let text = await res.text();
-      if (/\.part1(\?|$)/i.test(url)) {
-        const part2Url = withModelCacheVersion(url.replace(/\.part1/i, '.part2'));
-        const res2 = await fetch(part2Url, { cache: 'default', signal } as RequestInit);
-        if (!res2.ok) throw new Error(`HTTP ${res2.status} for ${part2Url}`);
-        text += await res2.text();
-      }
+      const text = await res.text();
       if (!text.trim().startsWith('{')) {
         errors.push(`${url} -> non-JSON response`);
         continue;

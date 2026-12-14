@@ -952,10 +952,10 @@ export class EngineCore {
     }
     if (this.scene.fog instanceof FogExp2) {
       this.scene.fog.color.copy(this.tmpSkyBg);
-      // Distance haze: alpine snow valley depth cueing over the 5.2 km
+      // Distance haze: alpine snow valley depth cueing over the 8.4 km
       // open world (also hides far-plane pop), dense fog when Weather=Fog
-      const dayFog = (isSnow ? 0.00030 : 0.000038) + r * 0.00055 + f * 0.026;
-      const nightFog = (isSnow ? 0.00045 : 0.00058) + r * 0.00065 + f * 0.032;
+      const dayFog = (isSnow ? 0.00019 : 0.000038) + r * 0.00055 + f * 0.026;
+      const nightFog = (isSnow ? 0.00030 : 0.00058) + r * 0.00065 + f * 0.032;
       this.scene.fog.density = dayFog + (nightFog - dayFog) * n;
     }
   }
@@ -2058,7 +2058,7 @@ export class EngineCore {
     const fog = this.scene.fog as FogExp2 | null;
     if (active) {
       this.recenterMap();
-      this.camera.far = this.activeMapId === SNOW_MAP_ID ? 12000 : 6500;
+      this.camera.far = this.activeMapId === SNOW_MAP_ID ? 17000 : 6500;
       this.camera.updateProjectionMatrix();
       if (fog) fog.density = 0;
     } else {
@@ -2066,8 +2066,8 @@ export class EngineCore {
       const targetFar = this.isMobilePhone
         ? (snowWorld ? 3400 : 1600) // > sky-dome radius 3000
         : this.constrained
-          ? Math.min(snowWorld ? 5200 : 3500, Math.max(this.currentSettings?.drawDistance ?? 3500, snowWorld ? 5200 : 0))
-          : Math.max(snowWorld ? 6800 : 2200, Math.min(6800, this.currentSettings?.drawDistance ?? 3600));
+          ? Math.min(snowWorld ? 7200 : 3500, Math.max(this.currentSettings?.drawDistance ?? 3500, snowWorld ? 7200 : 0))
+          : Math.max(snowWorld ? 9800 : 2200, Math.min(9800, this.currentSettings?.drawDistance ?? 3600));
       this.camera.far = targetFar;
       this.camera.updateProjectionMatrix();
       this.applyLightingMood(this.rain.intensity);
@@ -2077,14 +2077,14 @@ export class EngineCore {
 
   /** Zooms the interactive overhead map camera in (factor < 1) or out (factor > 1). */
   zoomMapBy(factor: number): void {
-    const maxZoom = this.activeMapId === SNOW_MAP_ID ? 7600 : 3800;
+    const maxZoom = this.activeMapId === SNOW_MAP_ID ? 12500 : 3800;
     this.mapZoomY = Math.max(140, Math.min(maxZoom, this.mapZoomY * factor));
   }
 
-  /** Re-centers the overhead map camera on the full map (5.2 km snow world / 2 km Proving Ground, or vehicle). */
+  /** Re-centers the overhead map camera on the full map (8.4 km snow world / 2 km Proving Ground, or vehicle). */
   recenterMap(toVehicle = false): void {
     const snowWorld = this.activeMapId === SNOW_MAP_ID;
-    const panLimit = snowWorld ? 2600 : 1000;
+    const panLimit = snowWorld ? 4200 : 1000;
     if (toVehicle) {
       const F = this.vehicle.getFrame();
       this.mapPanX = Math.max(-panLimit, Math.min(panLimit, F[0]));
@@ -2093,7 +2093,7 @@ export class EngineCore {
     } else {
       this.mapPanX = 0;
       this.mapPanZ = 0;
-      this.mapZoomY = snowWorld ? 6800 : 2500;
+      this.mapZoomY = snowWorld ? 10800 : 2500;
     }
   }
 
@@ -2184,15 +2184,15 @@ export class EngineCore {
     this.renderDirty = true;
 
     // 7. Graphics: Draw Distance (1600m max on mobile phones, 3500m cap on 4GB tablets,
-    // configurable up to 5000m on desktop; the 5.2 km snow open world gets a longer
+    // configurable up to 5000m on desktop; the 8.4 km snow open world gets a longer
     // far plane so its mountain perimeter never clips, fog hides the pop-in)
     if (!this.overheadMapMode) {
       const snowWorld = this.activeMapId === SNOW_MAP_ID;
       this.camera.far = this.isMobilePhone
         ? (snowWorld ? 3400 : 1600) // > sky-dome radius 3000
         : this.constrained
-          ? Math.min(snowWorld ? 5200 : 3500, Math.max(s.drawDistance || 3500, snowWorld ? 5200 : 0))
-          : Math.max(snowWorld ? 6800 : 2200, Math.min(6800, s.drawDistance || 3600));
+          ? Math.min(snowWorld ? 7200 : 3500, Math.max(s.drawDistance || 3500, snowWorld ? 7200 : 0))
+          : Math.max(snowWorld ? 9800 : 2200, Math.min(9800, s.drawDistance || 3600));
       this.camera.updateProjectionMatrix();
     }
     this.skyDome.visible = s.skyboxClouds || (s.timeOfDay === 'night');
@@ -3771,7 +3771,7 @@ export class EngineCore {
         if (this.lastPinchDist > 10 && distNow > 10) {
           const ratio = this.lastPinchDist / distNow;
           if (this.overheadMapMode) {
-            const maxZoom = this.activeMapId === SNOW_MAP_ID ? 7600 : 3800;
+            const maxZoom = this.activeMapId === SNOW_MAP_ID ? 12500 : 3800;
             this.mapZoomY = Math.max(140, Math.min(maxZoom, this.mapZoomY * ratio));
           } else {
             const minD = this.showroomMode ? 2.6 : 3.2;
@@ -3819,7 +3819,7 @@ export class EngineCore {
       this.lastPtrY = e.clientY;
       if (this.overheadMapMode) {
         const panScale = this.mapZoomY * 0.0014;
-        const panLimit = this.activeMapId === SNOW_MAP_ID ? 2600 : 1000;
+        const panLimit = this.activeMapId === SNOW_MAP_ID ? 4200 : 1000;
         this.mapPanX = Math.max(-panLimit, Math.min(panLimit, this.mapPanX + dx * panScale));
         this.mapPanZ = Math.max(-panLimit, Math.min(panLimit, this.mapPanZ + dy * panScale));
         this.renderDirty = true;
@@ -3851,7 +3851,7 @@ export class EngineCore {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       if (this.overheadMapMode) {
-        const maxZoom = this.activeMapId === SNOW_MAP_ID ? 7600 : 3800;
+        const maxZoom = this.activeMapId === SNOW_MAP_ID ? 12500 : 3800;
         this.mapZoomY = Math.max(140, Math.min(maxZoom, this.mapZoomY + e.deltaY * 1.1));
         this.renderDirty = true;
         return;

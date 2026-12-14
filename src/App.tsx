@@ -60,7 +60,7 @@ import {
 } from './types/customization';
 
 /** Vehicles removed from the game (filters stale saved selections / leftover public files). */
-const REMOVED_CAR_RE = /dodge|demon|challenger|public-bmw-m4-f82/i;
+const REMOVED_CAR_RE = /dodge|demon|challenger|public-bmw-m4-f82|lamborghini|aventador|svj/i;
 
 const GITHUB_CAR_OPTIONS: CarOption[] = GITHUB_CARS.map((g) => ({
   id: g.id,
@@ -134,7 +134,7 @@ export function App(): React.ReactElement {
   const initialCars: CarOption[] = [
     ...GITHUB_CAR_OPTIONS,
     ...discoverPublicCars()
-      .filter((c) => !/bmw_m4_f82\.glb$/i.test(c.url) && !/lamborghini_aventador_svj_roadster\.gltf(\.part\d+)?$/i.test(c.url) && !REMOVED_CAR_RE.test(c.url))
+      .filter((c) => !/bmw_m4_f82\.glb$/i.test(c.url) && !REMOVED_CAR_RE.test(c.url))
       .map((c) => ({ id: c.id, name: c.name, url: c.url, bytes: c.bytes })),
   ];
   const [carOptions, setCarOptions] = useState<CarOption[]>(initialCars);
