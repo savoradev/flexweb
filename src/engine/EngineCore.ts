@@ -1,6 +1,6 @@
 import {
   ACESFilmicToneMapping, BackSide, BufferAttribute, BufferGeometry, CanvasTexture, CircleGeometry, Color, CubeCamera, CylinderGeometry, DirectionalLight, DoubleSide, FogExp2,
-  Group, HemisphereLight, LinearMipmapLinearFilter, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, NoToneMapping, Object3D,
+  Group, HemisphereLight, HalfFloatType, LinearFilter, LineBasicMaterial, LineSegments, Matrix4, Mesh, MeshBasicMaterial, MeshStandardMaterial, NoToneMapping, Object3D,
   PCFSoftShadowMap, PerspectiveCamera, PlaneGeometry, PMREMGenerator, PointLight, Quaternion, Raycaster, Scene, ShaderMaterial, SphereGeometry, SRGBColorSpace,
   Texture, TorusGeometry, Vector2, Vector3, WebGLCubeRenderTarget, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
@@ -208,10 +208,11 @@ export class EngineCore {
   private readonly pmrem: PMREMGenerator;
   private readonly studioEnvRT: WebGLRenderTarget;
   private readonly dayEnvRT: WebGLRenderTarget;
+  private readonly snowDayEnvRT: WebGLRenderTarget;
   private readonly nightEnvRT: WebGLRenderTarget;
   private readonly cubeRT: WebGLCubeRenderTarget;
   private readonly cubeCamera: CubeCamera;
-  private envRT: WebGLRenderTarget | null = null;
+  private envRT: WebGLCubeRenderTarget | null = null;
   readonly sound = new SoundEngine();
   private reflFrameCounter = 0;
   private reflectionQuality: 'off' | 'low' | 'high' = 'low';
@@ -464,6 +465,14 @@ export class EngineCore {
           }
           return v;
         }
+        // Detail layer only (30% weight): 2 octaves are visually equivalent
+        // and save a quarter of the sky fragment cost.
+        float fbm2(vec2 p) {
+          float v = 0.52 * noise(p);
+          p = mat2(0.80, -0.60, 0.60, 0.80) * p * 2.03 + vec2(3.7, 1.9);
+          v += 0.26 * noise(p);
+          return v / 0.78;
+        }
         void main() {
           vec3 d = normalize(vDir);
           float y = clamp(d.y, 0.0, 1.0);
@@ -506,7 +515,7 @@ export class EngineCore {
             float windBoost = 1.0 + r * 1.6;
             vec2 wind = vec2(uTime * 0.010 * windBoost, uTime * 0.004 * windBoost);
             float c1 = fbm(uv + wind);
-            float c2 = fbm(uv * 1.95 - wind * 0.55 + 4.2);
+            float c2 = fbm2(uv * 1.95 - wind * 0.55 + 4.2);
             float rawC = c1 * 0.70 + c2 * 0.30;
             float lo = mix(0.41, 0.20, r);
             float hi = mix(0.73, 0.64, r);
@@ -532,20 +541,27 @@ export class EngineCore {
     });
     this.skyDome = new Mesh(new SphereGeometry(3000, 24, 16), skyMat);
     this.skyDome.frustumCulled = false;
+    // Drawn last among opaque: depth test early-z-rejects sky pixels hidden
+    // behind terrain/car instead of shading clouds full-screen then
+    // overdrawing them. Final image identical.
+    this.skyDome.renderOrder = 999;
     this.scene.add(this.skyDome);
 
     this.pmrem = new PMREMGenerator(this.renderer);
     this.pmrem.compileCubemapShader();
     this.studioEnvRT = this.pmrem.fromScene(new RoomEnvironment(), 0.04);
     this.dayEnvRT = this.bakeLightingEnv('day');
+    this.snowDayEnvRT = this.bakeLightingEnv('snow');
     this.nightEnvRT = this.bakeLightingEnv('night');
     this.scene.environment = this.dayEnvRT.texture;
-    this.scene.environmentIntensity = 1.05;
+    this.scene.environmentIntensity = 1.0;
 
     const cubeRes = this.constrained ? 128 : 256;
     this.cubeRT = new WebGLCubeRenderTarget(cubeRes, {
-      generateMipmaps: true,
-      minFilter: LinearMipmapLinearFilter,
+      type: HalfFloatType,
+      generateMipmaps: false,
+      minFilter: LinearFilter,
+      stencilBuffer: false,
     });
     // Far plane (3200) exceeds skyDome radius (3000) so clouds & sky are captured in real-time reflections
     this.cubeCamera = new CubeCamera(0.45, 3200, this.cubeRT);
@@ -698,7 +714,7 @@ export class EngineCore {
    * Pre-bakes a lightweight procedural PMREM environment map once at startup (zero per-frame allocations)
    * so metallic paint, glass, and chrome reflect authentic outdoor Daylight or Night lightformers.
    */
-  private bakeLightingEnv(mode: 'day' | 'night'): WebGLRenderTarget {
+  private bakeLightingEnv(mode: 'day' | 'snow' | 'night'): WebGLRenderTarget {
     const envScene = new Scene();
     const disposables: { dispose: () => void }[] = [];
     const track = <T extends { dispose: () => void }>(item: T): T => {
@@ -707,15 +723,16 @@ export class EngineCore {
     };
 
     const isNight = mode === 'night';
+    const isSnow = mode === 'snow';
     const domeGeo = track(new SphereGeometry(24, 24, 16));
     const domeMat = track(
       new ShaderMaterial({
         side: BackSide,
         depthWrite: false,
         uniforms: {
-          uTop: { value: new Color(isNight ? 0x162652 : 0x26549c) },
-          uHorizon: { value: new Color(isNight ? 0x2c4478 : 0xf0d8be) },
-          uGround: { value: new Color(isNight ? 0x1e2840 : 0x2d3238) },
+          uTop: { value: new Color(isNight ? 0x162652 : isSnow ? 0x2d5f9e : 0x26549c) },
+          uHorizon: { value: new Color(isNight ? 0x2c4478 : isSnow ? 0xe8f2fb : 0xf0d8be) },
+          uGround: { value: new Color(isNight ? 0x1e2840 : isSnow ? 0xdcebf7 : 0x2d3238) },
         },
         vertexShader: `
           varying vec3 vPos;
@@ -812,6 +829,20 @@ export class EngineCore {
         envScene.add(cm);
       }
 
+      if (isSnow) {
+        // Dark alpine silhouettes low on the horizon: side panels pick up a
+        // recognisable mountain band above the bright snow bounce.
+        const mtnGeo = track(new PlaneGeometry(11, 3.2));
+        const mtnMat = track(new MeshBasicMaterial({ color: new Color(0x39506b).multiplyScalar(0.9), side: BackSide, toneMapped: false }));
+        for (let i = 0; i < 6; i++) {
+          const a = (i / 6) * Math.PI * 2 + 0.35;
+          const mm = new Mesh(mtnGeo, mtnMat);
+          mm.position.set(Math.cos(a) * 20, 2.4, Math.sin(a) * 20);
+          mm.lookAt(0, 2.4, 0);
+          mm.rotateY(Math.PI);
+          envScene.add(mm);
+        }
+      }
       // Crisp bright horizon line ring (clean horizon reflection across doors & side panels, above dark ground)
       const horizGeo = track(new PlaneGeometry(9.5, 0.9));
       const horizMat = track(
@@ -831,15 +862,17 @@ export class EngineCore {
       }
     }
 
-    // 512 cube (256 on constrained devices) with minimal pre-blur for sharp mirror-level reflections
-    const rt = this.pmrem.fromScene(envScene, 0.01, 0.1, 100, { size: this.constrained ? 256 : 512 });
+    // 256 cube is plenty for clearcoat roughness >= 0.05 and quarters the
+    // VRAM of the old 512 bakes; sigma 0.04 softens lightformer edges so
+    // reflections glide instead of shimmering on deformed panels.
+    const rt = this.pmrem.fromScene(envScene, 0.04, 0.1, 100, { size: 256 });
     for (let i = 0; i < disposables.length; i++) disposables[i].dispose();
     return rt;
   }
 
   private getActiveFallbackEnv(): WebGLRenderTarget {
     if (this.nightFactor >= 0.5) return this.nightEnvRT;
-    return this.dayEnvRT;
+    return this.activeMapId === SNOW_MAP_ID ? this.snowDayEnvRT : this.dayEnvRT;
   }
 
   /** Switch between Day and Night Mode (smoothly transitions sky, lighting, PMREM env & fog; auto-enables headlights). */
@@ -858,10 +891,10 @@ export class EngineCore {
       if (this.reflectionQuality === 'off') {
         this.scene.environment = null;
         this.scene.environmentIntensity = 0;
-      } else if (this.reflectionQuality === 'low' && this.envRT) {
+      } else if (this.reflectionQuality === 'high' && this.envRT) {
         this.scene.environment = this.envRT.texture;
       } else {
-        this.scene.environment = (night ? this.nightEnvRT : this.dayEnvRT).texture;
+        this.scene.environment = this.getActiveFallbackEnv().texture;
       }
     }
     this.renderDirty = true;
@@ -923,15 +956,16 @@ export class EngineCore {
     // ACESFilmic exposure 0.80 daylight for deep contrast, no glare; rich cobalt-blue night
     this.renderer.toneMappingExposure = (0.80 - r * 0.06 - f * 0.04) * (1 - n) + (0.94 - f * 0.04) * n;
 
-    // Scale environment reflection strength: 'off' = truly OFF (no envMap), 'high' = crisp 512 studio/sky PMREM, 'low' = live CubeCamera PMREM
+    // Reflection quality: 'off' = none, 'low' = pre-baked PMREM (fast,
+    // zero per-frame cost), 'high' = live CubeCamera PMREM of the arena.
     if (!this.showroomMode) {
       if (this.reflectionQuality === 'off') {
         this.scene.environment = null;
         this.scene.environmentIntensity = 0;
       } else {
-        const reflBoost = this.reflectionQuality === 'high' ? 1.08 : 1.18;
-        this.scene.environmentIntensity = ((reflBoost - r * 0.08) * (1 - n) + (0.58 - r * 0.10) * n + flash * 0.35);
-        const targetEnv = (this.reflectionQuality === 'low' && this.envRT
+        const reflBoost = this.reflectionQuality === 'high' ? 1.05 : 1.0;
+        this.scene.environmentIntensity = ((reflBoost - r * 0.08) * (1 - n) + (0.50 - r * 0.10) * n + flash * 0.35);
+        const targetEnv = (this.reflectionQuality === 'high' && this.envRT
           ? this.envRT
           : this.getActiveFallbackEnv()).texture;
         if (this.scene.environment !== targetEnv) {
@@ -1222,22 +1256,22 @@ export class EngineCore {
       }
     }
 
-    // Throttled CubeCamera -> PMREM reflections:
-    // - On mobile phones in Low mode: bake once per spawn (0 ms/frame while driving!)
-    // - On desktop: update at most once every 90/180 frames AND only if the car moved > 12m or rain changed
+    // Live CubeCamera -> PMREM reflections (High quality only; Low uses the
+    // pre-baked PMREM at zero per-frame cost):
+    // - Update at most once every 180 frames AND only if the car moved > 20m or rain changed
     // - Always disable shadowMap during cubeCamera.update() so it NEVER consumes shadowMap.needsUpdate while the car is hidden!
     const FRefl = this.vehicle.getFrame();
     const reflDistSq = Number.isNaN(this.lastReflX)
       ? 1e9
       : (FRefl[0] - this.lastReflX) * (FRefl[0] - this.lastReflX) + (FRefl[2] - this.lastReflZ) * (FRefl[2] - this.lastReflZ);
     const reflWeatherChanged = Math.abs(this.rain.intensity - this.lastReflRain) > 0.08;
-    // Only run live CubeCamera capture in 'low' mode ('high' uses crisp 512 PMREM at 0 ms/frame; 'off' disables reflections)
+    // Only run live CubeCamera capture in 'high' mode
     const shouldUpdateRefl =
       !this.showroomMode &&
-      this.reflectionQuality === 'low' &&
+      this.reflectionQuality === 'high' &&
       (!this.mobileReflBaked ||
-        ((this.reflFrameCounter++ % (this.isMobilePhone ? 240 : 90)) === 0 &&
-          (reflDistSq > (this.isMobilePhone ? 225 : 144) || reflWeatherChanged)));
+        ((this.reflFrameCounter++ % (this.isMobilePhone ? 300 : 180)) === 0 &&
+          (reflDistSq > (this.isMobilePhone ? 625 : 400) || reflWeatherChanged)));
 
     if (shouldUpdateRefl) {
       this.mobileReflBaked = true;
@@ -1247,6 +1281,10 @@ export class EngineCore {
       this.cubeCamera.position.set(FRefl[0], FRefl[1] + 0.95, FRefl[2]);
       this.skyDome.position.copy(this.cubeCamera.position);
       const prevVis = this.vehicle.root.visible;
+      const prevGlassVis = this.vehicle.glass.mesh.visible;
+      const prevFluidsVis = this.vehicle.fluids.group.visible;
+      const prevRainVis = this.rain.group.visible;
+      const prevEnvIntensity = this.scene.environmentIntensity;
       const prevLat = this.latticeLines ? this.latticeLines.visible : false;
       const prevBlob = this.blobShadow ? this.blobShadow.visible : false;
       const prevShadowEnabled = this.renderer.shadowMap.enabled;
@@ -1254,6 +1292,16 @@ export class EngineCore {
       const prevToneMapping = this.renderer.toneMapping;
 
       this.vehicle.root.visible = false;
+      this.vehicle.glass.mesh.visible = false;
+      this.vehicle.fluids.group.visible = false;
+      this.rain.group.visible = false;
+      for (let i = 0; i < this.extraVehicles.length; i++) {
+        this.extraVehicles[i].vehicle.root.visible = false;
+        this.extraVehicles[i].vehicle.glass.mesh.visible = false;
+      }
+      // Uniform-only: arena materials must not reflect the previous env
+      // into the new capture (feedback / stale day-night colour).
+      this.scene.environmentIntensity = 0;
       if (this.latticeLines) this.latticeLines.visible = false;
       if (this.blobShadow) this.blobShadow.visible = false;
       this.renderer.shadowMap.enabled = false;
@@ -1267,13 +1315,20 @@ export class EngineCore {
       this.renderer.shadowMap.enabled = prevShadowEnabled;
       this.renderer.shadowMap.needsUpdate = prevShadowNeeds;
       this.vehicle.root.visible = prevVis;
+      this.vehicle.glass.mesh.visible = prevGlassVis;
+      this.vehicle.fluids.group.visible = prevFluidsVis;
+      this.rain.group.visible = prevRainVis;
+      for (let i = 0; i < this.extraVehicles.length; i++) {
+        this.extraVehicles[i].vehicle.root.visible = true;
+        this.extraVehicles[i].vehicle.glass.mesh.visible = true;
+      }
+      this.scene.environmentIntensity = prevEnvIntensity;
       if (this.latticeLines) this.latticeLines.visible = prevLat;
       if (this.blobShadow) this.blobShadow.visible = prevBlob;
 
-      const nextEnv = this.pmrem.fromCubemap(this.cubeRT.texture);
-      this.scene.environment = nextEnv.texture;
-      if (this.envRT) this.envRT.dispose();
-      this.envRT = nextEnv;
+      // Reuse the PMREM target: no GPU allocation/disposal per capture.
+      this.envRT = this.pmrem.fromCubemap(this.cubeRT.texture, this.envRT ?? undefined);
+      this.scene.environment = this.envRT.texture;
     }
 
     // Update active map dynamic features (e.g. Alpine Snow Valley real-time snow clearing under tires & snowfall)
@@ -1335,7 +1390,7 @@ export class EngineCore {
     const statsInterval = this.replay.active ? 0.066 : 0.10;
     if (this.onStats && this.statsTimer >= statsInterval) {
       this.statsTimer = 0;
-      this.onStats(this.collectStats());
+      this.onStats(this.collectStats(liveTel));
     }
   }
 
@@ -1667,7 +1722,7 @@ export class EngineCore {
       this.scene.fog = null;
       if (this.scene.background instanceof Color) this.scene.background.copy(this.showroomBgCol);
       this.scene.environment = this.studioEnvRT.texture;
-      this.scene.environmentIntensity = 1.15;
+      this.scene.environmentIntensity = 0.95;
       this.skyDome.visible = false;
       if (this.blobShadow) this.blobShadow.visible = false;
       if (this.latticeLines) this.latticeLines.visible = false;
@@ -1675,11 +1730,11 @@ export class EngineCore {
       this.vehicle.root.visible = true;
       this.vehicle.glass.mesh.visible = true;
 
-      this.dirLight.intensity = 2.05;
+      this.dirLight.intensity = 1.70;
       this.dirLight.color.setHex(0xfff7ed);
-      this.hemiLight.intensity = 0.78;
+      this.hemiLight.intensity = 0.50;
       this.hemiLight.color.setHex(0xdbeafe);
-      this.renderer.toneMappingExposure = 1.08;
+      this.renderer.toneMappingExposure = 0.95;
       this.dirLight.shadow.camera.left = -4.4;
       this.dirLight.shadow.camera.right = 4.4;
       this.dirLight.shadow.camera.top = 4.4;
@@ -1716,7 +1771,7 @@ export class EngineCore {
       if (this.reflectionQuality === 'off') {
         this.scene.environment = null;
         this.scene.environmentIntensity = 0;
-      } else if (this.reflectionQuality === 'low' && this.envRT) {
+      } else if (this.reflectionQuality === 'high' && this.envRT) {
         this.scene.environment = this.envRT.texture;
       } else {
         this.scene.environment = this.getActiveFallbackEnv().texture;
@@ -2149,9 +2204,9 @@ export class EngineCore {
     this.vehicle.solver.substeps = this.loop.maxSubstepsPerFrame;
     this.vehicle.deformer.lowQualityNormals = isLowPerf;
 
-    // 5. Graphics: Reflections ('off' = disabled, 'high' = crisp 512 pre-baked PMREM, 'low' = live CubeCamera PMREM)
+    // 5. Graphics: Reflections ('off' = disabled, 'low' = pre-baked PMREM fast, 'high' = live CubeCamera PMREM)
     this.reflectionQuality = s.reflectionQuality;
-    if (s.reflectionQuality === 'low') {
+    if (s.reflectionQuality === 'high') {
       this.mobileReflBaked = false;
     }
     this.applyLightingMood(this.rain.intensity);
@@ -2283,7 +2338,7 @@ export class EngineCore {
     if (this.onStats) this.onStats(this.collectStats());
   }
 
-  collectStats(): EngineStats {
+  collectStats(tel?: VehicleTelemetry): EngineStats {
     return {
       fps: this.loop.fps,
       frameMs: this.loop.frameMs,
@@ -2298,7 +2353,7 @@ export class EngineCore {
       soundEnabled: this.sound.isEnabled(),
       bodyOpacity: this.bodyOpacity,
       activeCarId: this.activeCarId,
-      telemetry: this.vehicle.updateTelemetry(),
+      telemetry: tel ?? this.vehicle.updateTelemetry(),
       replay: this.replay.getUIState(),
     };
   }
@@ -4287,6 +4342,7 @@ export class EngineCore {
     this.cubeRT.dispose();
     this.studioEnvRT.dispose();
     this.dayEnvRT.dispose();
+    this.snowDayEnvRT.dispose();
     this.nightEnvRT.dispose();
     this.envRT?.dispose();
     this.pmrem.dispose();

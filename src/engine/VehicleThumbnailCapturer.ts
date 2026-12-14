@@ -9,6 +9,7 @@ import {
   Material,
   Mesh,
   MeshStandardMaterial,
+  PMREMGenerator,
   Object3D,
   PerspectiveCamera,
   Scene,
@@ -17,6 +18,8 @@ import {
   Vector3,
   WebGLRenderer,
 } from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { applyPaintFinish } from './PaintMaterial';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type { CarOption } from './EngineCore';
@@ -28,7 +31,7 @@ import { getDefaultPaintHex, loadVehicleCustomization } from '../types/customiza
 // thumbnail is only reused while the car's saved/stock paint still
 // matches — the old paint-blind cache kept showing a violet P1 in the
 // garage after the Papaya Orange migration had fixed the actual car.
-const SESSION_CACHE_KEY = 'flexweb_vehicle_thumbs_v4';
+const SESSION_CACHE_KEY = 'flexweb_vehicle_thumbs_v5';
 // Hard cap per car: a thumbnail must never sit on "RENDERING 3D…" for
 // minutes. On timeout/failure a clean placeholder is shown instead.
 const CAPTURE_TIMEOUT_MS = 20000;
@@ -36,7 +39,10 @@ interface ThumbEntry { dataUrl: string; paintHex: string }
 const memCache = new Map<string, ThumbEntry>();
 
 function currentPaintHex(car: CarOption): string {
-  return loadVehicleCustomization(car.id, getDefaultPaintHex(car)).paint.colorHex.toLowerCase();
+  const paint = loadVehicleCustomization(car.id, getDefaultPaintHex(car)).paint;
+  // Cache signature includes finish parameters: same hex with a different
+  // finish/roughness/clearcoat must not reuse a stale thumbnail.
+  return `${paint.colorHex.toLowerCase()}|${paint.finish}|${paint.roughness}|${paint.clearcoat}|${paint.pearlHex ?? ''}`;
 }
 function cachedThumbFor(car: CarOption): string | undefined {
   const entry = memCache.get(car.id);
@@ -258,7 +264,8 @@ function hideOutlierMeshes(model: Object3D): void {
  * no crash damage can leak into the capture.
  */
 function applyPaintTint(model: Object3D, car: CarOption): void {
-  const paintHex = loadVehicleCustomization(car.id, getDefaultPaintHex(car)).paint.colorHex;
+  const paint = loadVehicleCustomization(car.id, getDefaultPaintHex(car)).paint;
+  const paintHex = paint.colorHex;
   const seen = new Set<Material>();
   model.traverse((obj) => {
     const mesh = obj as Mesh;
@@ -274,13 +281,7 @@ function applyPaintTint(model: Object3D, car: CarOption): void {
         sm.map = null;
         sm.transparent = false;
         sm.opacity = 1.0;
-        // The thumbnail scene has no environment map: the model's stock
-        // metalness (~0.9 on the P1's violet Carpaint) suppresses diffuse
-        // light and the tint renders dark violet/copper instead of the
-        // actual paint. Car-paint metalness renders the hue faithfully.
-        sm.metalness = 0.25;
-        sm.roughness = 0.32;
-        sm.needsUpdate = true;
+        applyPaintFinish(sm, paint);
       }
     }
     // M4 Competition rear trunk panel ships black; match the in-game fix.
@@ -292,9 +293,7 @@ function applyPaintTint(model: Object3D, car: CarOption): void {
         clone.map = null;
         clone.transparent = false;
         clone.opacity = 1.0;
-        clone.metalness = 0.25;
-        clone.roughness = 0.32;
-        clone.needsUpdate = true;
+        applyPaintFinish(clone, paint);
         mesh.material = clone;
       }
     }
@@ -349,6 +348,7 @@ export function captureMissingVehicleThumbnails(
     let renderer: WebGLRenderer | null = null;
     let floorGeo: CircleGeometry | null = null;
     let floorMat: MeshStandardMaterial | null = null;
+    let thumbEnvRT: { dispose: () => void } | null = null;
 
     try {
       renderer = new WebGLRenderer({
@@ -361,10 +361,18 @@ export function captureMissingVehicleThumbnails(
       renderer.setSize(width, height, false);
       renderer.outputColorSpace = SRGBColorSpace;
       renderer.toneMapping = ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.35;
+      renderer.toneMappingExposure = 1.0;
 
       const scene = new Scene();
       scene.background = new Color(0x0b0d12);
+      // Real environment reflections, same family as the game/showroom:
+      // without it chrome/glass/trim render black and paint looks flat.
+      const pmrem = new PMREMGenerator(renderer);
+      const envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      thumbEnvRT = envRT;
+      scene.environment = envRT.texture;
+      scene.environmentIntensity = 0.9;
+      pmrem.dispose();
 
       // Subtle dark showroom floor
       floorGeo = new CircleGeometry(14, 40);
@@ -379,18 +387,18 @@ export function captureMissingVehicleThumbnails(
       scene.add(floor);
 
       // Clean 4-point studio lighting (fast, zero PMREM shader stalls)
-      const hemi = new HemisphereLight(0xf1f5f9, 0x1e222b, 1.45);
+      const hemi = new HemisphereLight(0xf1f5f9, 0x1e222b, 0.5);
       scene.add(hemi);
 
-      const keyLight = new DirectionalLight(0xffffff, 2.6);
+      const keyLight = new DirectionalLight(0xffffff, 1.6);
       keyLight.position.set(5.5, 7.0, 6.0);
       scene.add(keyLight);
 
-      const fillLight = new DirectionalLight(0xdbeafe, 1.15);
+      const fillLight = new DirectionalLight(0xdbeafe, 0.6);
       fillLight.position.set(-5.0, 4.0, 4.5);
       scene.add(fillLight);
 
-      const rimLight = new DirectionalLight(0xf59e0b, 1.35);
+      const rimLight = new DirectionalLight(0xdbeafe, 0.7);
       rimLight.position.set(-5.5, 3.5, -5.5);
       scene.add(rimLight);
 
@@ -496,7 +504,8 @@ export function captureMissingVehicleThumbnails(
     } finally {
       if (floorGeo) floorGeo.dispose();
       if (floorMat) floorMat.dispose();
-      if (renderer) renderer.dispose();
+      if (thumbEnvRT) thumbEnvRT.dispose();
+      if (renderer) { renderer.dispose(); renderer.forceContextLoss(); }
       listeners.clear();
       activeBatch = null;
     }

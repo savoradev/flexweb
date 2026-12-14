@@ -27,6 +27,7 @@ import {
   SoftBodySolver, SolverBuildBeam, SolverBuildColtri, SolverBuildNode, SubstepForceProvider, Zone,
   SURFACE_FX_GENERIC, SURFACE_FX_SNOW, SURFACE_FX_ICE, SURFACE_FX_DIRT,
 } from './SoftBodySolver';
+import { applyPaintFinish } from './PaintMaterial';
 import { GlassShatterSystem } from './GlassShatterSystem';
 import { FluidEmitFrame, FluidLeakSystem, SURFACE_SPRAY_COLORS } from './FluidLeakSystem';
 import { REPLAY_WHEEL_STRIDE } from './ReplayRecorder';
@@ -1769,8 +1770,6 @@ export class SoftBodyVehicle implements SubstepForceProvider {
       }
     }
 
-    const userRough = Math.max(0.04, Math.min(0.92, paint.roughness));
-    const userCoat = Math.max(0, Math.min(1, paint.clearcoat));
     for (let i = 0; i < paintMats.length; i++) {
       const sm = paintMats[i];
       if (sm.userData.__origMap === undefined) {
@@ -1789,68 +1788,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
         sm.userData.__baseColor = hasLivery && liveryTex ? 0xffffff : parseInt(paint.colorHex.replace('#', ''), 16);
       }
 
-      const phys = sm as MeshPhysicalMaterial;
-      if (phys.isMeshPhysicalMaterial) {
-        phys.iridescence = 0;
-        phys.sheen = 0;
-      }
-      switch (paint.finish) {
-        case 'gloss':
-          sm.metalness = 0.22;
-          sm.roughness = 0.16;
-          sm.envMapIntensity = 1.45;
-          if (phys.isMeshPhysicalMaterial) {
-            phys.clearcoat = 1.0;
-            phys.clearcoatRoughness = 0.03;
-          }
-          break;
-        case 'matte':
-          sm.metalness = 0.14;
-          sm.roughness = Math.max(0.62, Math.max(userRough, 0.72));
-          sm.envMapIntensity = 0.85;
-          if (phys.isMeshPhysicalMaterial) {
-            phys.clearcoat = Math.min(0.15, userCoat * 0.2);
-            phys.clearcoatRoughness = 0.65;
-          }
-          break;
-        case 'satin':
-          sm.metalness = 0.52;
-          sm.roughness = Math.max(0.28, Math.min(0.55, userRough * 0.65 + 0.22));
-          sm.envMapIntensity = 1.35;
-          if (phys.isMeshPhysicalMaterial) {
-            phys.clearcoat = userCoat * 0.42;
-            phys.clearcoatRoughness = 0.24;
-          }
-          break;
-        case 'pearlescent':
-          sm.metalness = 0.68;
-          sm.roughness = Math.max(0.06, Math.min(0.38, userRough));
-          sm.envMapIntensity = 1.95;
-          if (phys.isMeshPhysicalMaterial) {
-            phys.clearcoat = Math.max(0.7, userCoat);
-            phys.clearcoatRoughness = 0.04;
-            phys.iridescence = 0.85;
-            phys.iridescenceIOR = 1.42;
-            phys.sheen = 0.55;
-            phys.sheenRoughness = 0.34;
-            phys.sheenColor.set(paint.pearlHex || '#f59e0b');
-          }
-          break;
-        case 'metallic':
-        default:
-          // Car paint is flake in clearcoat, not bare metal: at metalness
-          // 0.74 saturated colours (Papaya Orange) rendered copper-brown
-          // under warm sun. 0.38 keeps the flake sparkle and the hue.
-          sm.metalness = 0.38;
-          sm.roughness = 0.20;
-          sm.envMapIntensity = 1.25;
-          if (phys.isMeshPhysicalMaterial) {
-            phys.clearcoat = 1.0;
-            phys.clearcoatRoughness = 0.03;
-          }
-          break;
-      }
-      sm.needsUpdate = true;
+      applyPaintFinish(sm, paint);
     }
   }
 
@@ -5831,6 +5769,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     const hlBeamDist = 58 + nf * 20;
     this.headlightL.intensity = hlLActive ? hlBeamIntensity : 0;
     this.headlightR.intensity = hlRActive ? hlBeamIntensity : 0;
+    // Zero-intensity lights still cost a per-fragment evaluation in every
+    // lit material; removing them from the light list in daytime is
+    // image-identical (one program variant swap when toggled).
+    this.headlightL.visible = hlLActive;
+    this.headlightR.visible = hlRActive;
     this.headlightL.distance = hlBeamDist;
     this.headlightR.distance = hlBeamDist;
     const anyHeadlightActive = hlLActive || hlRActive;
@@ -5881,6 +5824,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     // Clamped to 0.4–0.8 so the red pool stays local to the lens (no bodywork/ground bleed)
     const tailLightBase = absFlash ? 0.8 : brakeLit ? 0.65 : runningOn ? 0.4 : 0;
     this.rearBounceLight.intensity = tailLightBase > 0 ? Math.min(0.8, tailLightBase * (1 + this.wetness * 0.15 + nf * 0.1)) : 0;
+    this.rearBounceLight.visible = tailLightBase > 0;
     const showTailHalo = runningOn || brakeLit || absFlash;
     this.tailHaloL.visible = showTailHalo;
     this.tailHaloR.visible = showTailHalo;
@@ -7222,12 +7166,12 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
           m4TrunkPaintMat = new MeshPhysicalMaterial({
             name: 'M4_2024_paint',
             color: overridePaint ?? defaultPaint,
-            metalness: 0.38,
-            roughness: 0.20,
+            metalness: 0.25,
+            roughness: 0.36,
             clearcoat: 1.0,
-            clearcoatRoughness: 0.03,
-            reflectivity: 1.0,
-            envMapIntensity: 1.45,
+            clearcoatRoughness: 0.05,
+            ior: 1.5,
+            specularIntensity: 1.0,
             side: DoubleSide,
           });
           paintMaterials.push(m4TrunkPaintMat);
@@ -7441,12 +7385,12 @@ export function fitGLBToVehicleSource(root: Object3D, name: string, paintColor?:
           roughnessMap: sm.roughnessMap,
           metalnessMap: sm.metalnessMap,
           aoMap: sm.aoMap,
-          metalness: 0.38,
-          roughness: 0.20,
+          metalness: 0.25,
+          roughness: 0.36,
           clearcoat: 1.0,
-          clearcoatRoughness: 0.03,
-          reflectivity: 1.0,
-          envMapIntensity: 1.45,
+          clearcoatRoughness: 0.05,
+          ior: 1.5,
+          specularIntensity: 1.0,
           side: sm.side,
           transparent: false,
           opacity: 1.0,

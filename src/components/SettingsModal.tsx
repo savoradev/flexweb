@@ -406,7 +406,7 @@ export function SettingsModal({
                         className={`btn ${settings.shadowQuality === q ? 'active' : ''}`}
                         onClick={() => patch('shadowQuality', q)}
                       >
-                        {q === 'off' ? 'Off' : q === 'low' ? 'Low' : 'High'}
+                        {q === 'off' ? 'Off' : q === 'low' ? 'Fast' : 'Live'}
                       </button>
                     ))}
                   </div>
@@ -414,8 +414,8 @@ export function SettingsModal({
 
                 <div className="bng-setting-row">
                   <div>
-                    <strong>Real-Time Reflections (CubeCamera)</strong>
-                    <span>Dynamic sky and arena reflections on car paint &amp; glass</span>
+                    <strong>Reflections</strong>
+                    <span>Fast = pre-baked sky/snow reflections, Live = real-time arena reflections on paint &amp; glass</span>
                   </div>
                   <div className="bng-seg-group">
                     {(['off', 'low', 'high'] as ReflectionQuality[]).map((q) => (
@@ -425,7 +425,7 @@ export function SettingsModal({
                         className={`btn ${settings.reflectionQuality === q ? 'active' : ''}`}
                         onClick={() => patch('reflectionQuality', q)}
                       >
-                        {q === 'off' ? 'Off' : q === 'low' ? 'Low' : 'High'}
+                        {q === 'off' ? 'Off' : q === 'low' ? 'Fast' : 'Live'}
                       </button>
                     ))}
                   </div>

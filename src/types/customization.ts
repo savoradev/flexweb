@@ -437,7 +437,7 @@ export function createDefaultCustomization(defaultHex = '#8e969d'): VehicleCusto
       colorHex: defaultHex,
       finish: 'metallic',
       clearcoat: 1.0,
-      roughness: 0.14,
+      roughness: 0.36,
       pearlHex: '#f59e0b',
     },
     livery: {

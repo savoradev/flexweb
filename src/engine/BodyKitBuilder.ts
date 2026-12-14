@@ -14,6 +14,7 @@ import {
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { CarProfile } from './CarProfile';
 import { DeformGroup, type CarPart } from './ProceduralCar';
+import { applyPaintFinish } from './PaintMaterial';
 import { getCarbonFiberTextures } from './ProceduralTextures';
 import type { AeroConfig, PaintConfig } from '../types/customization';
 
@@ -911,49 +912,7 @@ function buildSpoilerGeometry(
 
 function applyPaintToMaterial(mat: MeshPhysicalMaterial, paint: PaintConfig): void {
   mat.color.set(paint.colorHex);
-  const r = Math.max(0.04, Math.min(0.92, paint.roughness));
-  const c = Math.max(0, Math.min(1, paint.clearcoat));
-  mat.iridescence = 0;
-  mat.sheen = 0;
-  switch (paint.finish) {
-    case 'gloss':
-      mat.metalness = 0.22;
-      mat.roughness = 0.16;
-      mat.clearcoat = 1.0;
-      mat.clearcoatRoughness = 0.03;
-      mat.envMapIntensity = 1.45;
-      break;
-    case 'matte':
-      mat.metalness = 0.14;
-      mat.roughness = Math.max(0.62, Math.max(r, 0.72));
-      mat.clearcoat = Math.min(0.15, c * 0.2);
-      mat.clearcoatRoughness = 0.65;
-      break;
-    case 'satin':
-      mat.metalness = 0.52;
-      mat.roughness = Math.max(0.28, Math.min(0.55, r * 0.65 + 0.22));
-      mat.clearcoat = c * 0.42;
-      mat.clearcoatRoughness = 0.24;
-      break;
-    case 'pearlescent':
-      mat.metalness = 0.68;
-      mat.roughness = Math.max(0.06, Math.min(0.38, r));
-      mat.clearcoat = Math.max(0.7, c);
-      mat.clearcoatRoughness = 0.04;
-      mat.iridescence = 0.85;
-      mat.sheen = 0.55;
-      mat.sheenColor.set(paint.pearlHex || '#f59e0b');
-      break;
-    case 'metallic':
-    default:
-      mat.metalness = 0.74;
-      mat.roughness = 0.16;
-      mat.clearcoat = 1.0;
-      mat.clearcoatRoughness = 0.03;
-      mat.envMapIntensity = 1.45;
-      break;
-  }
-  mat.needsUpdate = true;
+  applyPaintFinish(mat, paint);
 }
 
 /**
@@ -999,11 +958,12 @@ export function buildAeroBodyKit(
 
   const paintedMat = new MeshPhysicalMaterial({
     color: paint.colorHex,
-    metalness: 0.74,
-    roughness: 0.14,
+    metalness: 0.25,
+    roughness: 0.36,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.045,
-    envMapIntensity: 1.85,
+    clearcoatRoughness: 0.05,
+    ior: 1.5,
+    specularIntensity: 1.0,
     side: DoubleSide,
   });
   applyPaintToMaterial(paintedMat, paint);

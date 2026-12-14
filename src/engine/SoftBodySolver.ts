@@ -244,6 +244,14 @@ export class SoftBodySolver {
   private activeCylCount = 0;
   private readonly kinVel = new Float32Array(3);
   private readonly ground: GroundSample = { h: 0, nx: 0, ny: 1, nz: 0, mu: 1 };
+  // Per-node ground sample cache: solveCollisions samples ground, then the
+  // floor clamp re-sampled every node at the same position. Reuse is exact
+  // (keyed on unchanged x/y/z) and removes ~155 groundAt calls per substep
+  // on snow, where each call is ~2 us.
+  private readonly groundCacheH: Float64Array;
+  private readonly groundCacheX: Float32Array;
+  private readonly groundCacheY: Float32Array;
+  private readonly groundCacheZ: Float32Array;
   private readonly collideBeams: Uint16Array;
   private collideBeamCount = 0;
   private readonly selfPairA: Uint16Array;
@@ -315,6 +323,9 @@ export class SoftBodySolver {
     this.boxCornersZ = P.f32(256);
     this.boxCornerY1 = P.f32(256);
     this.collideBeams = P.u16(m);
+    this.groundCacheH = new Float64Array(n);
+    this.groundCacheX = P.f32(n); this.groundCacheY = P.f32(n); this.groundCacheZ = P.f32(n);
+    this.groundCacheX.fill(Number.NaN);
 
     for (let i = 0; i < n; i++) {
       const nd = nodes[i];
@@ -579,8 +590,14 @@ export class SoftBodySolver {
       const rad = this.radius;
       for (let i = 0; i < n; i++) {
         if (invMass[i] === 0 || nodeDetached[i] !== 0) continue;
-        world.groundAt(px[i], pz[i], gs, py[i]);
-        const minY = gs.h + rad[i];
+        let gh: number;
+        if (px[i] === this.groundCacheX[i] && py[i] === this.groundCacheY[i] && pz[i] === this.groundCacheZ[i]) {
+          gh = this.groundCacheH[i];
+        } else {
+          world.groundAt(px[i], pz[i], gs, py[i]);
+          gh = gs.h;
+        }
+        const minY = gh + rad[i];
         if (py[i] < minY) {
           py[i] = minY;
           if (vy[i] < 0) vy[i] = 0;
@@ -851,6 +868,8 @@ export class SoftBodySolver {
 
       // 1. Analytical + spatial-hashed ground (ramps, spiral stunt ramp, sine waves, cobbles, stairs)
       world.groundAt(px[i], pz[i], gs, py[i]);
+      this.groundCacheH[i] = gs.h;
+      this.groundCacheX[i] = px[i]; this.groundCacheY[i] = py[i]; this.groundCacheZ[i] = pz[i];
       const dg = (py[i] - gs.h) * gs.ny - r;
       if (dg < 0) {
         const pen = Math.min(-dg, 1.4);
@@ -862,6 +881,14 @@ export class SoftBodySolver {
       for (let a = 0; a < this.activeBoxCount; a++) {
         const boxIdx = this.activeBoxes[a];
         const o = boxIdx * BOX_STRIDE;
+        // Exact AABB reject: neither the node nor its swept segment can
+        // touch the box (stored AABB at o+9..12, expanded by node radius).
+        if (
+          (px[i] < B[o + 9] - r && qx[i] < B[o + 9] - r) ||
+          (px[i] > B[o + 10] + r && qx[i] > B[o + 10] + r) ||
+          (pz[i] < B[o + 11] - r && qz[i] < B[o + 11] - r) ||
+          (pz[i] > B[o + 12] + r && qz[i] > B[o + 12] + r)
+        ) continue;
         const bcx = B[o], bcy = B[o + 1], bcz = B[o + 2];
         const c = B[o + 6], s = B[o + 7];
         const rx = px[i] - bcx, ry = py[i] - bcy, rz = pz[i] - bcz;
@@ -1323,11 +1350,13 @@ export class SoftBodySolver {
       const a = selfPairA[p];
       const b = selfPairB[p];
       if (nodeDetached[a] !== 0 || nodeDetached[b] !== 0) continue;
+      const minD2 = selfPairMinDist2[p];
       const dx = px[b] - px[a];
+      if (dx * dx >= minD2) continue;
       const dy = py[b] - py[a];
+      if (dx * dx + dy * dy >= minD2) continue;
       const dz = pz[b] - pz[a];
       const d2 = dx * dx + dy * dy + dz * dz;
-      const minD2 = selfPairMinDist2[p];
       if (d2 >= minD2 || d2 < 1e-10) continue;
 
       const wa = invMass[a];

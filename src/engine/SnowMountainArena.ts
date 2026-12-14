@@ -228,7 +228,11 @@ function segmentBestMask(
     t = t < 0 ? 0 : t > 1 ? 1 : t;
     const px = sg[0] + dx * t;
     const pz = sg[1] + dz * t;
-    const d = Math.hypot(px - x, pz - z);
+    const ddx = px - x, ddz = pz - z;
+    const d2 = ddx * ddx + ddz * ddz;
+    const dLim = Math.max(segBestDist, sg[4] + 1.4);
+    if (d2 >= dLim * dLim) continue;
+    const d = Math.sqrt(d2);
     if (d < segBestDist) { segBestDist = d; if (w === 0) { segBestX = px; segBestZ = pz; } }
     if (d < sg[4] + 1.4) {
       const m = 1 - smoothstep(sg[4] - 0.4, sg[4] + 0.9, d);
@@ -240,8 +244,14 @@ function segmentBestMask(
 
 /** Ellipse weight: 1 inside, feathered edge. */
 function ellipseMask(x: number, z: number, cx: number, cz: number, rx: number, rz: number, feather: number): number {
-  const q = Math.hypot((x - cx) / rx, (z - cz) / rz);
-  return 1 - smoothstep(1 - feather, 1 + feather * 0.4, q);
+  // Exact reject: beyond the feathered edge the mask is identically 0.
+  const lim = 1 + feather * 0.4;
+  const ex = (x - cx) / rx;
+  if (ex > lim || ex < -lim) return 0;
+  const ez = (z - cz) / rz;
+  if (ez > lim || ez < -lim) return 0;
+  const q = Math.hypot(ex, ez);
+  return 1 - smoothstep(1 - feather, lim, q);
 }
 
 /**
@@ -393,15 +403,20 @@ function sampleSnowTerrain(x: number, z: number, out: SnowSurfaceInfo): void {
 
   // 8. Alpine mountain perimeter: natural world boundary (r > 2780 m, peaks ~380 m)
   const rad = Math.hypot(x, z);
-  const ang = Math.atan2(z, x);
-  const mtnT = smoothstep(2780, 4050, rad);
-  const ridge =
-    0.72 +
-    0.26 * Math.sin(ang * 7.0 + rad * 0.004) +
-    0.14 * Math.cos(ang * 13.0 - rad * 0.003) +
-    0.08 * Math.sin(ang * 21.0) +
-    snowValueNoise(x * 0.0016 + 7.3, z * 0.0016 - 3.1) * 0.16;
-  const mtnH = mtnT * mtnT * 380.0 * ridge * (1 - wRoad * 0.92) * (1 - wPacked * 0.85);
+  // Inside the valley (the overwhelmingly common physics query) the
+  // mountain term is identically zero: skip its trig/noise entirely.
+  let mtnH = 0;
+  if (rad > 2780) {
+    const ang = Math.atan2(z, x);
+    const mtnT = smoothstep(2780, 4050, rad);
+    const ridge =
+      0.72 +
+      0.26 * Math.sin(ang * 7.0 + rad * 0.004) +
+      0.14 * Math.cos(ang * 13.0 - rad * 0.003) +
+      0.08 * Math.sin(ang * 21.0) +
+      snowValueNoise(x * 0.0016 + 7.3, z * 0.0016 - 3.1) * 0.16;
+    mtnH = mtnT * mtnT * 380.0 * ridge * (1 - wRoad * 0.92) * (1 - wPacked * 0.85);
+  }
 
   const h = valleyH + mtnH;
   const wRock = clamp01(smoothstep(55, 150, mtnH) * (1 - wRoad) * (1 - wIce));
@@ -1861,6 +1876,7 @@ ${buildSnowMaskGLSL()}`,
   };
 
   let snowTime = 0;
+  let flakeAcc = 0;
   // Camera hint for chunk distance culling (EngineCore feeds the real
   // camera, incl. Free Cam / overhead map; defaults to the chassis).
   let viewX = 0;
@@ -2042,16 +2058,22 @@ ${buildSnowMaskGLSL()}`,
     sprayPoints.visible = sprayActive;
 
     // 4. Gently drift snowfall flakes around the active vehicle (anchored to
-    // terrain height so flakes aren't underground on the glacier/village)
+    // terrain height so flakes aren't underground on the glacier/village).
+    // Half cadence with doubled dt: identical average motion, half the CPU
+    // loop and half the buffer uploads.
     snowTime += dt;
+    flakeAcc += dt;
+    if (flakeAcc < 1 / 30) return;
+    const fdt = flakeAcc;
+    flakeAcc = 0;
     sampleSnowTerrain(chassisX, chassisZ, sprayInfo);
     snowPoints.position.set(chassisX, sprayInfo.h, chassisZ);
-    const windX = Math.sin(snowTime * 0.45) * 0.85 * dt;
-    const windZ = Math.cos(snowTime * 0.32) * 0.65 * dt;
+    const windX = Math.sin(snowTime * 0.45) * 0.85 * fdt;
+    const windZ = Math.cos(snowTime * 0.32) * 0.65 * fdt;
     for (let i = 0; i < FLAKE_COUNT; i++) {
       const i3 = i * 3;
       let fx = flakePos[i3] + windX;
-      let fy = flakePos[i3 + 1] - flakeSpeed[i] * dt;
+      let fy = flakePos[i3 + 1] - flakeSpeed[i] * fdt;
       let fz = flakePos[i3 + 2] + windZ;
       if (fy < -2) fy += 28;
       if (fx > 35) fx -= 70; else if (fx < -35) fx += 70;

@@ -70,11 +70,11 @@ const RIM_THUMBS: Record<RimStyleId, string> = {
 };
 
 const FINISH_OPTIONS: { id: PaintFinish; label: string; clearcoat: number; roughness: number }[] = [
-  { id: 'gloss', label: 'Gloss', clearcoat: 1.0, roughness: 0.08 },
-  { id: 'metallic', label: 'Metallic', clearcoat: 1.0, roughness: 0.14 },
-  { id: 'satin', label: 'Satin', clearcoat: 0.42, roughness: 0.34 },
-  { id: 'matte', label: 'Matte', clearcoat: 0.05, roughness: 0.72 },
-  { id: 'pearlescent', label: 'Pearl', clearcoat: 1.0, roughness: 0.12 },
+  { id: 'gloss', label: 'Gloss', clearcoat: 1.0, roughness: 0.30 },
+  { id: 'metallic', label: 'Metallic', clearcoat: 1.0, roughness: 0.36 },
+  { id: 'satin', label: 'Satin', clearcoat: 0.35, roughness: 0.48 },
+  { id: 'matte', label: 'Matte', clearcoat: 0.0, roughness: 0.78 },
+  { id: 'pearlescent', label: 'Pearl', clearcoat: 1.0, roughness: 0.34 },
 ];
 
 const RIM_FINISH_OPTIONS: { id: RimFinish; label: string }[] = [
