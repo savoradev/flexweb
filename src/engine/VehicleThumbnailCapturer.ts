@@ -199,6 +199,14 @@ function makePlaceholderThumb(car: CarOption): string {
 async function loadModelScene(car: CarOption, srcUrl: string, loader: GLTFLoader): Promise<Object3D> {
   const res = await fetch(srcUrl);
   if (!res.ok) throw new Error(`HTTP ${res.status} fetching ${srcUrl}`);
+  if (/\.part1(\?|$)/i.test(srcUrl)) {
+    const part2Url = srcUrl.replace(/\.part1/i, '.part2');
+    const res2 = await fetch(part2Url);
+    if (!res2.ok) throw new Error(`HTTP ${res2.status} fetching ${part2Url}`);
+    const text = (await res.text()) + (await res2.text());
+    const gltf = await loader.parseAsync(text, '/models/');
+    return gltf.scene;
+  }
   const bytes = new Uint8Array(await res.arrayBuffer());
   if (bytes.byteLength < 12) throw new Error(`Empty model response for ${car.name}`);
   if (bytes[0] === 0x50 && bytes[1] === 0x4b) {

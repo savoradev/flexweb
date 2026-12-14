@@ -134,7 +134,7 @@ export function App(): React.ReactElement {
   const initialCars: CarOption[] = [
     ...GITHUB_CAR_OPTIONS,
     ...discoverPublicCars()
-      .filter((c) => !/bmw_m4_f82\.glb$/i.test(c.url) && !/lamborghini_aventador_svj_roadster\.gltf$/i.test(c.url) && !REMOVED_CAR_RE.test(c.url))
+      .filter((c) => !/bmw_m4_f82\.glb$/i.test(c.url) && !/lamborghini_aventador_svj_roadster\.gltf(\.part\d+)?$/i.test(c.url) && !REMOVED_CAR_RE.test(c.url))
       .map((c) => ({ id: c.id, name: c.name, url: c.url, bytes: c.bytes })),
   ];
   const [carOptions, setCarOptions] = useState<CarOption[]>(initialCars);
