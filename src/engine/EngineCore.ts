@@ -2716,7 +2716,11 @@ export class EngineCore {
       Math.abs(snapY - this.lastShadowY) > 1e-4 ||
       Math.abs(snapZ - this.lastShadowZ) > 1e-4 ||
       Math.abs(yaw - this.lastShadowYaw) > 0.004 ||
-      this.vehicle.solver.lastImpact > 0.2;
+      this.vehicle.solver.lastImpact > 0.2 ||
+      // Panels still settling/crumpling while the car itself is
+      // stationary: without this the shadow kept the crashed
+      // silhouette (black shapes sticking out) until the car moved.
+      this.vehicle.deformer.hasDeformedThisFrame;
 
     if (moved) {
       this.dirLight.position.set(snapX + 22, snapY + 23, snapZ + 19);

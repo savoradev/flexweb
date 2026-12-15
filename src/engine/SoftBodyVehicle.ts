@@ -2265,8 +2265,24 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     S.resetBeams();
     this.deformer.restore(this.restLocal);
     for (let i = 0; i < this.src.parts.length; i++) {
-      this.src.parts[i].mesh.frustumCulled = true;
-      this.src.parts[i].mesh.visible = this.strippedPartGroups[this.src.parts[i].group] === 0;
+      const part = this.src.parts[i];
+      part.mesh.frustumCulled = true;
+      // Mirror applyRemovedParts: stock diffuser/exhaust replaced by a
+      // custom kit must stay hidden after Repair, not pop back through it.
+      const replacedByCustomKit =
+        this.hasCustomDiffuserAndExhaust &&
+        (part.mesh.userData.isStockDiffuser === true ||
+          part.mesh.userData.isStockExhaust === true ||
+          part.name === 'diffuser' ||
+          part.name === 'exhaust');
+      part.mesh.visible = this.strippedPartGroups[part.group] === 0 && !replacedByCustomKit;
+    }
+    if (this.aeroKit) {
+      for (let i = 0; i < this.aeroKit.parts.length; i++) {
+        const kp = this.aeroKit.parts[i];
+        kp.mesh.frustumCulled = true;
+        kp.mesh.visible = this.strippedPartGroups[kp.group] === 0;
+      }
     }
     if (this.spoilerGroup) {
       this.spoilerGroup.visible = this.strippedPartGroups[DeformGroup.Trunk] === 0;
@@ -2311,7 +2327,7 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.wDispY.fill(0);
     for (let i = 0; i < this.animatedParts.length; i++) {
       const ap = this.animatedParts[i];
-      ap.group.visible = true;
+      ap.group.visible = !(ap.kind === 'exhaust' && this.hasCustomDiffuserAndExhaust);
       ap.group.position.set(ap.pivot[0], ap.pivot[1], ap.pivot[2]);
       ap.group.rotation.set(0, 0, 0);
       ap.group.scale.set(1, 1, 1);
@@ -2366,6 +2382,11 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     this.doorDent.fill(0);
     this.doorHyperExt.fill(0);
     this.panelPrevValid = false;
+    // Damage diagram reads a 200 ms-throttled visual-displacement cache;
+    // without this, DAMAGE/diagram stayed at crash values right after
+    // Repair even though the car was already pristine.
+    this.groupVisualDisp.fill(0);
+    this.groupVisualDispAt = 0;
     this.frontContactNow = false;
     this.steerAngle = 0;
     this.gear = 1;
@@ -5038,6 +5059,13 @@ export class SoftBodyVehicle implements SubstepForceProvider {
     for (let i = 0; i < this.src.parts.length; i++) {
       if (this.src.parts[i].group === grp) {
         this.src.parts[i].mesh.frustumCulled = false;
+      }
+    }
+    if (this.aeroKit) {
+      for (let i = 0; i < this.aeroKit.parts.length; i++) {
+        if (this.aeroKit.parts[i].group === grp) {
+          this.aeroKit.parts[i].mesh.frustumCulled = false;
+        }
       }
     }
 
@@ -8320,6 +8348,7 @@ function makePart(geo: BufferGeometry, mat: Material | Material[], name: string,
   if (!geo.getAttribute('normal')) geo.computeVertexNormals();
   geo.computeBoundingSphere();
   if (geo.boundingSphere) geo.boundingSphere.radius += 2.2;
+  geo.userData.__flexBoundsPadded = true;
   const mesh = new Mesh(geo, mat);
   mesh.name = name;
   mesh.castShadow = true;

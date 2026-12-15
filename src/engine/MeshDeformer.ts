@@ -55,6 +55,18 @@ export interface DeformBinding {
   smoothIterations: number;
   fastAnalyticalNormals: boolean;
   transient?: boolean;
+  /**
+   * True after restore() until the GPU actually uploads the restored
+   * buffer. While set, skinning must not narrow the upload to a partial
+   * update range: Repair runs between frames, the next physics step
+   * settles the suspension and skins only a few vertices BEFORE the
+   * first render, and Three.js then uploads only that partial range —
+   * stranding the crashed (black, protruding) GPU vertices outside it
+   * while the CPU array is already pristine. They only healed once
+   * driving/turning dirtied a wide enough range.
+   */
+  fullUploadPendingPos: boolean;
+  fullUploadPendingNrm: boolean;
 }
 
 export class MeshDeformer {
@@ -426,6 +438,7 @@ export class MeshDeformer {
     const restNormal = P.f32(vertCount * 3); restNormal.set(nrm);
     posAttr.setUsage(35048); // DynamicDrawUsage
     nrmAttr.setUsage(35048);
+    MeshDeformer.padBounds(geo);
 
     const triU = this.buildTriUniqueTable(geo, vertToUnique, vertCount);
 
@@ -457,6 +470,8 @@ export class MeshDeformer {
       smoothIterations,
       fastAnalyticalNormals: this.totalVehicleVerts > 15000 || vertCount > 3500,
       transient,
+      fullUploadPendingPos: false,
+      fullUploadPendingNrm: false,
     };
     this.bindings.push(binding);
     return binding;
@@ -514,6 +529,7 @@ export class MeshDeformer {
     const restNormal = P.f32(vertCount * 3); restNormal.set(nrm);
     posAttr.setUsage(35048);
     nrmAttr.setUsage(35048);
+    MeshDeformer.padBounds(geo);
     const triU = this.buildTriUniqueTable(geo, data.vertToUnique, vertCount);
 
     const binding: DeformBinding = {
@@ -543,6 +559,8 @@ export class MeshDeformer {
       maxDeformSq: 0,
       smoothIterations: data.smoothIterations,
       fastAnalyticalNormals: data.fastAnalyticalNormals,
+      fullUploadPendingPos: false,
+      fullUploadPendingNrm: false,
     };
     this.bindings.push(binding);
     return binding;
@@ -839,7 +857,9 @@ export class MeshDeformer {
         disp[u3] = disp2[u3]; disp[u3 + 1] = disp2[u3 + 1]; disp[u3 + 2] = disp2[u3 + 2];
       }
     }
-    this.hasDeformedThisFrame = true;
+    // >2 cm of vertex motion in one frame: enough that a stationary
+    // car's shadow silhouette is visibly stale (see EngineCore).
+    if (maxFrameDeltaSq > 0.0004) this.hasDeformedThisFrame = true;
     this.dirtyBounds = true;
 
     // Targeted local computeVertexNormals strictly on triangles touching deformed vertices.
@@ -949,10 +969,10 @@ export class MeshDeformer {
       const startOff = minV * 3;
       const countFloats = (maxV - minV + 1) * 3;
       posAttr.clearUpdateRanges();
-      posAttr.addUpdateRange(startOff, countFloats);
+      if (!B.fullUploadPendingPos) posAttr.addUpdateRange(startOff, countFloats);
       posAttr.needsUpdate = true;
       nrmAttr.clearUpdateRanges();
-      nrmAttr.addUpdateRange(startOff, countFloats);
+      if (!B.fullUploadPendingNrm) nrmAttr.addUpdateRange(startOff, countFloats);
       nrmAttr.needsUpdate = true;
     }
     return touchedVerts;
@@ -1063,6 +1083,7 @@ export class MeshDeformer {
       out[v3 + 1] = uniqueRest[u3 + 1] + src[u3 + 1];
       out[v3 + 2] = uniqueRest[u3 + 2] + src[u3 + 2];
     }
+    if (maxFrameDeltaSq > 0.0004) this.hasDeformedThisFrame = true;
     posAttr.clearUpdateRanges();
     posAttr.needsUpdate = true;
     if (maxD2 > 0.00032 && (!this.lowQualityNormals || ((this.normalFrameCounter++ & 1) === 0))) {
@@ -1095,6 +1116,19 @@ export class MeshDeformer {
     }
   }
 
+  /**
+   * Deformable vertices move up to the 1.65 m attached clamp away from
+   * their rest bounds; an exact rest bounding sphere (procedural panels,
+   * body-kit parts) can frustum-cull a crumpled panel and expose the
+   * black interior/chassis behind it. Pad once per geometry.
+   */
+  private static padBounds(geo: BufferGeometry): void {
+    if (geo.userData.__flexBoundsPadded) return;
+    geo.userData.__flexBoundsPadded = true;
+    if (!geo.boundingSphere) geo.computeBoundingSphere();
+    if (geo.boundingSphere) geo.boundingSphere.radius += 1.7;
+  }
+
   /** Restore every bound mesh to its baseline snapshot (Reset — full GPU buffer upload guaranteed). */
   restore(restLocal: Float32Array | Float64Array): void {
     for (const B of this.bindings) {
@@ -1112,6 +1146,14 @@ export class MeshDeformer {
       B.maxDeformSq = 0;
       p.clearUpdateRanges();
       nrm.clearUpdateRanges();
+      // Keep the full upload pending until the GPU consumes it; a
+      // partial skin before the next render must not narrow it (see
+      // fullUploadPendingPos). onUpload fires from the renderer's
+      // buffer update, including the shadow-depth pass for positions.
+      B.fullUploadPendingPos = true;
+      B.fullUploadPendingNrm = true;
+      p.onUpload(() => { B.fullUploadPendingPos = false; });
+      nrm.onUpload(() => { B.fullUploadPendingNrm = false; });
       p.needsUpdate = true;
       nrm.needsUpdate = true;
     }
